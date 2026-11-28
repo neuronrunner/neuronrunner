@@ -1647,10 +1647,18 @@ class SandboxGitlabReposView(APIView):
                 response = fetch(refreshed) if refreshed else response
             if response.status_code == 401:
                 return Response({"connected": False, "reason": "expired", "repos": [], "base_url": base_url})
+            if response.status_code == 403:
+                return Response({
+                    "connected": False,
+                    "reason": "expired",
+                    "repos": [],
+                    "base_url": base_url,
+                    "error": "GitLab denied access to your repositories. Reconnect GitLab to grant read_api permission.",
+                })
             if response.status_code != 200:
                 message = "Repositories could not be loaded from GitLab. Try again."
-                if response.status_code in (403, 429):
-                    message = "GitLab denied access or its request limit was reached. Reconnect or try again later."
+                if response.status_code == 429:
+                    message = "GitLab request limit was reached. Try again later."
                 return Response({"error": message}, status=502)
             repos = [
                 {

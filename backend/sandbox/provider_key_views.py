@@ -353,14 +353,14 @@ class WorkspaceProviderVMLoginPrepareView(APIView):
             'export PATH="/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:$PATH"; '
             'unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY; '
             'rm -f ~/.claude/.credentials.json /root/.claude/.credentials.json /home/user/.claude/.credentials.json; '
-            '(command -v claude >/dev/null 2>&1 || npm install -g @anthropic-ai/claude-code@latest) && '
+            '(command -v claude >/dev/null 2>&1 || npm install -g @anthropic-ai/claude-code@2.1.332) && '
             '(claude auth login || claude login)'
         ),
         'openai_sub': (
             'export PATH="/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:$PATH"; '
             'unset OPENAI_API_KEY; '
             'rm -f ~/.codex/auth.json /root/.codex/auth.json /home/user/.codex/auth.json; '
-            '(command -v codex >/dev/null 2>&1 || npm install -g @openai/codex@latest) && '
+            '(command -v codex >/dev/null 2>&1 || npm install -g @openai/codex@0.172.0) && '
             'codex login --device-auth'
         ),
         'antigravity_sub': (
