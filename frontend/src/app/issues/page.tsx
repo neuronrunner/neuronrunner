@@ -481,7 +481,7 @@ export default function IssuesPage() {
                                         className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium text-indigo-600 dark:text-indigo-400"
                                         title={t("issues.agentAssigned")}
                                       >
-                                        {issue.status === "in_progress" ? (
+                                        {issue.agent_running ? (
                                           <LuLoaderCircle aria-hidden className="h-3 w-3 animate-spin" />
                                         ) : (
                                           <LuBot aria-hidden className="h-3 w-3" />

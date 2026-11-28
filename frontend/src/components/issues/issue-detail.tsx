@@ -132,15 +132,17 @@ export function IssueDetail({ environment, number, initialIssue, onBack, onChang
   }, [loadIssue, loadComments]);
 
   // While an agent works on the issue it updates status/comments through its tools; keep the view fresh.
-  const agentActive = Boolean(issue?.assigned_to_agent && issue.status === "in_progress");
+  const agentActive = Boolean(issue?.assigned_to_agent && issue.agent_running);
+  // Poll for as long as an agent is assigned so the "working" indicator also clears once its run ends.
+  const agentAssigned = Boolean(issue?.assigned_to_agent);
   useEffect(() => {
-    if (!agentActive) return;
+    if (!agentAssigned) return;
     const timer = window.setInterval(() => {
       void loadIssue();
       void loadComments(undefined, true);
     }, POLL_MS);
     return () => window.clearInterval(timer);
-  }, [agentActive, loadIssue, loadComments]);
+  }, [agentAssigned, loadIssue, loadComments]);
 
   const applyUpdate = async (input: UpdateIssueInput) => {
     if (!issue) return false;
