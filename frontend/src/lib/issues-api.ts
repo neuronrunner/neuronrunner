@@ -28,6 +28,8 @@ export interface Issue {
   creator: { type: "user" | "agent" | "import"; name: string };
   assignee: { id: string; name: string } | null;
   assigned_to_agent: boolean;
+  /** True only while the assigned agent conversation has a live generation. */
+  agent_running: boolean;
   agent_conversation_id: string | null;
   branch: string;
   pr_url: string;

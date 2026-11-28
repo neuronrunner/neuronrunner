@@ -5,7 +5,7 @@ import re
 from typing import Any, Iterable
 
 from django.db import transaction
-from django.db.models import Count, Max, Q
+from django.db.models import Count, Exists, Max, OuterRef, Q
 from django.utils import timezone
 
 from issues.models import Issue, IssueComment
@@ -251,11 +251,44 @@ def unassign_agent(issue: Issue, *, user) -> Issue:
     return issue
 
 
+def _active_request_filter() -> Q:
+    """Chat requests that are genuinely in flight (not stuck: same timeouts the chat views enforce)."""
+    from chat.views.serializers import PENDING_TIMEOUT, PROCESSING_TIMEOUT
+
+    now = timezone.now()
+    return (
+        Q(status="pending", created_at__gte=now - PENDING_TIMEOUT)
+        | Q(status="processing")
+        & (
+            Q(last_activity_at__gte=now - PROCESSING_TIMEOUT)
+            | Q(last_activity_at__isnull=True, started_at__gte=now - PROCESSING_TIMEOUT)
+            | Q(last_activity_at__isnull=True, started_at__isnull=True, created_at__gte=now - PROCESSING_TIMEOUT)
+        )
+    )
+
+
+def _agent_running_expr():
+    from chat.models import Request
+
+    return Exists(
+        Request.objects.filter(conversation_id=OuterRef("agent_conversation_id")).filter(_active_request_filter())
+    )
+
+
+def agent_is_running(issue: Issue) -> bool:
+    """True while the assigned agent conversation has a live generation (not merely 'assigned')."""
+    if not issue.assigned_to_agent or not issue.agent_conversation_id:
+        return False
+    return Issue.objects.filter(pk=issue.pk).annotate(_running=_agent_running_expr()).values_list(
+        "_running", flat=True
+    ).first() or False
+
+
 def issue_queryset(sandbox):
     return (
         Issue.objects.filter(sandbox=sandbox)
         .select_related("creator_user", "assignee_user")
-        .annotate(comment_count=Count("comments"))
+        .annotate(comment_count=Count("comments"), agent_running=_agent_running_expr())
     )
 
 
@@ -304,6 +337,9 @@ def serialize_issue(issue: Issue, *, comment_count: int | None = None) -> dict[s
         comment_count = getattr(issue, "comment_count", None)
     if comment_count is None:
         comment_count = issue.comments.count()
+    agent_running = getattr(issue, "agent_running", None)
+    if agent_running is None:
+        agent_running = agent_is_running(issue)
     if issue.creator_type == Issue.CREATOR_AGENT:
         creator_name = "Agent"
     elif issue.creator_type == Issue.CREATOR_IMPORT:
@@ -327,6 +363,7 @@ def serialize_issue(issue: Issue, *, comment_count: int | None = None) -> dict[s
             else None
         ),
         "assigned_to_agent": issue.assigned_to_agent,
+        "agent_running": bool(issue.assigned_to_agent and agent_running),
         "agent_conversation_id": str(issue.agent_conversation_id) if issue.agent_conversation_id else None,
         "branch": issue.branch,
         "pr_url": issue.pr_url,

@@ -190,6 +190,37 @@ class IssueApiTests(TestCase):
         self.assertFalse(cleared["assigned_to_agent"])
         self.assertIsNone(cleared["agent_conversation_id"])
 
+    def test_agent_running_follows_the_conversation_run_state(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from chat.models import Request
+
+        number = self.create().json()["issue"]["number"]
+        conv = Conversation.objects.create(user=self.user, workspace=self.workspace, title="work")
+        self.env.conversations.add(conv)
+        self.client.post(self.url(number=number, suffix="assign-agent/"), {"conversation_id": str(conv.pk)}, format="json")
+
+        def running():
+            detail = self.client.get(self.url(number=number)).json()["issue"]
+            listed = next(i for i in self.client.get(self.url()).json()["issues"] if i["number"] == number)
+            self.assertEqual(detail["agent_running"], listed["agent_running"])
+            return detail["agent_running"]
+
+        # Assigned but nothing is generating yet (or the run already ended): not "working".
+        self.assertFalse(running())
+        req = Request.objects.create(conversation=conv, user=self.user, status="processing", last_activity_at=timezone.now())
+        self.assertTrue(running())
+        req.status = "completed"
+        req.save(update_fields=["status"])
+        self.assertFalse(running())
+        # A request stuck in "processing" with no heartbeat must not keep the issue "working" forever.
+        Request.objects.create(
+            conversation=conv, user=self.user, status="processing", last_activity_at=timezone.now() - timedelta(hours=1)
+        )
+        self.assertFalse(running())
+
     def test_assign_agent_rejects_foreign_or_unbound_conversations(self):
         number = self.create().json()["issue"]["number"]
         url = self.url(number=number, suffix="assign-agent/")
