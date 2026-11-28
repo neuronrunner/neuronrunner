@@ -12,6 +12,7 @@ import useChatStore, { type Message } from "@/stores/chat";
 import useAuthStore from "@/stores/auth";
 import useRecentModelsStore from "@/stores/recent-models";
 import PromptInput from "@/components/prompt-input";
+import { ChatLoadingDots } from "@/components/loading-dots";
 import ChatMessage from "@/components/chat/chat-message";
 import { mergeRequestUpdateMessage } from "@/components/chat/normalize-tool-calls";
 import {
@@ -710,11 +711,13 @@ const ChatWorkspace = () => {
 
   const currentMessageUuid = currentMessage?.uuid;
 
-  const isEnvCreating =
-    currentSandbox?.setup_status === "running" ||
-    (frontendExtension.edition === "cloud" &&
-      Boolean(activeCloudRuntime) &&
-      ["pending", "provisioning", "starting"].includes(activeCloudRuntime?.status || ""));
+  // Cold start: the environment's machine is being reserved/booted, or its setup script is running.
+  const isRuntimeStarting =
+    frontendExtension.edition === "cloud" &&
+    Boolean(activeCloudRuntime) &&
+    ["pending", "provisioning", "starting"].includes(activeCloudRuntime?.status || "");
+  const isEnvSettingUp = currentSandbox?.setup_status === "running";
+  const isEnvCreating = isEnvSettingUp || isRuntimeStarting;
 
   const conversationChain = useMemo<Message[]>(() => {
     if (!messages.length) return [];
@@ -987,18 +990,16 @@ const ChatWorkspace = () => {
                         />
                       </div>
                     ) : showLivePlaceholder || useModelStartingLoading ? (
-                      isEnvCreating ? (
-                        <div ref={streamAnchorRef} className="inline-flex items-center gap-2.5 px-1 py-2">
-                          <LuLoader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
+                      <div ref={streamAnchorRef} className="inline-flex items-center gap-2.5 px-1 py-2">
+                        <ChatLoadingDots />
+                        {isEnvCreating && (
                           <span className="text-xs font-medium text-muted-foreground animate-pulse">
-                            {t("composer.preparingEnvironment", { defaultValue: "Preparing environment..." })}
+                            {isRuntimeStarting
+                              ? t("composer.reservingEnvironment", { defaultValue: "Reserving environment..." })
+                              : t("composer.settingUpEnvironment", { defaultValue: "Setting up environment..." })}
                           </span>
-                        </div>
-                      ) : (
-                        <div ref={streamAnchorRef} className="inline-flex items-center px-1 py-2">
-                          <LuLoader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                        </div>
-                      )
+                        )}
+                      </div>
                     ) : null}
                   </div>
                 )}

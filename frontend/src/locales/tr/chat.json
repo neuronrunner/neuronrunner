@@ -9,6 +9,8 @@
     "chatMobilePlaceholder": "İstediğinizi sorun...",
     "codePlaceholder": "Ne geliştirmek istediğinizi yazın...",
     "preparingEnvironment": "Ortam hazırlanıyor...",
+    "reservingEnvironment": "Ortam ayrılıyor...",
+    "settingUpEnvironment": "Ortam kuruluyor...",
     "codeMobilePlaceholder": "Ne geliştirmek istediğinizi yazın...",
     "dropFilesTitle": "Eklemek için dosyaları buraya bırakın",
     "dropFilesDescription": "Görseller ve belgeler (PNG, JPG, PDF, TXT, MD, CSV, kod dosyaları; maks. 10 MB)",
