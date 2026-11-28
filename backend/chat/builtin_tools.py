@@ -784,7 +784,7 @@ BUILTIN_TOOLS = [
                     "keys": {"type": "array", "items": {"type": "string"}, "description": "Sequence of X11 key names to press in order."},
                     "text": {"type": "string", "description": "Literal UTF-8 text to paste/type into the focused field (for action='write')."},
                     "press_enter": {"type": "boolean", "default": False, "description": "Whether to press Return after writing text."},
-                    "command": {"type": "string", "description": "GUI application command to launch on DISPLAY :1 (e.g. 'chromium https://example.com' or 'xfce4-terminal')."},
+                    "command": {"type": "string", "description": "GUI application command to launch on DISPLAY :1 (e.g. 'chromium https://example.com' or 'xfce4-terminal'; 'google-chrome' is served by the installed Chromium)."},
                     "path": {"type": "string", "description": "Optional workspace file path to save a screenshot (.png) or screen recording (.mp4)."},
                     "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30, "description": "Frame rate for start_recording (1-60)."},
                     "wait_ms": {"type": "integer", "minimum": 50, "maximum": 15000, "description": "Milliseconds to wait after the action before capturing the screenshot (or duration for action='wait')."},

@@ -696,6 +696,32 @@ def _run_xdotool(env: dict[str, str], *args: str) -> None:
         raise FileToolError(f"xdotool failed: {res.stderr.strip() or res.stdout.strip()}")
 
 
+# Chrome-family names the agent may ask for; the guest image ships Chromium, which is what Chrome is built on.
+_BROWSER_COMMANDS = {"chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome"}
+_BROWSER_FALLBACKS = ("chromium", "chromium-browser", "google-chrome-stable", "google-chrome")
+
+
+def _resolve_launch_executable(name: str, env: dict[str, str]) -> tuple[str | None, str]:
+    """Find the program to run for a desktop launch.
+
+    Returns (executable, note). A browser that is not installed under the requested name (typically
+    ``google-chrome`` on the Chromium-only guest image) maps to an installed Chrome-family browser instead of
+    failing; None means nothing suitable is installed.
+    """
+    import shutil
+
+    search_path = env.get("PATH")
+    found = shutil.which(name, path=search_path)
+    if found:
+        return found, ""
+    if os.path.basename(name) in _BROWSER_COMMANDS:
+        for candidate in _BROWSER_FALLBACKS:
+            alternative = shutil.which(candidate, path=search_path)
+            if alternative:
+                return alternative, f"'{name}' is not installed here, so {os.path.basename(alternative)} was used instead."
+    return None, ""
+
+
 def desktop_control(
     action: str,
     x: int | None = None,
@@ -818,25 +844,37 @@ def desktop_control(
         argv = shlex.split(command) if isinstance(command, str) else [str(part) for part in command]
         if not argv:
             return {"error": "launch requires a non-empty command."}
-        if argv[0] in {"chromium", "chromium-browser", "google-chrome"} and "--no-sandbox" not in argv:
+        resolved, note = _resolve_launch_executable(argv[0], env)
+        if resolved is None:
+            return {
+                "error": f"'{argv[0]}' is not installed in this environment, so it cannot be launched on the desktop. "
+                "Use an installed application (for a web browser: chromium), or install it first with shell_exec.",
+            }
+        argv = [resolved, *argv[1:]]
+        if os.path.basename(argv[0]) in _BROWSER_COMMANDS and "--no-sandbox" not in argv:
             argv = [argv[0], "--no-sandbox", "--test-type", "--disable-dev-shm-usage", "--password-store=basic", *argv[1:]]
         cwd = str(_get_workspace_root())
-        proc = subprocess.Popen(
-            argv,
-            cwd=cwd if Path(cwd).is_dir() else "/workspace",
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        try:
+            proc = subprocess.Popen(
+                argv,
+                cwd=cwd if Path(cwd).is_dir() else "/workspace",
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            return {"error": f"Could not launch {argv[0]}: {exc.strerror or exc}"}
         delay = (wait_ms if wait_ms is not None else 1200) / 1000.0
         time.sleep(max(0.1, min(15.0, delay)))
         result = {"status": "ok", "action": action, "pid": proc.pid, "command": argv}
+        if note:
+            result["note"] = note
         if include_screenshot is not False:
             snap = _capture_desktop_screenshot(env, path)
             result.update(snap)
-            result["message"] = f"Launched {' '.join(argv)} (PID {proc.pid}). Screenshot attached to visual context."
+            result["message"] = f"Launched {' '.join(argv)} (PID {proc.pid}). {note + ' ' if note else ''}Screenshot attached to visual context."
         return result
 
     elif action == "wait":
