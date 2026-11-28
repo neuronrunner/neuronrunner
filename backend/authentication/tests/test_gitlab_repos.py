@@ -66,6 +66,16 @@ class GitlabReposTests(TestCase):
             data = self.client.get("/sandbox/gitlab/repos/").json()
         self.assertEqual(data["reason"], "expired")
 
+    def test_forbidden_insufficient_scope_prompts_reconnect(self):
+        self.connect(expires_at=int(time.time()) + 3600)
+        with patch("requests.get", return_value=_response(403)):
+            resp = self.client.get("/sandbox/gitlab/repos/")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertFalse(data["connected"])
+        self.assertEqual(data["reason"], "expired")
+        self.assertIn("read_api", data["error"])
+
     def test_fresh_token_refreshes_only_near_expiry(self):
         valid = self.connect(expires_at=int(time.time()) + 3600)
         with patch("authentication.gitlab_connection.requests.post") as post:

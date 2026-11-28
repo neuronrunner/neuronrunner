@@ -194,7 +194,7 @@ class GitlabConnectionStartView(APIView):
             "client_id": client_id,
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "scope": "read_user read_repository write_repository",
+            "scope": "read_user read_api read_repository write_repository",
             "state": state,
             "code_challenge": challenge,
             "code_challenge_method": "S256",
