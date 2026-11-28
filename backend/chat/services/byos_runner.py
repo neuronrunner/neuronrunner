@@ -68,28 +68,21 @@ if mcp_bridge_url and mcp_bridge_token:
 has_mcp = Path(mcp_server_path).is_file() and bool(mcp_bridge_url and mcp_bridge_token)
 temp_mcp_cfg_path = None
 
-def ensure_cli(binary, pkg):
+def ensure_cli(binary, pkg, version):
     found = shutil.which(binary, path=env['PATH'])
-    marker = Path(f'/tmp/.nr-cli-updated-{binary}')
-    if found and marker.exists():
+    if found:
         return found
-    res = subprocess.run(['npm', 'install', '-g', f'{pkg}@latest'], capture_output=True, text=True, env=env)
+    res = subprocess.run(['npm', 'install', '-g', f'{pkg}@{version}'], capture_output=True, text=True, env=env)
     if res.returncode == 0:
-        try:
-            marker.write_text('ok', encoding='utf-8')
-        except OSError:
-            pass
         found = shutil.which(binary, path=env['PATH']) or found
         if found:
             return found
-    elif found:
-        return found
     if res.returncode != 0:
-        sys.stderr.write((res.stderr or res.stdout or f'Failed to install {pkg}') + '\\n')
+        sys.stderr.write((res.stderr or res.stdout or f'Failed to install {pkg}@{version}') + '\\n')
         sys.exit(res.returncode or 1)
     found = shutil.which(binary, path=env['PATH'])
     if not found:
-        sys.stderr.write(f'{binary} binary not found after installing {pkg}\\n')
+        sys.stderr.write(f'{binary} binary not found after installing {pkg}@{version}\\n')
         sys.exit(1)
     return found
 
@@ -104,7 +97,7 @@ def has_any_file(paths):
     return None
 
 if provider == 'anthropic_sub':
-    cli = ensure_cli('claude', '@anthropic-ai/claude-code')
+    cli = ensure_cli('claude', '@anthropic-ai/claude-code', '2.1.332')
     if not (
         has_any_file([
             '/root/.claude/.credentials.json',
@@ -139,7 +132,7 @@ if provider == 'anthropic_sub':
         )
         cmd.extend(['--mcp-config', temp_mcp_cfg_path])
 elif provider == 'openai_sub':
-    cli = ensure_cli('codex', '@openai/codex')
+    cli = ensure_cli('codex', '@openai/codex', '0.172.0')
     if not (
         has_any_file([
             '/root/.codex/auth.json',
