@@ -81,7 +81,7 @@
       "buildLabel": "Bulut VM'de derle ve önizle",
       "buildPrompt": "Full-stack bir uygulama oluştur, bulut VM'de geliştirme sunucusunu başlat ve canlı önizlemeyi doğrula: ",
       "terminalLabel": "Bulut terminalinde çalıştır",
-      "terminalPrompt": "Bir script yaz, izole Linux VM'de bağımlılıkları kur ve şu amaçla terminalde çalıştır: ",
+      "terminalPrompt": "Bir script yaz, izole Linux sandbox'ta bağımlılıkları kur ve şu amaçla terminalde çalıştır: ",
       "migrationsLabel": "Migration ve test verisi",
       "migrationsPrompt": "Veritabanı migration'larını yaz, sandbox ortamında çalıştır ve test verileri oluştur: ",
       "prLabel": "Otonom test ve PR",
