@@ -56,8 +56,12 @@ export function isKnownRoute(pathname: string): boolean {
     return true;
   }
 
-  return frontendExtension.routes.some(
-    (route) => (route.path.replace(/\/+$/, "") || "/") === p,
-  );
+  return frontendExtension.routes.some((route) => {
+    const pattern = route.path.replace(/\/+$/, "") || "/";
+    if (pattern === p) return true;
+    if (!pattern.includes(":")) return false;
+    const regex = new RegExp(`^${pattern.replace(/:[^/]+/g, "[^/]+")}$`);
+    return regex.test(p);
+  });
 }
 

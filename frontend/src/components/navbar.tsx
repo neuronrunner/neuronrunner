@@ -89,9 +89,11 @@ const Navbar = (_props?: NavbarProps) => {
     );
 
   const hasPricingRoute = frontendExtension.routes.some((r) => r.path === "/pricing");
+  const hasBlogRoute = frontendExtension.routes.some((r) => r.path === "/blog");
   const navLinks = [
     ...(hasPricingRoute ? [{ to: "/pricing", label: t("navbar.links.pricing") }] : []),
     { to: "/integrations", label: t("navbar.links.integrations") },
+    ...(hasBlogRoute ? [{ to: "/blog", label: t("navbar.links.blog", { defaultValue: "Blog" }) }] : []),
     ...(env.ENABLE_DOCS ? [{ to: "/docs", label: t("navbar.links.docs") }] : []),
   ];
   const isActive = (to: string) => pathname === to || (to !== "/" && pathname.startsWith(`${to}/`));
