@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1600" y2="900" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#09090d"/>
+      <stop offset="50%" stop-color="#0a0e13"/>
+      <stop offset="100%" stop-color="#07080d"/>
+    </linearGradient>
+    <radialGradient id="glowEmerald" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1130 430) scale(480 360)">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.26"/>
+      <stop offset="60%" stop-color="#10b981" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowRose" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(420 450) scale(360 280)">
+      <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#f43f5e" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#ffffff" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="boundaryLine" x1="800" y1="120" x2="800" y2="780" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0"/>
+      <stop offset="25%" stop-color="#10b981" stop-opacity="0.85"/>
+      <stop offset="75%" stop-color="#22d3ee" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="24" stdDeviation="28" flood-color="#000000" flood-opacity="0.6"/>
+    </filter>
+  </defs>
+
+  <rect width="1600" height="900" fill="url(#bg)"/>
+  <rect width="1600" height="900" fill="url(#grid)"/>
+  <rect width="1600" height="900" fill="url(#glowEmerald)"/>
+  <rect width="1600" height="900" fill="url(#glowRose)"/>
+
+  <!-- Left Card: Your Host Laptop (Protected) -->
+  <g transform="translate(130, 195)" filter="url(#shadow)">
+    <rect x="0" y="0" width="540" height="510" rx="24" fill="#10111a" stroke="#ffffff" stroke-opacity="0.1" stroke-width="1.5"/>
+    <rect x="28" y="28" width="164" height="32" rx="16" fill="#f43f5e" fill-opacity="0.12" stroke="#f43f5e" stroke-opacity="0.35"/>
+    <circle cx="46" cy="44" r="4" fill="#fb7185"/>
+    <text x="58" y="49" fill="#fda4af" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">HOST MACHINE</text>
+
+    <text x="28" y="106" fill="#f4f4f5" font-family="Inter, system-ui, sans-serif" font-size="26" font-weight="600">Your Personal Laptop</text>
+    <text x="28" y="136" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="15">Protected credentials &amp; local files</text>
+
+    <!-- Sensitive items list -->
+    <g transform="translate(28, 174)">
+      <rect x="0" y="0" width="484" height="64" rx="14" fill="#181924" stroke="#ffffff" stroke-opacity="0.07"/>
+      <text x="20" y="29" fill="#e4e4e7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="600">~/.ssh/id_ed25519</text>
+      <text x="20" y="49" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Production deploy &amp; git keys</text>
+      <rect x="374" y="18" width="90" height="28" rx="14" fill="#10b981" fill-opacity="0.14" stroke="#10b981" stroke-opacity="0.35"/>
+      <text x="392" y="36" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">SAFE</text>
+
+      <rect x="0" y="80" width="484" height="64" rx="14" fill="#181924" stroke="#ffffff" stroke-opacity="0.07"/>
+      <text x="20" y="109" fill="#e4e4e7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="600">~/.aws · ~/.config/gcloud</text>
+      <text x="20" y="129" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Cloud CLI credentials</text>
+      <rect x="374" y="98" width="90" height="28" rx="14" fill="#10b981" fill-opacity="0.14" stroke="#10b981" stroke-opacity="0.35"/>
+      <text x="392" y="116" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">SAFE</text>
+
+      <rect x="0" y="160" width="484" height="64" rx="14" fill="#181924" stroke="#ffffff" stroke-opacity="0.07"/>
+      <text x="20" y="189" fill="#e4e4e7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="600">~/Projects/*/.env</text>
+      <text x="20" y="209" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Unrelated local repositories</text>
+      <rect x="374" y="178" width="90" height="28" rx="14" fill="#10b981" fill-opacity="0.14" stroke="#10b981" stroke-opacity="0.35"/>
+      <text x="392" y="196" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600">SAFE</text>
+
+      <rect x="0" y="246" width="484" height="44" rx="12" fill="#f43f5e" fill-opacity="0.08" stroke="#f43f5e" stroke-opacity="0.25"/>
+      <text x="20" y="273" fill="#fda4af" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">✗ Zero shell access from coding agents</text>
+    </g>
+  </g>
+
+  <!-- Center Isolation Barrier -->
+  <line x1="800" y1="110" x2="800" y2="790" stroke="url(#boundaryLine)" stroke-width="3" stroke-dasharray="10 8"/>
+  <g transform="translate(744, 394)">
+    <rect x="0" y="0" width="112" height="112" rx="28" fill="#091314" stroke="#10b981" stroke-opacity="0.7" stroke-width="2"/>
+    <!-- Shield icon -->
+    <path d="M56 26 L82 36 V56 C82 72 70 84 56 88 C42 84 30 72 30 56 V36 L56 26 Z" fill="#10b981" fill-opacity="0.18" stroke="#34d399" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M46 57 L53 64 L67 49" stroke="#6ee7b7" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Right Card: Isolated Sandbox -->
+  <g transform="translate(930, 195)" filter="url(#shadow)">
+    <rect x="0" y="0" width="540" height="510" rx="24" fill="#0d131a" stroke="#10b981" stroke-opacity="0.45" stroke-width="1.6"/>
+    <rect x="28" y="28" width="212" height="32" rx="16" fill="#10b981" fill-opacity="0.14" stroke="#10b981" stroke-opacity="0.4"/>
+    <circle cx="46" cy="44" r="4" fill="#34d399"/>
+    <text x="58" y="49" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">ISOLATED SANDBOX</text>
+
+    <text x="28" y="106" fill="#f4f4f5" font-family="Inter, system-ui, sans-serif" font-size="26" font-weight="600">Disposable Linux VM</text>
+    <text x="28" y="136" fill="#a1a1aa" font-family="Inter, system-ui, sans-serif" font-size="15">Full autonomy inside a hard boundary</text>
+
+    <!-- Terminal box inside sandbox -->
+    <g transform="translate(28, 174)">
+      <rect x="0" y="0" width="484" height="222" rx="16" fill="#070a0f" stroke="#22d3ee" stroke-opacity="0.28"/>
+      <line x1="0" y1="38" x2="484" y2="38" stroke="#ffffff" stroke-opacity="0.08"/>
+      <circle cx="22" cy="19" r="4.5" fill="#f43f5e" fill-opacity="0.7"/>
+      <circle cx="38" cy="19" r="4.5" fill="#f59e0b" fill-opacity="0.7"/>
+      <circle cx="54" cy="19" r="4.5" fill="#10b981" fill-opacity="0.7"/>
+      <text x="76" y="24" fill="#67e8f9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">/workspace · agent shell</text>
+
+      <text x="20" y="72" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5">$ npm install &amp;&amp; npm test</text>
+      <text x="20" y="102" fill="#a1a1aa" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">✓ Scoped workspace secrets only</text>
+      <text x="20" y="130" fill="#a1a1aa" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">✓ Isolated filesystem &amp; network</text>
+      <text x="20" y="158" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">✓ All 68 tests passed</text>
+      <text x="20" y="188" fill="#818cf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">→ Ready to review git diff &amp; PR</text>
+    </g>
+
+    <rect x="28" y="420" width="484" height="44" rx="12" fill="#10b981" fill-opacity="0.1" stroke="#10b981" stroke-opacity="0.3"/>
+    <text x="48" y="447" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5">✓ Reset or spin up a fresh environment anytime</text>
+  </g>
+</svg>

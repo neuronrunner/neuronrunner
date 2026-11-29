@@ -543,6 +543,9 @@ const LandingPage = () => {
                 <Link to="/pricing" className="hover:text-foreground">{t("footer.pricing")}</Link>
               )}
               <Link to="/integrations" className="hover:text-foreground">{t("footer.integrations")}</Link>
+              {frontendExtension.routes.some((r) => r.path === "/blog") && (
+                <Link to="/blog" className="hover:text-foreground">{t("footer.blog", { defaultValue: "Blog" })}</Link>
+              )}
               {env.ENABLE_DOCS && <Link to="/docs" className="hover:text-foreground">{t("footer.docs")}</Link>}
               <Link to="/terms-of-service" className="hover:text-foreground">{t("footer.terms")}</Link>
               <Link to="/privacy-policy" className="hover:text-foreground">{t("footer.privacy")}</Link>

@@ -17,6 +17,23 @@ const cache = new Map();
 // from the repository's docs/ folder, keyed the way the glob keys them.
 const docsDir = path.resolve(rootDir, "..", "docs");
 const docsSourceModule = path.join(srcDir, "app/docs/docs-source");
+const cloudFrontendDir = process.env.CLOUD_FRONTEND_DIR
+  ? path.resolve(process.env.CLOUD_FRONTEND_DIR)
+  : null;
+const blogSourceModule = cloudFrontendDir ? path.join(cloudFrontendDir, "app/blog/blog-source") : null;
+
+function loadBlogSourceFromDisk() {
+  const prefix = "../../blog/posts/";
+  const rawBlogFiles = {};
+  const blogPostsDir = cloudFrontendDir ? path.join(cloudFrontendDir, "blog", "posts") : null;
+  if (blogPostsDir && fs.existsSync(blogPostsDir)) {
+    for (const file of fs.readdirSync(blogPostsDir)) {
+      if (!file.endsWith(".md")) continue;
+      rawBlogFiles[`${prefix}${file}`] = fs.readFileSync(path.join(blogPostsDir, file), "utf8");
+    }
+  }
+  return { BLOG_GLOB_PREFIX: prefix, rawBlogFiles };
+}
 
 function loadDocsSourceFromDisk() {
   const prefix = "../../../../docs/";
@@ -58,6 +75,10 @@ function loadTsModule(filename) {
     if (!cache.has(docsSourceModule)) cache.set(docsSourceModule, { exports: loadDocsSourceFromDisk() });
     return cache.get(docsSourceModule).exports;
   }
+  if (blogSourceModule && filename.replace(/\.ts$/, "") === blogSourceModule) {
+    if (!cache.has(blogSourceModule)) cache.set(blogSourceModule, { exports: loadBlogSourceFromDisk() });
+    return cache.get(blogSourceModule).exports;
+  }
   const resolved = resolveSourceFile(filename);
   if (cache.has(resolved)) {
     return cache.get(resolved).exports;
@@ -70,7 +91,7 @@ function loadTsModule(filename) {
 
   const mod = new Module(resolved, module);
   mod.filename = resolved;
-  mod.paths = Module._nodeModulePaths(path.dirname(resolved));
+  mod.paths = [...Module._nodeModulePaths(path.dirname(resolved)), ...Module._nodeModulePaths(rootDir)];
   cache.set(resolved, mod);
 
   mod.require = (id) => {
@@ -85,12 +106,12 @@ function loadTsModule(filename) {
       };
     }
     if (id === "@cloud") {
-      const isCloud = Boolean(process.env.CLOUD_FRONTEND_DIR);
+      const isCloud = Boolean(cloudFrontendDir);
       return {
         __esModule: true,
         default: {
           edition: isCloud ? "cloud" : "oss",
-          routes: isCloud ? [{ path: "/pricing" }] : [],
+          routes: isCloud ? [{ path: "/pricing" }, { path: "/blog" }, { path: "/blog/:slug" }] : [],
         },
       };
     }
@@ -250,6 +271,69 @@ for (const [slug, article] of Object.entries(ARTICLES_MAP)) {
   });
 }
 
+// Add blog index + every blog post when building the Cloud overlay.
+const BLOG_POSTS_FOR_SITEMAP = [];
+if (cloudFrontendDir && fs.existsSync(path.join(cloudFrontendDir, "app/blog/page.tsx"))) {
+  const { BLOG_POSTS = [] } = loadTsModule(path.join(cloudFrontendDir, "app/blog/blog-loader.ts"));
+  pages.push({
+    route: "/blog",
+    entry: path.join(cloudFrontendDir, "app/blog/page.tsx"),
+    title: "Blog — Neuron Runner",
+    description:
+      "Engineering notes, sandboxing lessons, and practical guides for BYOS, BYOK, and open-source AI coding agent workflows.",
+    outFiles: [
+      path.join(distDir, "blog.html"),
+      path.join(distDir, "blog", "index.html"),
+    ],
+  });
+
+  for (const post of BLOG_POSTS) {
+    BLOG_POSTS_FOR_SITEMAP.push(post);
+    const postUrl = `https://neuronrunner.com/blog/${post.slug}`;
+    const postSchema = {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "BlogPosting",
+          headline: post.title,
+          description: post.description,
+          datePublished: post.date,
+          author: { "@type": "Person", name: post.author },
+          url: postUrl,
+          publisher: {
+            "@type": "Organization",
+            name: "Neuron Runner",
+            url: "https://neuronrunner.com/",
+          },
+        },
+        {
+          "@type": "BreadcrumbList",
+          itemListElement: [
+            { "@type": "ListItem", position: 1, name: "Blog", item: "https://neuronrunner.com/blog" },
+            { "@type": "ListItem", position: 2, name: post.title, item: postUrl },
+          ],
+        },
+      ],
+    };
+
+    pages.push({
+      route: `/blog/${post.slug}`,
+      entry: path.join(cloudFrontendDir, "app/blog/post-page.tsx"),
+      title: `${post.title} — Neuron Runner Blog`,
+      description: post.description,
+      ogType: "article",
+      ogImage: post.coverImage
+        ? (post.coverImage.startsWith("http") ? post.coverImage : `https://neuronrunner.com${post.coverImage}`)
+        : null,
+      jsonLd: postSchema,
+      outFiles: [
+        path.join(distDir, "blog", `${post.slug}.html`),
+        path.join(distDir, "blog", post.slug, "index.html"),
+      ],
+    });
+  }
+}
+
 console.log(`Starting SEO pre-rendering for ${pages.length} public routes...`);
 
 let successCount = 0;
@@ -267,7 +351,13 @@ for (const page of pages) {
               null,
               React.createElement(Route, { path: "/docs/:slug", element: React.createElement(Component) })
             )
-          : React.createElement(Component)
+          : page.route.startsWith("/blog/")
+            ? React.createElement(
+                Routes,
+                null,
+                React.createElement(Route, { path: "/blog/:slug", element: React.createElement(Component) })
+              )
+            : React.createElement(Component)
       )
     );
 
@@ -308,6 +398,18 @@ for (const page of pages) {
         `<meta name="twitter:description" content="${page.description}" />`
       );
 
+    if (page.ogImage) {
+      html = html
+        .replace(
+          /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
+          `<meta property="og:image" content="${page.ogImage}" />`
+        )
+        .replace(
+          /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
+          `<meta name="twitter:image" content="${page.ogImage}" />`
+        );
+    }
+
     if (page.jsonLd) {
       const jsonLdTag = `\n    <script type="application/ld+json">\n    ${JSON.stringify(page.jsonLd, null, 2)}\n    </script>\n  </head>`;
       html = html.replace("</head>", jsonLdTag);
@@ -328,6 +430,25 @@ for (const page of pages) {
 }
 
 console.log(`Successfully pre-rendered ${successCount}/${pages.length} pages for production SEO!`);
+
+if (BLOG_POSTS_FOR_SITEMAP.length > 0) {
+  const sitemapPath = path.join(distDir, "sitemap.xml");
+  if (fs.existsSync(sitemapPath)) {
+    let sitemap = fs.readFileSync(sitemapPath, "utf8");
+    const blogEntries = [
+      `  <!-- Blog -->`,
+      `  <url>\n    <loc>https://neuronrunner.com/blog</loc>\n    <lastmod>${BLOG_POSTS_FOR_SITEMAP[0].date}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`,
+      ...BLOG_POSTS_FOR_SITEMAP.map(
+        (post) =>
+          `  <url>\n    <loc>https://neuronrunner.com/blog/${post.slug}</loc>\n    <lastmod>${post.date}</lastmod>\n    <changefreq>monthly</changefreq>\n    <priority>0.8</priority>\n  </url>`,
+      ),
+    ].join("\n");
+    if (!sitemap.includes("https://neuronrunner.com/blog</loc>")) {
+      sitemap = sitemap.replace("</urlset>", `${blogEntries}\n</urlset>`);
+      fs.writeFileSync(sitemapPath, sitemap, "utf8");
+    }
+  }
+}
 
 if (!DOCS_ENABLED) {
   // Keep the docs source intact for the CLI launch, but keep docs out of the
