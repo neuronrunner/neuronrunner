@@ -713,7 +713,7 @@ export const FileSystemExplorer: React.FC = () => {
                   </h3>
                   <p className="workspace-tool-empty-description">
                     {t("explorer.machineStoppedDesc", {
-                      defaultValue: "Your Cloud VM is asleep to save compute. Start it to browse your files.",
+                      defaultValue: "Your Cloud sandbox is asleep to save compute. Start it to browse your files.",
                     })}
                   </p>
                   <Button size="sm" className="mt-5 h-8 shadow-none" onClick={() => void wakeRuntime()}>

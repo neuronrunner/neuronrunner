@@ -290,7 +290,7 @@
         },
         "q5": {
           "question": "Does Neuron Runner charge extra fees for using connectors?",
-          "answer": "No. All connectors and MCP servers are completely free to use with zero platform markup. You only pay standard per-second compute rates when your sandbox Docker container is actively executing."
+          "answer": "No. All connectors and MCP servers are completely free to use with zero platform markup. You only pay standard per-second compute rates when your Sandbox Docker container is actively executing."
         }
       }
     },

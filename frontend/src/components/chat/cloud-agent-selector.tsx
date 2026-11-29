@@ -502,7 +502,7 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
                         <span className="shrink-0 rounded-full border border-border/80 bg-background/85 px-2.5 py-1 font-mono text-[10px] font-medium text-foreground/85 shadow-sm transition-all group-hover:border-foreground/30 group-hover:bg-background group-hover:text-foreground">
                           {agent.id === "neuron"
                             ? t("home.agentSelector.addApiKeyBadge", { defaultValue: "Add API Key" })
-                            : t("home.agentSelector.oauthConnectBadge", { defaultValue: "Connect in VM" })}
+                            : t("home.agentSelector.oauthConnectBadge", { defaultValue: "Connect in sandbox" })}
                         </span>
                       )}
                     </button>
@@ -535,8 +535,8 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
                         </button>
                         <button
                           type="button"
-                          title={t("home.agentSelector.reconnect", { defaultValue: "Reconnect in VM" })}
-                          aria-label={t("home.agentSelector.reconnect", { defaultValue: "Reconnect in VM" })}
+                          title={t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })}
+                          aria-label={t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })}
                           onClick={() => openVmConnect(agent.id as ByosProvider)}
                           className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                         >

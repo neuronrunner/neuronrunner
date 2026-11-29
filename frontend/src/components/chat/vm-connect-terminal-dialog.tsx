@@ -553,7 +553,7 @@ export default function VmConnectTerminalDialog({
                       extractErrorMessage(
                         err,
                         tRef.current("home.agentSelector.oauth.startFailed", {
-                          defaultValue: "Could not start VM terminal login.",
+                          defaultValue: "Could not start sandbox terminal login.",
                         })
                       )
                     );
@@ -568,9 +568,9 @@ export default function VmConnectTerminalDialog({
               if (event.code === 4001) {
                 setErrorText("Terminal session authentication expired. Please retry.");
               } else if (event.code === 4003) {
-                setErrorText("You do not have permission to access this VM terminal.");
+                setErrorText("You do not have permission to access this sandbox terminal.");
               } else if (event.code === 4004) {
-                setErrorText("Workspace sandbox or VM was not found.");
+                setErrorText("Workspace sandbox was not found.");
               } else {
                 setErrorText(`Terminal connection closed (code ${event.code || 1006}). Click Retry.`);
               }
@@ -661,7 +661,7 @@ export default function VmConnectTerminalDialog({
             extractErrorMessage(
               err,
               tRef.current("home.agentSelector.oauth.startFailed", {
-                defaultValue: "Could not start VM terminal login.",
+                defaultValue: "Could not start sandbox terminal login.",
               })
             )
           );
@@ -704,13 +704,13 @@ export default function VmConnectTerminalDialog({
               <DialogTitle className="text-base">
                 {t("home.agentSelector.oauth.vmDialogTitle", {
                   agent: meta.name,
-                  defaultValue: "Connect {{agent}} in your VM terminal",
+                  defaultValue: "Connect {{agent}} in your sandbox terminal",
                 })}
               </DialogTitle>
               <DialogDescription className="text-xs">
                 {t("home.agentSelector.oauth.vmDialogSubtitle", {
                   defaultValue:
-                    "Sign in directly using the official CLI inside your isolated Cloud VM. Click the generated login link to authorize.",
+                    "Sign in directly using the official CLI inside your isolated Cloud sandbox. Click the generated login link to authorize.",
                 })}
               </DialogDescription>
             </div>
@@ -761,17 +761,17 @@ export default function VmConnectTerminalDialog({
           <div className="flex items-center justify-between border-b border-border/60 bg-muted/30 px-3 py-1.5 text-[11px] text-muted-foreground">
             <span className="flex items-center gap-1.5 font-mono">
               <LuTerminal className="h-3.5 w-3.5" />
-              {vmName ? `Cloud VM · ${vmName}` : "Cloud VM PTY"}
+              {vmName ? `Cloud sandbox · ${vmName}` : "Cloud Sandbox PTY"}
             </span>
             <span className="flex items-center gap-1.5">
               {status !== "ready" && status !== "error" && status !== "needs_vm" && <LuLoader className="h-3 w-3 animate-spin" />}
               <span>
                 {status === "preparing"
-                  ? t("home.agentSelector.oauth.statusPreparing", { defaultValue: "Preparing VM..." })
+                  ? t("home.agentSelector.oauth.statusPreparing", { defaultValue: "Preparing sandbox..." })
                   : status === "needs_vm"
-                    ? t("home.agentSelector.oauth.statusNeedsVm", { defaultValue: "No active VM" })
+                    ? t("home.agentSelector.oauth.statusNeedsVm", { defaultValue: "No active sandbox" })
                     : status === "starting_vm"
-                      ? t("home.agentSelector.oauth.statusStartingVm", { defaultValue: "Starting Cloud VM..." })
+                      ? t("home.agentSelector.oauth.statusStartingVm", { defaultValue: "Starting Cloud sandbox..." })
                       : status === "connecting"
                         ? t("home.agentSelector.oauth.statusConnecting", { defaultValue: "Connecting terminal..." })
                         : status === "ready"
@@ -787,13 +787,13 @@ export default function VmConnectTerminalDialog({
               </div>
               <div className="space-y-1 max-w-md">
                 <p className="text-sm font-medium text-foreground">
-                  {t("home.agentSelector.oauth.noVmTitle", { defaultValue: "No Cloud VM running in this workspace" })}
+                  {t("home.agentSelector.oauth.noVmTitle", { defaultValue: "No Cloud sandbox running in this workspace" })}
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {t("home.agentSelector.oauth.noVmDesc", {
                     minutes: defaultDurationMinutes,
                     defaultValue:
-                      "Launch a {{minutes}}-minute VM so the official CLI can run inside your isolated environment and print your login link.",
+                      "Launch a {{minutes}}-minute sandbox so the official CLI can run inside your isolated environment and print your login link.",
                   })}
                 </p>
               </div>
@@ -810,7 +810,7 @@ export default function VmConnectTerminalDialog({
                 <LuPlay className="h-3.5 w-3.5" />
                 {t("home.agentSelector.oauth.launchVmButton", {
                   minutes: defaultDurationMinutes,
-                  defaultValue: "Launch VM & Connect ({{minutes}}m)",
+                  defaultValue: "Launch sandbox & Connect ({{minutes}}m)",
                 })}
               </Button>
             </div>
@@ -822,10 +822,10 @@ export default function VmConnectTerminalDialog({
                   <p className="text-xs text-zinc-300">
                     {status === "starting_vm"
                       ? t("home.agentSelector.oauth.wakingVm", {
-                          name: vmName || "Cloud VM",
+                          name: vmName || "Cloud sandbox",
                           defaultValue: "Starting {{name}} — terminal will open automatically once ready...",
                         })
-                      : t("home.agentSelector.oauth.checkingVm", { defaultValue: "Checking workspace VM..." })}
+                      : t("home.agentSelector.oauth.checkingVm", { defaultValue: "Checking workspace sandbox..." })}
                   </p>
                 </div>
               )}
@@ -896,7 +896,7 @@ export default function VmConnectTerminalDialog({
             {t("home.agentSelector.oauth.vmDisclaimer", {
               agent: meta.name,
               defaultValue:
-                "Your {{agent}} sign-in is stored encrypted so your Cloud VMs stay connected and removed when you disconnect. Neuron Runner is not affiliated with this provider; you are responsible for following their terms.",
+                "Your {{agent}} sign-in is stored encrypted so your Cloud sandboxes stay connected and removed when you disconnect. Neuron Runner is not affiliated with this provider; you are responsible for following their terms.",
             })}{" "}
             <a
               href="/terms-of-service#byok-mcp"

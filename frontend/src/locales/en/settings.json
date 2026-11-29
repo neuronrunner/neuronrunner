@@ -75,7 +75,7 @@
     "individualPlan": {
       "title": "Team features are not available on the {{plan}} plan.",
       "freeDescription": "The Free plan is an individual plan supporting 1 member. Upgrade to Pro (up to 4 members) in the Billing tab to collaborate with teammates.",
-      "plusDescription": "The Plus plan ($10/mo) is an individual plan supporting 1 VM and 1 member. Upgrade to Pro (up to 4 members) in the Billing tab to collaborate with teammates."
+      "plusDescription": "The Plus plan ($10/mo) is an individual plan supporting 1 sandbox and 1 member. Upgrade to Pro (up to 4 members) in the Billing tab to collaborate with teammates."
     },
     "inviteForm": {
       "title": "Invite a teammate",
@@ -227,35 +227,35 @@
     },
     "byos": {
       "title": "Subscriptions",
-      "subtitle": "Connect your Claude Pro / Max, ChatGPT Plus / Pro, or Google Antigravity subscription to run official CLI agents inside your Cloud VM with zero LLM token charges.",
+      "subtitle": "Connect your Claude Pro / Max, ChatGPT Plus / Pro, or Google Antigravity subscription to run official CLI agents inside your Cloud sandbox with zero LLM token charges.",
       "connect": "Connect",
       "update": "Update",
-      "syncFromVm": "Sync from VM",
+      "syncFromVm": "Sync from sandbox",
       "disconnect": "Disconnect",
       "claude": {
         "name": "Claude Pro / Max (Claude Code)",
-        "hint": "Run 'claude setup-token' locally and paste the token, or run 'claude login' in your VM terminal and click Sync from VM.",
+        "hint": "Run 'claude setup-token' locally and paste the token, or run 'claude login' in your sandbox terminal and click Sync from sandbox.",
         "placeholder": "Paste claude setup-token (sk-ant-oat01-…) or credentials JSON"
       },
       "openai": {
         "name": "ChatGPT Plus / Pro (OpenAI Codex)",
-        "hint": "Paste your ~/.codex/auth.json content, or run 'codex login' inside your VM terminal and click Sync from VM.",
+        "hint": "Paste your ~/.codex/auth.json content, or run 'codex login' inside your sandbox terminal and click Sync from sandbox.",
         "placeholder": "Paste ~/.codex/auth.json or OAuth token"
       },
       "notices": {
         "connected": "{{provider}} connected. BYOS models are now available in Chat.",
-        "syncedFromVm": "{{provider}} synced from your running Cloud VM."
+        "syncedFromVm": "{{provider}} synced from your running Cloud sandbox."
       },
       "errors": {
-        "syncFailed": "Could not sync subscription credentials from the running VM."
+        "syncFailed": "Could not sync subscription credentials from the running sandbox."
       },
       "antigravity": {
         "name": "Google Antigravity / Gemini OAuth",
         "hint": "Paste your ~/.gemini/oauth_creds.json content, or connect Google OAuth directly from the Cloud Agent Selector.",
         "placeholder": "Paste ~/.gemini/oauth_creds.json or OAuth credentials"
       },
-      "computeNote": "BYOS charges $0.00 for LLM tokens. Execution runs inside your Cloud VM and uses your plan's VM quota first, then your Top-Up wallet ($0.006–$0.024/min).",
-      "manageBilling": "Manage VM & Top-Up"
+      "computeNote": "BYOS charges $0.00 for LLM tokens. Execution runs inside your Cloud sandbox and uses your plan's sandbox quota first, then your Top-Up wallet ($0.006–$0.024/min).",
+      "manageBilling": "Manage sandbox & Top-Up"
     },
     "auxiliary": {
       "title": "Model for titles and memory",
@@ -268,7 +268,7 @@
   "billing": {
     "selectWorkspace": "Select a workspace to view billing.",
     "title": "Workspace billing & plans",
-    "subtitle": "Subscriptions, unified usage quotas (LLM + Cloud VM), and extra-usage credits for {{workspace}}.",
+    "subtitle": "Subscriptions, unified usage quotas (LLM + Cloud sandbox), and extra-usage credits for {{workspace}}.",
     "subscriptionPlans": "Subscription plans",
     "currentPlanBadge": "Current: {{plan}}",
     "freePlanName": "Free",
@@ -276,13 +276,13 @@
     "perMonth": "/mo",
     "llmQuota": "${{amount}} compute quota",
     "vcpuHours": "Up to {{hours}} vCPU-hrs",
-    "maxVmsSingle": "Max {{count}} VM",
-    "maxVmsPlural": "Max {{count}} VMs",
+    "maxVmsSingle": "Max {{count}} sandbox",
+    "maxVmsPlural": "Max {{count}} sandboxes",
     "upToSeats": "Up to {{count}} seats",
     "activePlan": "Active plan",
     "upgradeTo": "Upgrade to {{plan}}",
     "walletBalance": "Extra-usage wallet balance",
-    "walletDescription": "Used for extra Cloud VM runtime beyond your monthly plan quota ($0.006–$0.024/min). Never expires.",
+    "walletDescription": "Used for extra Cloud sandbox runtime beyond your monthly plan quota ($0.006–$0.024/min). Never expires.",
     "topUpLabel": "Add extra-usage credits (USD, min $10.00)",
     "topUpButton": "Add ${{amount}}",
     "topUpNetCredit": "Wallet credit (0% fee)",
@@ -298,19 +298,19 @@
     "fallbackPlans": {
       "free": {
         "name": "Free",
-        "description": "$0.50/mo Cloud VM quota (Small 2 vCPU · 8 GB at $0.004/min)"
+        "description": "$0.50/mo Cloud sandbox quota (Small 2 vCPU · 8 GB at $0.004/min)"
       },
       "plus": {
         "name": "Plus",
-        "description": "$10.00/mo Cloud VM quota (~84 vCPU-hrs) · Small, Large & Ultra · BYOS/BYOK · Max 1 VM (no team)"
+        "description": "$10.00/mo Cloud sandbox quota (~84 vCPU-hrs) · Small, Large & Ultra · BYOS/BYOK · Max 1 sandbox (no team)"
       },
       "pro": {
         "name": "Pro",
-        "description": "$25.00/mo Cloud VM quota (~209 vCPU-hrs) · Small, Large & Ultra · Up to 4 members"
+        "description": "$25.00/mo Cloud sandbox quota (~209 vCPU-hrs) · Small, Large & Ultra · Up to 4 members"
       },
       "team": {
         "name": "Team",
-        "description": "$160.00/mo Cloud VM quota (~1,334 vCPU-hrs) · Up to 20 members"
+        "description": "$160.00/mo Cloud sandbox quota (~1,334 vCPU-hrs) · Up to 20 members"
       }
     },
     "errors": {
@@ -345,14 +345,14 @@
       "loadFailed": "Workspace usage could not be loaded."
     },
     "allowance": {
-      "title": "{{plan}} Plan · Usage Quota Windows (LLM + VM)",
-      "subtitle": "Monthly Cloud VM compute quota",
+      "title": "{{plan}} Plan · Usage Quota Windows (LLM + sandbox)",
+      "subtitle": "Monthly Cloud sandbox compute quota",
       "left": "${{amount}} left",
       "monthlyCycle": "Monthly Cycle (100%)",
-      "vmQuota": "Cloud VM Usage (from shared quota): <strong>{{used}} / {{included}} vCPU-hours</strong> ({{remaining}} vCPU-hrs usable)",
-      "verifyForFreeVm": "Complete account verification in Settings to unlock Cloud VM launches on the Free plan",
+      "vmQuota": "Cloud Sandbox Usage (from shared quota): <strong>{{used}} / {{included}} vCPU-hours</strong> ({{remaining}} vCPU-hrs usable)",
+      "verifyForFreeVm": "Complete account verification in Settings to unlock Cloud sandbox launches on the Free plan",
       "gitUnlockTitle": "Connect GitHub or GitLab to unlock your $10 Free starter credit",
-      "gitUnlockSubtitle": "Link a Git account once to activate your $10 (~84 vCPU-hrs) Free Cloud VM quota.",
+      "gitUnlockSubtitle": "Link a Git account once to activate your $10 (~84 vCPU-hrs) Free Cloud sandbox quota.",
       "connectGithub": "Connect GitHub",
       "connectGitlab": "Connect GitLab",
       "gitConnectError": "Could not connect your Git account. Try again.",
@@ -391,11 +391,11 @@
       "empty": "No model activity yet."
     },
     "vmSessions": {
-      "title": "VM compute sessions",
-      "subtitle": "Historical virtual machine runtime logs, preset tier specs, elapsed durations, and billed amounts.",
+      "title": "Sandbox compute sessions",
+      "subtitle": "Historical sandbox runtime logs, preset tier specs, elapsed durations, and billed amounts.",
       "sessions": "Sessions",
       "billedRuntime": "Billed runtime",
-      "vmCost": "VM cost",
+      "vmCost": "Sandbox cost",
       "columns": {
         "instance": "Instance",
         "tierSpecs": "Tier specs",
@@ -407,7 +407,7 @@
       "tierSpecs": "{{tier}} · {{cpu}} vCPU / {{ram}} GB RAM",
       "hourlyRate": "${{rate}}/hr",
       "billedDuration": "Billed {{duration}}",
-      "empty": "No VM compute sessions recorded yet."
+      "empty": "No sandbox compute sessions recorded yet."
     },
     "footerNote": "Cache reads are included in input tokens and charged once at the model’s cache read rate. BYOK provider charges are paid directly to your provider."
   },
@@ -680,14 +680,14 @@
     "deleteKey": "Delete key"
   },
   "vmSecrets": {
-    "selectWorkspace": "Select a workspace to manage VM secrets.",
-    "title": "VM Secrets",
+    "selectWorkspace": "Select a workspace to manage sandbox secrets.",
+    "title": "Sandbox Secrets",
     "subtitle": "Encrypted environment variables automatically injected into Virtual Machines in {{workspace}}.",
-    "loadingAriaLabel": "Loading VM secrets",
-    "readOnlyNotice": "Only workspace owners or admins can add, edit, or delete VM secrets.",
-    "searchPlaceholder": "Search secrets by key, description, or VM...",
+    "loadingAriaLabel": "Loading sandbox secrets",
+    "readOnlyNotice": "Only workspace owners or admins can add, edit, or delete sandbox secrets.",
+    "searchPlaceholder": "Search secrets by key, description, or sandbox...",
     "updatedAt": "Updated {{date}}",
-    "footerNote": "Secrets are encrypted at rest and never exposed in plaintext after saving. They are automatically injected into VM environment variables, interactive terminals, and agent shell commands.",
+    "footerNote": "Secrets are encrypted at rest and never exposed in plaintext after saving. They are automatically injected into sandbox environment variables, interactive terminals, and agent shell commands.",
     "actions": {
       "addSecret": "Add secret",
       "importEnv": "Import .env",
@@ -699,14 +699,14 @@
       "saving": "Saving..."
     },
     "scope": {
-      "allVms": "All VMs in workspace",
-      "specificVm": "Specific VM"
+      "allVms": "All sandboxes in workspace",
+      "specificVm": "Specific sandbox"
     },
     "filter": {
       "all": "All scopes"
     },
     "form": {
-      "addTitle": "Add new VM secret",
+      "addTitle": "Add new sandbox secret",
       "editTitle": "Edit {{key}}",
       "keyLabel": "Variable name",
       "scopeLabel": "Scope",
@@ -725,27 +725,27 @@
       "importing": "Importing..."
     },
     "empty": {
-      "title": "No VM secrets yet",
-      "description": "Store API keys, database URLs, and credentials securely so your VMs and agents can use them as environment variables.",
+      "title": "No sandbox secrets yet",
+      "description": "Store API keys, database URLs, and credentials securely so your sandboxes and agents can use them as environment variables.",
       "filtered": "No secrets match your current search or filter."
     },
     "toast": {
       "createdTitle": "Secret added",
       "updatedTitle": "Secret updated",
       "savedDescription": "{{key}} has been encrypted and saved.",
-      "syncedDescription": "{{key}} saved and synced to {{count}} running VM(s).",
+      "syncedDescription": "{{key}} saved and synced to {{count}} running sandbox(s).",
       "importedTitle": "Secrets imported",
       "importedDescription": "{{count}} secret(s) encrypted and saved.",
       "deletedTitle": "Secret deleted",
       "deletedDescription": "{{key}} has been removed."
     },
     "errors": {
-      "loadFailed": "Could not load VM secrets.",
+      "loadFailed": "Could not load sandbox secrets.",
       "keyRequired": "Variable name is required.",
       "valueRequired": "Secret value is required.",
-      "saveFailed": "Could not save VM secret.",
+      "saveFailed": "Could not save sandbox secret.",
       "importFailed": "Could not import .env secrets.",
-      "deleteFailed": "Could not delete VM secret."
+      "deleteFailed": "Could not delete sandbox secret."
     }
   }
 }
