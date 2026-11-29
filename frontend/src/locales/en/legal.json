@@ -20,10 +20,10 @@
     },
     "lastUpdated": "Last updated: November 12, 2026",
     "title": "Terms of Service",
-    "intro": "Welcome to Neuron Runner (\"Neuron Runner,\" \"we,\" \"our,\" or \"us\"). These Terms of Service (\"Terms\") govern your access to and use of our website at neuronrunner.com, our autonomous coding workspace, cloud Linux sandbox virtual machines (\"VMs\"), Model Context Protocol (\"MCP\") connectors, OpenAI-compatible APIs, and related services (collectively, the \"Service\"). By creating an account, accessing, or using the Service, you agree to be bound by these Terms and our <privacyLink>Privacy Policy</privacyLink>.",
+    "intro": "Welcome to Neuron Runner (\"Neuron Runner,\" \"we,\" \"our,\" or \"us\"). These Terms of Service (\"Terms\") govern your access to and use of our website at neuronrunner.com, our autonomous coding workspace, cloud Linux sandbox sandboxes (\"sandboxes\"), Model Context Protocol (\"MCP\") connectors, OpenAI-compatible APIs, and related services (collectively, the \"Service\"). By creating an account, accessing, or using the Service, you agree to be bound by these Terms and our <privacyLink>Privacy Policy</privacyLink>.",
     "toc": {
       "eligibility": "1. Eligibility & Accounts",
-      "sandboxCompute": "2. Cloud Sandboxes & VMs",
+      "sandboxCompute": "2. Cloud Sandboxes",
       "acceptableUse": "3. Acceptable Use Policy",
       "billing": "4. Plans, Quotas & Billing",
       "byokMcp": "5. BYOK, MCP & API Access",
@@ -42,16 +42,16 @@
         "p2": "To access most features of the Service, you must register for an account using a valid email address or a supported OAuth provider (such as Google or GitHub). You agree to provide accurate and complete information and keep it up to date. You are solely responsible for maintaining the confidentiality of your credentials, API tokens, and workspace invitations, and for all activities that occur under your account or team workspace."
       },
       "sandboxCompute": {
-        "heading": "2. Cloud Linux Sandboxes, VMs, and Snapshots",
-        "intro": "Neuron Runner provides isolated cloud Linux virtual machines, web terminals, live VNC desktop streams, and port preview relays for software development and testing. Your use of cloud compute resources is subject to the tier limits of your active subscription plan:",
+        "heading": "2. Cloud Linux Sandboxes and Snapshots",
+        "intro": "Neuron Runner provides isolated cloud Linux sandboxes, web terminals, live VNC desktop streams, and port preview relays for software development and testing. Your use of cloud compute resources is subject to the tier limits of your active subscription plan:",
         "items": {
           "sessionDuration": {
             "title": "Session Duration and Idle Timeouts.",
-            "body": "Continuous VM sessions are subject to plan-specific maximum durations (e.g., up to 20 minutes on the Free plan and up to 60 minutes on paid plans, unless extended or snapshotted). Unsaved ephemeral state in a terminated or expired session cannot be recovered."
+            "body": "Continuous sandbox sessions are subject to plan-specific maximum durations (e.g., up to 20 minutes on the Free plan and up to 60 minutes on paid plans, unless extended or snapshotted). Unsaved ephemeral state in a terminated or expired session cannot be recovered."
           },
           "persistentSnapshots": {
             "title": "Persistent Snapshots.",
-            "body": "Paid plans include a designated quota of persistent VM snapshots. If you downgrade or cancel your subscription, or if your account remains inactive for an extended period, we reserve the right to prune or delete snapshots that exceed your current plan's storage allocation after reasonable notice."
+            "body": "Paid plans include a designated quota of persistent sandbox snapshots. If you downgrade or cancel your subscription, or if your account remains inactive for an extended period, we reserve the right to prune or delete snapshots that exceed your current plan's storage allocation after reasonable notice."
           },
           "fairUse": {
             "title": "Resource Fair Use & Isolation.",
@@ -61,7 +61,7 @@
       },
       "acceptableUse": {
         "heading": "3. Acceptable Use Policy",
-        "intro": "You agree to use the Service, AI models, and cloud VMs only for lawful software development, research, and productivity purposes. Generating, requesting, rendering, hosting, or distributing any sexually explicit, adult, pornographic, or NSFW (\"Not Safe For Work\") content in general is strictly prohibited. You agree <not>not</not> to:",
+        "intro": "You agree to use the Service, AI models, and cloud sandboxes only for lawful software development, research, and productivity purposes. Generating, requesting, rendering, hosting, or distributing any sexually explicit, adult, pornographic, or NSFW (\"Not Safe For Work\") content in general is strictly prohibited. You agree <not>not</not> to:",
         "items": {
           "nsfw": {
             "title": "Sexually Explicit, Adult & NSFW Content.",
@@ -73,22 +73,22 @@
           },
           "cryptoMining": {
             "title": "Cryptocurrency Mining.",
-            "body": "Perform cryptocurrency mining, proof-of-work hashing, or blockchain node validation inside any Neuron Runner sandbox or VM."
+            "body": "Perform cryptocurrency mining, proof-of-work hashing, or blockchain node validation inside any Neuron Runner sandbox."
           },
           "networkAbuse": {
             "title": "Network Abuse & Cyberattacks.",
-            "body": "Use cloud VMs or preview URLs to launch denial-of-service (DoS/DDoS) attacks, unauthorized port scans, vulnerability exploitation against third-party targets, command-and-control (C2) servers, phishing pages, malware distribution, or bulk unsolicited messaging (spam)."
+            "body": "Use cloud sandboxes or preview URLs to launch denial-of-service (DoS/DDoS) attacks, unauthorized port scans, vulnerability exploitation against third-party targets, command-and-control (C2) servers, phishing pages, malware distribution, or bulk unsolicited messaging (spam)."
           },
           "sandboxEscape": {
             "title": "Sandbox Escape & Infrastructure Tampering.",
-            "body": "Attempt to breach container/VM isolation, probe host networks or metadata services, or gain unauthorized access to other users' workspaces, sandboxes, or accounts."
+            "body": "Attempt to breach container/sandbox isolation, probe host networks or metadata services, or gain unauthorized access to other users' workspaces, sandboxes, or accounts."
           },
           "rateLimit": {
             "title": "Rate-Limit & Quota Circumvention.",
             "body": "Create multiple free accounts, automate abusive sign-ups, or otherwise circumvent monthly allowances, vCPU quotas, or billing controls."
           }
         },
-        "outro": "Neuron Runner maintains a zero-tolerance policy for sexually explicit and unlawful content. We enforce automated and manual content safety controls, and we reserve the right to screen prompts, inputs, and generated content to ensure compliance with our content policies and payment processor standards. Any violation will result in immediate account suspension, VM termination, and forfeiture of remaining balances without refund."
+        "outro": "Neuron Runner maintains a zero-tolerance policy for sexually explicit and unlawful content. We enforce automated and manual content safety controls, and we reserve the right to screen prompts, inputs, and generated content to ensure compliance with our content policies and payment processor standards. Any violation will result in immediate account suspension, sandbox termination, and forfeiture of remaining balances without refund."
       },
       "billing": {
         "heading": "4. Subscriptions, Usage Allowances, and Billing",
@@ -107,7 +107,7 @@
           },
           "topUps": {
             "title": "Extra-Usage Top-Ups & Processing Fees.",
-            "body": "Paid subscribers may enable extra-usage wallet top-ups to continue running models or VMs beyond their included allowances. Top-up transactions may be subject to a disclosed payment processing fee. Purchased credits and top-up balances have no cash value, are non-transferable, and are non-refundable except where required by applicable law."
+            "body": "Paid subscribers may enable extra-usage wallet top-ups to continue running models or sandboxes beyond their included allowances. Top-up transactions may be subject to a disclosed payment processing fee. Purchased credits and top-up balances have no cash value, are non-transferable, and are non-refundable except where required by applicable law."
           },
           "cancellations": {
             "title": "Cancellations & Plan Changes.",
@@ -124,8 +124,8 @@
             "body": "When you use BYOK or connect external MCP servers (e.g., GitHub, Linear, Slack, Notion, or custom HTTP/Stdio servers), your use of those services is governed by your separate agreement with the respective provider. You are solely responsible for any usage charges billed directly by your BYOK provider."
           },
           "vmCliSessions": {
-            "title": "In-VM CLI Sessions & Third-Party Subscriptions.",
-            "body": "If you sign in to an official third-party command-line tool inside your isolated Cloud VM, your authentication session and credentials remain strictly inside that VM and are not read, extracted, or stored by Neuron Runner. Neuron Runner is an independent cloud compute platform and is not affiliated with, sponsored by, or endorsed by Anthropic, OpenAI, Google, or any other model provider. You are solely responsible for verifying and complying with your provider's applicable subscription terms, acceptable use policies, and usage limits; any account suspension, rate-limiting, or restriction imposed by a third-party provider is outside Neuron Runner's control and responsibility."
+            "title": "In-Sandbox CLI Sessions & Third-Party Subscriptions.",
+            "body": "If you sign in to an official third-party command-line tool inside your isolated Cloud sandbox, your authentication session and credentials remain strictly inside that sandbox and are not read, extracted, or stored by Neuron Runner. Neuron Runner is an independent cloud compute platform and is not affiliated with, sponsored by, or endorsed by Anthropic, OpenAI, Google, or any other model provider. You are solely responsible for verifying and complying with your provider's applicable subscription terms, acceptable use policies, and usage limits; any account suspension, rate-limiting, or restriction imposed by a third-party provider is outside Neuron Runner's control and responsibility."
           },
           "connectorSafety": {
             "title": "External Connector Safety.",
@@ -141,7 +141,7 @@
         },
         "limitedLicense": {
           "title": "Limited Service License.",
-          "body": "You grant Neuron Runner a worldwide, non-exclusive, royalty-free license to host, execute in sandboxes, create VM snapshots, transmit to your selected AI model providers, and display your Inputs and Outputs solely as necessary to provide, secure, and maintain the Service for you and your authorized workspace members."
+          "body": "You grant Neuron Runner a worldwide, non-exclusive, royalty-free license to host, execute in sandboxes, create sandbox snapshots, transmit to your selected AI model providers, and display your Inputs and Outputs solely as necessary to provide, secure, and maintain the Service for you and your authorized workspace members."
         },
         "platformIp": {
           "title": "Platform IP.",
@@ -154,7 +154,7 @@
       },
       "termination": {
         "heading": "8. Suspension and Termination",
-        "body": "We reserve the right to immediately suspend or terminate your account, active VMs, preview URLs, or API access, with or without prior notice, if we reasonably determine that: (a) you have breached these Terms or our Acceptable Use Policy (including generating, requesting, or distributing sexually explicit, adult, NSFW, or unlawful content); (b) your sandbox poses a security, legal, or operational risk to our infrastructure or third parties; or (c) your account has overdue, uncollectible, or disputed payment obligations."
+        "body": "We reserve the right to immediately suspend or terminate your account, active sandboxes, preview URLs, or API access, with or without prior notice, if we reasonably determine that: (a) you have breached these Terms or our Acceptable Use Policy (including generating, requesting, or distributing sexually explicit, adult, NSFW, or unlawful content); (b) your sandbox poses a security, legal, or operational risk to our infrastructure or third parties; or (c) your account has overdue, uncollectible, or disputed payment obligations."
       },
       "warranties": {
         "heading": "9. Disclaimer of Warranties",
@@ -168,7 +168,7 @@
         "heading": "11. Indemnification, Governing Law, and Modifications",
         "indemnity": {
           "title": "Indemnification.",
-          "body": "You agree to defend, indemnify, and hold harmless Neuron Runner and its affiliates from and against any claims, liabilities, damages, losses, and expenses (including reasonable legal fees) arising out of or connected with your Inputs, your use of cloud VMs or MCP connectors, or your violation of these Terms or applicable law."
+          "body": "You agree to defend, indemnify, and hold harmless Neuron Runner and its affiliates from and against any claims, liabilities, damages, losses, and expenses (including reasonable legal fees) arising out of or connected with your Inputs, your use of cloud sandboxes or MCP connectors, or your violation of these Terms or applicable law."
         },
         "modifications": {
           "title": "Modifications to Terms.",
@@ -212,7 +212,7 @@
           },
           "workspaceContent": {
             "title": "Prompts, Code, and Workspace Content.",
-            "body": "The chat prompts, files, repositories, terminal commands, and AI outputs you create or process within your projects and cloud Linux VM sandboxes."
+            "body": "The chat prompts, files, repositories, terminal commands, and AI outputs you create or process within your projects and cloud Linux sandbox sandboxes."
           },
           "credentials": {
             "title": "Integration Credentials (BYOK & MCP).",
@@ -231,7 +231,7 @@
         "autoItems": {
           "telemetry": {
             "title": "Usage and Quota Telemetry.",
-            "body": "Models invoked, token counts, cloud VM runtime duration (vCPU-hours), snapshot counts, and MCP tool execution timestamps required for billing and rate-limiting."
+            "body": "Models invoked, token counts, cloud sandbox runtime duration (vCPU-hours), snapshot counts, and MCP tool execution timestamps required for billing and rate-limiting."
           },
           "deviceLog": {
             "title": "Device and Log Information.",
@@ -243,7 +243,7 @@
         "heading": "2. How We Use Information and Legal Bases",
         "intro": "We process your information for the following purposes (relying on performance of a contract, legitimate business interests, legal compliance, or your consent where applicable under GDPR/KVKK):",
         "items": {
-          "provisioning": "To provision and operate your coding workspaces, cloud Linux sandboxes, and persistent VM snapshots.",
+          "provisioning": "To provision and operate your coding workspaces, cloud Linux sandboxes, and persistent sandbox snapshots.",
           "routing": "To route your prompts and tool calls to the AI models and MCP connectors you select.",
           "billing": "To calculate LLM allowances, vCPU-hour consumption, and process subscription or top-up payments.",
           "auth": "To authenticate your sessions, send one-time verification codes (OTP), and manage team workspace invitations.",
@@ -254,7 +254,7 @@
       "aiPrivacy": {
         "heading": "3. AI Data Privacy and Model Training Policy",
         "calloutTitle": "No Training on Private Workspace Code:",
-        "calloutBody": "Neuron Runner does <not>not</not> use your private source code, workspace files, VM snapshots, environment variables, or prompts to train or fine-tune foundation AI models.",
+        "calloutBody": "Neuron Runner does <not>not</not> use your private source code, workspace files, sandbox snapshots, environment variables, or prompts to train or fine-tune foundation AI models.",
         "body": "When you run a model through Neuron Runner, your prompt and relevant context are transmitted to the selected model inference provider (or directly using your own API key when BYOK is enabled) solely to generate the requested response. If you use your own API key (BYOK), data retention and processing by that upstream provider are governed by your direct agreement and privacy settings with that provider."
       },
       "sandboxCredentials": {
@@ -266,7 +266,7 @@
           },
           "isolation": {
             "title": "Sandbox Isolation.",
-            "body": "Each cloud VM session runs in an isolated virtualized environment with dedicated token-authenticated terminal and desktop preview channels."
+            "body": "Each cloud sandbox session runs in an isolated virtualized environment with dedicated token-authenticated terminal and desktop preview channels."
           }
         }
       },
@@ -276,7 +276,7 @@
         "items": {
           "infrastructure": {
             "title": "Infrastructure & Compute Providers.",
-            "body": "Cloud hosting, database, and virtual machine infrastructure providers that host our platform and execute sandbox containers."
+            "body": "Cloud hosting, database, and sandbox infrastructure providers that host our platform and execute sandbox containers."
           },
           "aiProviders": {
             "title": "AI Model Inference Providers.",
@@ -302,11 +302,11 @@
       },
       "cookiesStorage": {
         "heading": "6. Cookies and Local Storage",
-        "body": "We use strictly necessary browser storage (<code>localStorage</code> and session cookies) to keep you signed in (storing access and refresh tokens), remember your active workspace and selected VM state, and persist UI preferences such as light/dark theme mode. We do not use third-party cross-site advertising cookies."
+        "body": "We use strictly necessary browser storage (<code>localStorage</code> and session cookies) to keep you signed in (storing access and refresh tokens), remember your active workspace and selected sandbox state, and persist UI preferences such as light/dark theme mode. We do not use third-party cross-site advertising cookies."
       },
       "retentionSecurity": {
         "heading": "7. Data Retention and Security",
-        "p1": "We retain your account data, chat history, workspace files, and persistent VM snapshots for as long as your account remains active or as needed to provide the Services. Ephemeral sandbox sessions that are not snapshotted are destroyed automatically when the VM session ends.",
+        "p1": "We retain your account data, chat history, workspace files, and persistent sandbox snapshots for as long as your account remains active or as needed to provide the Services. Ephemeral sandbox sessions that are not snapshotted are destroyed automatically when the sandbox session ends.",
         "p2": "When you delete a project, revoke an MCP connector, remove a BYOK key, or request account deletion, we delete the associated credentials and workspace artifacts from active systems, retaining only billing and audit records required for tax, accounting, fraud prevention, or legal compliance."
       },
       "yourRights": {

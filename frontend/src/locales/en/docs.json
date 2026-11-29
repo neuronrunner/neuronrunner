@@ -88,7 +88,7 @@
         "mrrTitle": "MRR / ARR",
         "mrrSub": "{{active}} active subs • {{canceled}} canceled",
         "cogsTitle": "TOTAL COGS",
-        "cogsSub": "LLM ${{llm}} • VM ${{vm}} • Media ${{img}}",
+        "cogsSub": "LLM ${{llm}} • Sandbox ${{vm}} • Media ${{img}}",
         "netProfitTitle": "NET PROFIT",
         "marginPct": "Margin: {{margin}}%",
         "noRevenueYet": "No collected revenue in range",
@@ -129,12 +129,12 @@
         "requests": "Total Requests",
         "failed": "Failed",
         "tokens": "Total Tokens",
-        "vmHours": "VM Hours",
+        "vmHours": "Sandbox Hours",
         "conversations": "Chat Sessions",
         "images": "Images/Videos",
         "successRate": "Success Rate",
         "cacheHitRate": "Cache Hit Rate",
-        "activeVms": "Active VMs",
+        "activeVms": "Active sandboxes",
         "byokRequests": "Agent / BYOK"
       },
       "topModels": {

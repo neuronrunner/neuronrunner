@@ -33,7 +33,7 @@
       "workspace": "Workspace",
       "team": "Team",
       "providerKeys": "Provider keys (BYOK)",
-      "vmSecrets": "VM Secrets",
+      "vmSecrets": "Sandbox Secrets",
       "billing": "Billing",
       "usage": "Usage",
       "logs": "Logs",
