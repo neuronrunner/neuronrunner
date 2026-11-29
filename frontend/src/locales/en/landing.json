@@ -222,7 +222,7 @@
       },
       "sandbox": {
         "running": "running",
-        "vcpu": "vCPU",
+        "vcpu": "Physical cores",
         "ram": "RAM",
         "disk": "Disk",
         "liveVnc": "Live VNC Desktop",
@@ -280,7 +280,7 @@
     "description": "The agent brain, your project workspace, and a dedicated Linux sandbox stay continuously synced in the cloud. Hover a layer to see how the agent operates.",
     "floatCards": {
       "vmAttachedTitle": "Cloud agent · VM attached",
-      "vmAttachedSubtitle": "lightning-atlas · 4 vCPU",
+      "vmAttachedSubtitle": "lightning-atlas · 4 physical cores",
       "testsPassedTitle": "Terminal 2 · 18 tests passed",
       "vncTitle": "Agent on VNC desktop",
       "vncSubtitle": "lightning-atlas · :5901 GUI",
@@ -307,7 +307,7 @@
       "terminalLabel": "Terminal 2",
       "testsPassed": "✓ 18 tests passed (1.42s)",
       "vncLive": "VNC · :5901 live",
-      "specs": "4 vCPU · 12 GB RAM",
+      "specs": "4 physical cores · 12 GB RAM",
       "vmAttached": "VM attached",
       "promptPlaceholder": "Assign a coding task to your cloud agent...",
       "modelSummary": "Kimi K3.1 Pro · Medium"
@@ -464,7 +464,7 @@
       "assistantSummary2": "Pull request <pr>#42</pr> is ready for review — what can I ship for you next?",
       "askPlaceholder": "Ask anything...",
       "closeToolsAriaLabel": "Close tools panel",
-      "vmFooterSpec": "lightning-atlas · 4 vCPU",
+      "vmFooterSpec": "lightning-atlas · 4 physical cores",
       "backToChat": "Back to chat"
     },
     "vmDropdown": {
@@ -494,7 +494,7 @@
         "badge": "Starter",
         "tagline": "Try cloud Linux sandboxes with $10 starter credit, BYOS, and BYOK.",
         "llmAllowance": "$10 starter",
-        "vcpuQuota": "Up to 84 vCPU-hrs",
+        "vcpuQuota": "Up to 84 core-hrs",
         "vcpuSubnote": "Covers a Small sandbox ($0.004/min)",
         "highlights": [
           "<strong>$10.00 starter credit</strong> for Cloud sandboxes (~42 hrs Small sandbox)",
@@ -509,11 +509,11 @@
         "badge": "Most Popular",
         "tagline": "Dedicated cloud sandboxs for solo builders with BYOS or BYOK.",
         "llmAllowance": "$20 / mo",
-        "vcpuQuota": "Up to 167 vCPU-hrs / mo",
+        "vcpuQuota": "Up to 167 core-hrs / mo",
         "vcpuSubnote": "Covers Small, Large & Ultra VMs",
         "highlights": [
-          "<strong>$20.00/mo compute quota</strong> for Cloud sandboxes (<strong>~167 vCPU-hrs</strong>)",
-          "Up to <strong>2 parallel VMs</strong> (Small, Large & Ultra up to 8 vCPU · 32 GB)",
+          "<strong>$20.00/mo compute quota</strong> for Cloud sandboxes (<strong>~167 core-hrs</strong>)",
+          "Up to <strong>2 parallel VMs</strong> (Small, Large & Ultra up to 8 physical cores · 32 GB)",
           "Bring your <strong>own Claude Code, Codex or Antigravity subscription</strong> (BYOS) or API keys (BYOK)"
         ],
         "ctaLabel": "Upgrade to Pro"
@@ -524,11 +524,11 @@
         "badge": "Power",
         "tagline": "Bonus compute, 4 parallel VMs, and up to 5 workspace members.",
         "llmAllowance": "$55 / mo",
-        "vcpuQuota": "Up to 459 vCPU-hrs / mo",
+        "vcpuQuota": "Up to 459 core-hrs / mo",
         "vcpuSubnote": "Covers Small, Large & Ultra VMs",
         "highlights": [
-          "<strong>$55.00/mo compute quota</strong> (<strong>$5 bonus</strong> included, ~459 vCPU-hrs)",
-          "Up to <strong>4 parallel Cloud sandboxes</strong> (up to 8 vCPU · 32 GB) & unlimited environments",
+          "<strong>$55.00/mo compute quota</strong> (<strong>$5 bonus</strong> included, ~459 core-hrs)",
+          "Up to <strong>4 parallel Cloud sandboxes</strong> (up to 8 physical cores · 32 GB) & unlimited environments",
           "Up to <strong>5 workspace members</strong> with shared compute pool"
         ],
         "ctaLabel": "Upgrade to Max"
@@ -539,11 +539,11 @@
         "badge": "Teams",
         "tagline": "Shared compute workspace for up to 20 seats and 10 parallel VMs.",
         "llmAllowance": "$220 / mo",
-        "vcpuQuota": "Up to 1,834 vCPU-hrs / mo",
+        "vcpuQuota": "Up to 1,834 core-hrs / mo",
         "vcpuSubnote": "Covers Small, Large & Ultra VMs",
         "highlights": [
-          "<strong>$220.00/mo pooled team quota</strong> (<strong>$20 bonus</strong> included, ~1,834 vCPU-hrs)",
-          "Up to <strong>10 parallel Cloud sandboxes</strong> (up to 8 vCPU · 32 GB) & persistent disks",
+          "<strong>$220.00/mo pooled team quota</strong> (<strong>$20 bonus</strong> included, ~1,834 core-hrs)",
+          "Up to <strong>10 parallel Cloud sandboxes</strong> (up to 8 physical cores · 32 GB) & persistent disks",
           "Up to <strong>20 workspace members</strong> & role permissions",
           "<strong>Shared extra-usage wallet</strong> & unified team invoices"
         ],
@@ -573,11 +573,11 @@
       }
     },
     "vms": {
-      "vcpuHrsUnit": "{{cpu}} vCPU-hrs",
+      "vcpuHrsUnit": "{{cpu}} core-hrs",
       "perActiveHour": "/ active hr",
       "overageRate": "Plan quota first · $0.00 stopped",
       "cpuLabel": "CPU",
-      "cpuValue": "{{cpu}} vCPU",
+      "cpuValue": "{{cpu}} physical cores",
       "memoryLabel": "Memory",
       "memoryValue": "{{memory}} GB",
       "includedIn": "Included in",
@@ -591,7 +591,7 @@
           "tagline": "Everyday coding, agents, scripts, and lightweight web previews.",
           "planAccess": "Free, Pro, Max & Team",
           "highlights": [
-            "2 dedicated vCPU (performance-class, never throttled)",
+            "2 dedicated physical cores (performance-class, never throttled)",
             "8 GB memory · Persistent workspace volume (by plan)",
             "$0.004/min included · $0.006/min after quota",
             "Pro: ~83 hrs/mo · Max: ~230 hrs/mo · Team: ~915 hrs/mo"
@@ -604,7 +604,7 @@
           "tagline": "Full-stack development, Docker services, and live VNC tests.",
           "planAccess": "Pro, Max & Team",
           "highlights": [
-            "4 dedicated vCPU (performance-class, never throttled)",
+            "4 dedicated physical cores (performance-class, never throttled)",
             "16 GB memory · Persistent workspace volume (by plan)",
             "$0.008/min included · $0.012/min after quota",
             "Pro: ~41 hrs/mo · Max: ~115 hrs/mo · Team: ~458 hrs/mo"
@@ -617,7 +617,7 @@
           "tagline": "Heavy compilation, large monorepos, and parallel test suites.",
           "planAccess": "Pro, Max & Team",
           "highlights": [
-            "8 dedicated vCPU (performance-class, never throttled)",
+            "8 dedicated physical cores (performance-class, never throttled)",
             "32 GB memory · Persistent workspace volume (by plan)",
             "$0.016/min included · $0.024/min after quota",
             "Pro: ~20 hrs/mo · Max: ~57 hrs/mo · Team: ~229 hrs/mo"
@@ -656,7 +656,7 @@
         "max": "Max ($50)",
         "team": "Team ($200)"
       },
-      "footnote": "* Free plan includes $10 starter Cloud sandbox credit (Small 2 vCPU · 8 GB, $0.004/min) after standard account verification. After the quota runs out, VMs bill your wallet at 1.5× ($0.006/min Small).",
+      "footnote": "* Free plan includes $10 starter Cloud sandbox credit (Small 2 physical cores · 8 GB, $0.004/min) after standard account verification. After the quota runs out, VMs bill your wallet at 1.5× ($0.006/min Small).",
       "rows": [
         {
           "feature": "Monthly Price",
@@ -681,17 +681,17 @@
         },
         {
           "feature": "Included VM Compute",
-          "free": "Up to 84 vCPU-hrs",
-          "pro": "Up to 167 vCPU-hrs / mo",
-          "max": "Up to 459 vCPU-hrs / mo",
-          "team": "Up to 1,834 vCPU-hrs / mo"
+          "free": "Up to 84 core-hrs",
+          "pro": "Up to 167 core-hrs / mo",
+          "max": "Up to 459 core-hrs / mo",
+          "team": "Up to 1,834 core-hrs / mo"
         },
         {
           "feature": "Max VM Hardware Tier",
-          "free": "Small · 2 vCPU · 8 GB",
-          "pro": "Ultra · 8 vCPU · 32 GB",
-          "max": "Ultra · 8 vCPU · 32 GB",
-          "team": "Ultra · 8 vCPU · 32 GB"
+          "free": "Small · 2 physical cores · 8 GB",
+          "pro": "Ultra · 8 physical cores · 32 GB",
+          "max": "Ultra · 8 physical cores · 32 GB",
+          "team": "Ultra · 8 physical cores · 32 GB"
         },
         {
           "feature": "Parallel Cloud sandboxes",
@@ -753,7 +753,7 @@
         },
         {
           "question": "How do I access Cloud Sandbox VMs on the Free plan?",
-          "answer": "The Free plan includes $10 starter compute credit — about 42 hours on a Small sandbox (2 vCPU · 8 GB RAM). Complete standard account verification (Google/GitHub or phone) in Settings to unlock Cloud sandbox launches."
+          "answer": "The Free plan includes $10 starter compute credit — about 42 hours on a Small sandbox (2 physical cores · 8 GB RAM). Complete standard account verification (Google/GitHub or phone) in Settings to unlock Cloud sandbox launches."
         },
         {
           "question": "What happens if I exceed my plan quota?",
@@ -794,10 +794,10 @@
         "storage": "Storage",
         "environments": "Environments"
       },
-      "vcpuValue": "{{hours}} vCPU-hrs",
+      "vcpuValue": "{{hours}} core-hrs",
       "approxMinutes": "≈ {{minutes}} min on a Small sandbox",
       "approxHours": "≈ {{hours}} hrs on a Small sandbox",
-      "vmSize": "{{cores}} vCPU · {{ram}} GB RAM",
+      "vmSize": "{{cores}} physical cores · {{ram}} GB RAM",
       "minutes": "{{minutes}} min",
       "none": "None",
       "included": "Included",
@@ -842,14 +842,14 @@
         "name": "Plus",
         "period": "/mo",
         "quota": "$10.00/mo Quota (VM + $2 Free-Tier LLM)",
-        "vm": "Up to 8-core VM · ~200 vCPU-hrs",
+        "vm": "Up to 8-core VM · ~200 core-hrs",
         "note": "BYOS/BYOK · 1 Cloud sandbox · Single-user"
       },
       "pro": {
         "name": "Pro",
         "period": "/mo",
         "quota": "$25.00/mo Pooled Quota (VM + all LLMs)",
-        "vm": "Up to 8-core VM · ~550 vCPU-hrs",
+        "vm": "Up to 8-core VM · ~550 core-hrs",
         "note": "Up to 4 members · BYOS/BYOK"
       },
       "team": {
@@ -873,7 +873,7 @@
     },
     "compute": {
       "perHour": "/ hour",
-      "vcpuUnit": "{{cpu}} vCPU",
+      "vcpuUnit": "{{cpu}} physical cores",
       "ramUnit": "{{memory}} GB RAM",
       "diskUnit": "{{disk}} GB Disk",
       "tierHighlightsLabel": "Tier Highlights:",
