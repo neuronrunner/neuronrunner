@@ -50,7 +50,7 @@
         "noWorkspace": "Select or sign in to a workspace first to connect a subscription.",
         "adminOnly": "Only workspace owners or admins can connect CLI subscriptions.",
         "vmDialogTitle": "Connect {{agent}} in your VM terminal",
-        "vmDialogSubtitle": "Sign in directly using the official CLI inside your isolated Cloud VM. Click the generated login link to authorize.",
+        "vmDialogSubtitle": "Sign in directly using the official CLI inside your isolated Cloud sandbox. Click the generated login link to authorize.",
         "linkReady": "Login link ready — click to authorize in your browser",
         "pasteCodeLabel": "Paste the authorization code",
         "pasteCodeHint": "After authorizing in your browser, copy the code shown on the page and paste it here.",
@@ -72,11 +72,11 @@
         "openTab": "Open Login Link",
         "statusPreparing": "Preparing VM...",
         "statusNeedsVm": "No active VM",
-        "statusStartingVm": "Starting Cloud VM...",
+        "statusStartingVm": "Starting Cloud sandbox...",
         "statusConnecting": "Connecting terminal...",
         "statusReady": "Interactive — click links or paste code directly",
         "statusError": "Connection error",
-        "noVmTitle": "No Cloud VM running in this workspace",
+        "noVmTitle": "No Cloud sandbox running in this workspace",
         "noVmDesc": "Launch a {{minutes}}-minute VM so the official CLI can run inside your isolated environment and print your login link.",
         "launchVmButton": "Launch VM & Connect ({{minutes}}m)",
         "wakingVm": "Starting {{name}} — terminal will open automatically once ready...",
@@ -85,37 +85,37 @@
         "vmBootTimeout": "Virtual machine startup timed out. Please try again.",
         "wsTimeout": "Terminal connection timed out. Click Retry to reconnect.",
         "retryButton": "Retry",
-        "vmDisclaimer": "Your {{agent}} sign-in is stored encrypted so your Cloud VMs stay connected and removed when you disconnect. Neuron Runner is not affiliated with this provider; you are responsible for following their terms.",
+        "vmDisclaimer": "Your {{agent}} sign-in is stored encrypted so your Cloud sandboxes stay connected and removed when you disconnect. Neuron Runner is not affiliated with this provider; you are responsible for following their terms.",
         "vmDisclaimerTerms": "Terms of Service"
       }
     }
   },
   "seo": {
     "landing": {
-      "title": "Neuron Runner — Cloud AI Agents with Isolated Linux VM & Live VNC",
-      "description": "Every project gets an isolated Linux VM, live VNC desktop, browser, and terminal. Delegate a task — your agent writes, runs, and ships code in the cloud without touching your machine."
+      "title": "Neuron Runner — Cloud AI Agents with Isolated Linux sandbox & Live VNC",
+      "description": "Every project gets an isolated Linux sandbox, live VNC desktop, browser, and terminal. Delegate a task — your agent writes, runs, and ships code in the cloud without touching your machine."
     },
     "pricing": {
       "title": "Pricing & Compute Plans",
       "schemaName": "Pricing — Neuron Runner",
-      "description": "Transparent per-second cloud compute and subscription plans for autonomous AI agents. Free, Plus ($10) and Pro ($25) tiers with dedicated Linux VMs, BYOS and BYOK support.",
+      "description": "Transparent per-second cloud compute and subscription plans for autonomous AI agents. Free, Plus ($10) and Pro ($25) tiers with dedicated Linux sandboxes, BYOS and BYOK support.",
       "faq1Question": "How does autonomous cloud agent compute billing work?",
-      "faq1Answer": "Each plan includes a monthly USD compute quota ($0.50 Free, $10 Plus, $25 Pro) for per-second dedicated Cloud VMs: Small $0.004/min, Large $0.008/min, Ultra $0.016/min included; 1.5× after the quota; $0.00 when stopped. Bring your own AI subscription (BYOS) or API keys (BYOK) at 0% platform markup.",
+      "faq1Answer": "Each plan includes a monthly USD compute quota ($0.50 Free, $10 Plus, $25 Pro) for per-second dedicated Cloud sandboxes: Small $0.004/min, Large $0.008/min, Ultra $0.016/min included; 1.5× after the quota; $0.00 when stopped. Bring your own AI subscription (BYOS) or API keys (BYOK) at 0% platform markup.",
       "faq2Question": "Can I bring my own API keys (BYOK)?",
       "faq2Answer": "Yes! On every plan—including Free—you can add your own Anthropic, OpenAI, DeepSeek, or custom provider API keys in Workspace Settings with 0% platform fee."
     }
   },
   "hero": {
-    "badge": "Open-source cloud agents · Dedicated Linux VM & Live VNC",
+    "badge": "Open-source cloud agents · Dedicated Linux sandbox & Live VNC",
     "titleLine1": "Your agent works in the cloud.",
     "titleLine2": "With its own computer.",
-    "subtitle": "Every project gets an isolated Linux VM, live VNC desktop, browser, and terminal. Delegate a task — your agent writes, runs, and ships code in the cloud without touching your machine.",
+    "subtitle": "Every project gets an isolated Linux sandbox, live VNC desktop, browser, and terminal. Delegate a task — your agent writes, runs, and ships code in the cloud without touching your machine.",
     "launchCta": "Launch an agent",
     "signInCta": "Sign in",
     "chipsAriaLabel": "Supported workflows",
     "chips": {
       "autonomousAgent": "Autonomous Agent",
-      "isolatedVm": "Isolated Cloud VM",
+      "isolatedVm": "Isolated Cloud sandbox",
       "liveVnc": "Live VNC Desktop",
       "gitAutoPr": "Git & Auto-PR",
       "byos": "Bring Your Own Subscription"
@@ -137,7 +137,7 @@
       },
       "execute": {
         "label": "Execute",
-        "detail": "The agent edits code, installs packages, and builds inside a cloud Linux VM."
+        "detail": "The agent edits code, installs packages, and builds inside a cloud Linux sandbox."
       },
       "watchLive": {
         "label": "Watch Live",
@@ -152,7 +152,7 @@
   "featuresSection": {
     "eyebrow": "Full-stack cloud agent",
     "title": "An agent with hands, eyes, and its own cloud environment",
-    "description": "Unlike chat-only assistants, your agent reads your repo, executes code in a cloud VM, inspects the UI in a live VNC desktop, and uses your MCP integrations in one continuous loop."
+    "description": "Unlike chat-only assistants, your agent reads your repo, executes code in a cloud sandbox, inspects the UI in a live VNC desktop, and uses your MCP integrations in one continuous loop."
   },
   "features": {
     "cards": {
@@ -167,9 +167,9 @@
         ]
       },
       "sandbox": {
-        "eyebrow": "Cloud VM & Live VNC",
+        "eyebrow": "Cloud sandbox & Live VNC",
         "title": "Every agent gets a real computer",
-        "description": "Your agent doesn't just output code snippets — it executes them inside an isolated cloud Linux VM with a live terminal, browser, and interactive VNC desktop."
+        "description": "Your agent doesn't just output code snippets — it executes them inside an isolated cloud Linux sandbox with a live terminal, browser, and interactive VNC desktop."
       },
       "git": {
         "eyebrow": "Autonomous Git & PRs",
@@ -194,7 +194,7 @@
       "byos": {
         "eyebrow": "Bring Your Own Subscription",
         "title": "Use your Claude, ChatGPT & Gemini subscriptions",
-        "description": "Connect your Claude Pro / Max, ChatGPT Plus / Pro, or Google Antigravity OAuth subscription in one click — run official coding agents inside your Cloud VM with zero LLM token charges.",
+        "description": "Connect your Claude Pro / Max, ChatGPT Plus / Pro, or Google Antigravity OAuth subscription in one click — run official coding agents inside your Cloud sandbox with zero LLM token charges.",
         "points": [
           "Claude Pro / Max",
           "ChatGPT Plus / Pro",
@@ -266,7 +266,7 @@
         "antigravityPlan": "Google / Gemini OAuth",
         "connectedBadge": "Connected",
         "oauthBadge": "OAuth",
-        "vmCardTitle": "Cloud VM CLI Runner",
+        "vmCardTitle": "Cloud sandbox CLI Runner",
         "vmCardDetail": "1-click OAuth · Sync from VM",
         "zeroFeeLabel": "$0.00 LLM surcharge",
         "zeroFeeTitle": "Zero LLM token charges",
@@ -277,7 +277,7 @@
   "architecture": {
     "eyebrow": "Cloud agent architecture",
     "title": "Three cloud layers working as one",
-    "description": "The agent brain, your project workspace, and a dedicated Linux VM stay continuously synced in the cloud. Hover a layer to see how the agent operates.",
+    "description": "The agent brain, your project workspace, and a dedicated Linux sandbox stay continuously synced in the cloud. Hover a layer to see how the agent operates.",
     "floatCards": {
       "vmAttachedTitle": "Cloud agent · VM attached",
       "vmAttachedSubtitle": "lightning-atlas · 4 vCPU",
@@ -319,7 +319,7 @@
     "items": {
       "isolated": {
         "title": "100% Cloud-isolated",
-        "text": "Every agent runs inside a dedicated cloud VM for the project — untrusted code and heavy builds never touch your local computer."
+        "text": "Every agent runs inside a dedicated cloud sandbox for the project — untrusted code and heavy builds never touch your local computer."
       },
       "liveVnc": {
         "title": "Live VNC & browser",
@@ -481,7 +481,7 @@
       "badge": "Predictable VM Plans · Per-Second Compute · $0.00 Idle VMs",
       "titleLine1": "Simple VM plans that scale with you.",
       "titleLine2": "Bring your own AI.",
-      "subtitle": "Start free with <s1>$10 starter Cloud VM credit</s1>, upgrade to <s2>Pro ($20), Max ($50), or Team ($200)</s2> for dedicated Linux VMs with your own Claude Code, Codex, or Antigravity subscription, or connect your own API keys at 0% platform fee."
+      "subtitle": "Start free with <s1>$10 starter Cloud sandbox credit</s1>, upgrade to <s2>Pro ($20), Max ($50), or Team ($200)</s2> for dedicated Linux sandboxes with your own Claude Code, Codex, or Antigravity subscription, or connect your own API keys at 0% platform fee."
     },
     "planLabels": {
       "llmAllowance": "Usage Quota (LLM + VM)",
@@ -492,12 +492,12 @@
         "name": "Free",
         "period": "/ month",
         "badge": "Starter",
-        "tagline": "Try cloud Linux VMs with $10 starter credit, BYOS, and BYOK.",
+        "tagline": "Try cloud Linux sandboxes with $10 starter credit, BYOS, and BYOK.",
         "llmAllowance": "$10 starter",
         "vcpuQuota": "Up to 84 vCPU-hrs",
-        "vcpuSubnote": "Covers a Small VM ($0.004/min)",
+        "vcpuSubnote": "Covers a Small sandbox ($0.004/min)",
         "highlights": [
-          "<strong>$10.00 starter credit</strong> for Cloud VMs (~42 hrs Small VM)",
+          "<strong>$10.00 starter credit</strong> for Cloud sandboxes (~42 hrs Small sandbox)",
           "Access to <strong>2-core (8 GB RAM)</strong> Linux sandbox VMs · 1 active VM",
           "Bring your <strong>own subscription (BYOS)</strong> or <strong>API keys (BYOK)</strong> at 0% fee"
         ],
@@ -507,12 +507,12 @@
         "name": "Pro",
         "period": "/ month",
         "badge": "Most Popular",
-        "tagline": "Dedicated cloud VMs for solo builders with BYOS or BYOK.",
+        "tagline": "Dedicated cloud sandboxs for solo builders with BYOS or BYOK.",
         "llmAllowance": "$20 / mo",
         "vcpuQuota": "Up to 167 vCPU-hrs / mo",
         "vcpuSubnote": "Covers Small, Large & Ultra VMs",
         "highlights": [
-          "<strong>$20.00/mo compute quota</strong> for Cloud VMs (<strong>~167 vCPU-hrs</strong>)",
+          "<strong>$20.00/mo compute quota</strong> for Cloud sandboxes (<strong>~167 vCPU-hrs</strong>)",
           "Up to <strong>2 parallel VMs</strong> (Small, Large & Ultra up to 8 vCPU · 32 GB)",
           "Bring your <strong>own Claude Code, Codex or Antigravity subscription</strong> (BYOS) or API keys (BYOK)"
         ],
@@ -528,7 +528,7 @@
         "vcpuSubnote": "Covers Small, Large & Ultra VMs",
         "highlights": [
           "<strong>$55.00/mo compute quota</strong> (<strong>$5 bonus</strong> included, ~459 vCPU-hrs)",
-          "Up to <strong>4 parallel Cloud VMs</strong> (up to 8 vCPU · 32 GB) & unlimited environments",
+          "Up to <strong>4 parallel Cloud sandboxes</strong> (up to 8 vCPU · 32 GB) & unlimited environments",
           "Up to <strong>5 workspace members</strong> with shared compute pool"
         ],
         "ctaLabel": "Upgrade to Max"
@@ -543,7 +543,7 @@
         "vcpuSubnote": "Covers Small, Large & Ultra VMs",
         "highlights": [
           "<strong>$220.00/mo pooled team quota</strong> (<strong>$20 bonus</strong> included, ~1,834 vCPU-hrs)",
-          "Up to <strong>10 parallel Cloud VMs</strong> (up to 8 vCPU · 32 GB) & persistent disks",
+          "Up to <strong>10 parallel Cloud sandboxes</strong> (up to 8 vCPU · 32 GB) & persistent disks",
           "Up to <strong>20 workspace members</strong> & role permissions",
           "<strong>Shared extra-usage wallet</strong> & unified team invoices"
         ],
@@ -553,7 +553,7 @@
     "mechanics": {
       "wallet": {
         "title": "Extra-Usage Wallet ($10+ Top-Up)",
-        "description": "Your plan VM quota is always used first; subscriptions do not add wallet cash. Top up (min <s1>$10.00</s1>, 0% fee) for extra Cloud VM runtime at the after-quota rate ($0.006–$0.024/min) whenever you need more."
+        "description": "Your plan VM quota is always used first; subscriptions do not add wallet cash. Top up (min <s1>$10.00</s1>, 0% fee) for extra Cloud sandbox runtime at the after-quota rate ($0.006–$0.024/min) whenever you need more."
       },
       "byok": {
         "title": "Bring Your Own Key (0% Fee)",
@@ -561,12 +561,12 @@
       },
       "byos": {
         "title": "Bring Your Own Subscription (BYOS)",
-        "description": "Connect Claude Pro/Max, ChatGPT Plus/Pro, or Antigravity with <s1>$0.00 LLM token fees</s1>. Agents run inside your Cloud VM using plan VM hours or a $10+ compute-only Top-Up."
+        "description": "Connect Claude Pro/Max, ChatGPT Plus/Pro, or Antigravity with <s1>$0.00 LLM token fees</s1>. Agents run inside your Cloud sandbox using plan sandbox hours or a $10+ compute-only Top-Up."
       }
     },
     "breakdown": {
       "eyebrow": "Transparent Breakdown",
-      "title": "Explore cloud VMs & plan specs",
+      "title": "Explore cloud sandboxs & plan specs",
       "tabs": {
         "vms": "Cloud Sandbox VMs & VNC",
         "compare": "Compare Plans"
@@ -627,7 +627,7 @@
       },
       "includedCapabilities": [
         {
-          "title": "Root Linux VM",
+          "title": "Root Linux sandbox",
           "description": "Full passwordless sudo, Docker, apt, npm, pip, and custom system packages in an isolated cloud machine."
         },
         {
@@ -656,7 +656,7 @@
         "max": "Max ($50)",
         "team": "Team ($200)"
       },
-      "footnote": "* Free plan includes $10 starter Cloud VM credit (Small 2 vCPU · 8 GB, $0.004/min) after standard account verification. After the quota runs out, VMs bill your wallet at 1.5× ($0.006/min Small).",
+      "footnote": "* Free plan includes $10 starter Cloud sandbox credit (Small 2 vCPU · 8 GB, $0.004/min) after standard account verification. After the quota runs out, VMs bill your wallet at 1.5× ($0.006/min Small).",
       "rows": [
         {
           "feature": "Monthly Price",
@@ -673,7 +673,7 @@
           "team": "$220.00 / mo (+$20 bonus)"
         },
         {
-          "feature": "Cloud VM Rate (from Quota)",
+          "feature": "Cloud sandbox Rate (from Quota)",
           "free": "$0.004 / min*",
           "pro": "$0.004 – $0.016 / min",
           "max": "$0.004 – $0.016 / min",
@@ -694,7 +694,7 @@
           "team": "Ultra · 8 vCPU · 32 GB"
         },
         {
-          "feature": "Parallel Cloud VMs",
+          "feature": "Parallel Cloud sandboxes",
           "free": "1 VM",
           "pro": "2 VMs",
           "max": "4 VMs",
@@ -745,7 +745,7 @@
       "items": [
         {
           "question": "How does the monthly VM quota work?",
-          "answer": "Pro ($20), Max ($50), and Team ($200) include a monthly USD compute quota ($20 Pro, $55 Max, $220 Team; Free includes $10 starter credit) dedicated to Cloud VM runtime. You connect your own AI subscription (BYOS) or API keys (BYOK) at 0% platform markup."
+          "answer": "Pro ($20), Max ($50), and Team ($200) include a monthly USD compute quota ($20 Pro, $55 Max, $220 Team; Free includes $10 starter credit) dedicated to Cloud sandbox runtime. You connect your own AI subscription (BYOS) or API keys (BYOK) at 0% platform markup."
         },
         {
           "question": "How is Cloud Sandbox VM runtime billed?",
@@ -753,7 +753,7 @@
         },
         {
           "question": "How do I access Cloud Sandbox VMs on the Free plan?",
-          "answer": "The Free plan includes $10 starter compute credit — about 42 hours on a Small VM (2 vCPU · 8 GB RAM). Complete standard account verification (Google/GitHub or phone) in Settings to unlock Cloud VM launches."
+          "answer": "The Free plan includes $10 starter compute credit — about 42 hours on a Small sandbox (2 vCPU · 8 GB RAM). Complete standard account verification (Google/GitHub or phone) in Settings to unlock Cloud sandbox launches."
         },
         {
           "question": "What happens if I exceed my plan quota?",
@@ -771,7 +771,7 @@
     },
     "bottomCta": {
       "title": "Start free today. Upgrade as you ship.",
-      "description": "Get $10 starter Cloud VM credit on the Free plan, or upgrade to Pro ($20), Max ($50), and Team ($200) for dedicated Linux VMs with your own AI subscription or API keys.",
+      "description": "Get $10 starter Cloud sandbox credit on the Free plan, or upgrade to Pro ($20), Max ($50), and Team ($200) for dedicated Linux sandboxes with your own AI subscription or API keys.",
       "managePlan": "Manage Workspace Plan",
       "getStarted": "Get started for free",
       "signIn": "Sign in"
@@ -795,8 +795,8 @@
         "environments": "Environments"
       },
       "vcpuValue": "{{hours}} vCPU-hrs",
-      "approxMinutes": "≈ {{minutes}} min on a Small VM",
-      "approxHours": "≈ {{hours}} hrs on a Small VM",
+      "approxMinutes": "≈ {{minutes}} min on a Small sandbox",
+      "approxHours": "≈ {{hours}} hrs on a Small sandbox",
       "vmSize": "{{cores}} vCPU · {{ram}} GB RAM",
       "minutes": "{{minutes}} min",
       "none": "None",
@@ -835,7 +835,7 @@
         "name": "Free",
         "period": "/mo",
         "quota": "$0.50/mo Free-Tier (LLM + VM)",
-        "vm": "4-core Cloud VM ($0.16/hr)",
+        "vm": "4-core Cloud sandbox ($0.16/hr)",
         "note": "Standard account verification to unlock VM runtime"
       },
       "plus": {
@@ -843,7 +843,7 @@
         "period": "/mo",
         "quota": "$10.00/mo Quota (VM + $2 Free-Tier LLM)",
         "vm": "Up to 8-core VM · ~200 vCPU-hrs",
-        "note": "BYOS/BYOK · 1 Cloud VM · Single-user"
+        "note": "BYOS/BYOK · 1 Cloud sandbox · Single-user"
       },
       "pro": {
         "name": "Pro",
@@ -1066,9 +1066,9 @@
           "traditional": "Opaque credit multipliers & markups"
         },
         {
-          "feature": "Cloud Linux VM Quota",
+          "feature": "Cloud Linux sandbox Quota",
           "payAsYouGo": "$0.16–$0.32/hr from quota · $0.00 when stopped",
-          "traditional": "Billed 24/7 or no persistent Linux VM"
+          "traditional": "Billed 24/7 or no persistent Linux sandbox"
         },
         {
           "feature": "Overage Protection",
@@ -1077,7 +1077,7 @@
         },
         {
           "feature": "Team Collaboration",
-          "payAsYouGo": "Pooled $25/mo Pro quota for Cloud VMs + all LLMs (up to 4 members)",
+          "payAsYouGo": "Pooled $25/mo Pro quota for Cloud sandboxes + all LLMs (up to 4 members)",
           "traditional": "Isolated per-user limits with no shared VM pool"
         },
         {
@@ -1093,7 +1093,7 @@
       "items": [
         {
           "q": "How do the Free, Plus, and Pro plans work?",
-          "a": "Each plan provides a monthly USD quota ($0.50 Free, $10 Plus, $25 Pro) for LLM tokens and Cloud VM runtime ($0.16–$0.32/hr). Pro covers all models; on Free and Plus, premium models are billed from your wallet."
+          "a": "Each plan provides a monthly USD quota ($0.50 Free, $10 Plus, $25 Pro) for LLM tokens and Cloud sandbox runtime ($0.16–$0.32/hr). Pro covers all models; on Free and Plus, premium models are billed from your wallet."
         },
         {
           "q": "What happens when I reach my monthly limit?",

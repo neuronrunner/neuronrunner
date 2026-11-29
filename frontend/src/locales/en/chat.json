@@ -9,6 +9,8 @@
     "chatMobilePlaceholder": "Ask anything...",
     "codePlaceholder": "Describe what you want to build...",
     "preparingEnvironment": "Preparing environment...",
+    "reservingEnvironment": "Reserving environment...",
+    "settingUpEnvironment": "Setting up environment...",
     "codeMobilePlaceholder": "Describe what to build...",
     "dropFilesTitle": "Drop files to attach",
     "dropFilesDescription": "Images and documents (PNG, JPG, PDF, TXT, MD, CSV, Code up to 10MB)",
@@ -76,10 +78,10 @@
       "auditPrompt": "Perform an autonomous security, edge-case, and performance audit for this code: "
     },
     "code": {
-      "buildLabel": "Build & preview in cloud VM",
-      "buildPrompt": "Scaffold a full-stack app, start the dev server in the cloud VM, and verify the live preview for ",
+      "buildLabel": "Build & preview in cloud sandbox",
+      "buildPrompt": "Scaffold a full-stack app, start the dev server in the cloud sandbox, and verify the live preview for ",
       "terminalLabel": "Execute in cloud terminal",
-      "terminalPrompt": "Write a script, install dependencies in the isolated Linux VM, and run it in the terminal to ",
+      "terminalPrompt": "Write a script, install dependencies in the isolated Linux sandbox, and run it in the terminal to ",
       "migrationsLabel": "Migrations & seed data",
       "migrationsPrompt": "Write database migrations, run them in the sandbox environment, and seed test data for ",
       "prLabel": "Autonomous test & PR",
