@@ -28,3 +28,6 @@ staticfiles
 /backend/workspaces/
 dump.rdb
 .vite
+/deploy/data/
+/deploy/backups/
+/deploy/.admin-credentials

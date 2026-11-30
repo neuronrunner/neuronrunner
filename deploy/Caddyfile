@@ -1,0 +1,34 @@
+{
+	# CADDY_OPTS is empty, `email you@example.com` (Let's Encrypt contact) or
+	# `local_certs` (self-signed, for testing without a public domain).
+	{$CADDY_OPTS}
+}
+
+(common) {
+	encode zstd gzip
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+}
+
+{$APP_HOST} {
+	import common
+	reverse_proxy frontend:80
+}
+
+{$API_HOST} {
+	# REST, SSE (chat streaming) and WebSocket (terminal). No buffering so
+	# streamed tokens arrive immediately.
+	reverse_proxy backend:8000 {
+		flush_interval -1
+	}
+}
+
+{$PREVIEW_HOST} {
+	# Untrusted code from the sandbox is served here: keep it on its own origin.
+	reverse_proxy preview-proxy:8090 {
+		flush_interval -1
+	}
+}
