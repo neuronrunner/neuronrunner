@@ -3,11 +3,20 @@ title: Configuration
 description: Environment variables for the backend and frontend.
 ---
 
-The backend reads its settings from environment variables. With Docker Compose, values come from `backend/.env.example` first and are overridden by `backend/.env` when that file exists. The frontend reads `VITE_*` variables at **build time**.
+The backend reads its settings from environment variables. With the development `docker-compose.yml`, values come from `backend/.env.example` first and are overridden by `backend/.env` when that file exists. The frontend reads `VITE_*` variables at **build time** in development; the production image takes `API_URL` at start-up through `/config.js`, so changing the domain needs no rebuild.
+
+## Installed with the VPS installer?
+
+You do not need this page to get started. [The installer](./04-vps-install.md) generates `SECRET_KEY`, `WORKSPACE_KEYS_ENCRYPTION_KEY` and the database password, sets `DEBUG=False`, and writes the hosts and URLs below to `deploy/.env`. Change them with the CLI instead of editing the file by hand:
+
+- `neuronrunner domain` moves the app, API and preview hosts and restarts the stack, with no rebuild.
+- `neuronrunner smtp` configures the outgoing email variables.
+
+Other variables from this page can be added to `deploy/.env`; run `neuronrunner restart` afterwards.
 
 ## Production checklist
 
-Before running Neuron Runner for anyone but yourself:
+Before running Neuron Runner for anyone but yourself (already done for you by the installer):
 
 - [ ] Set a long random `SECRET_KEY`:
   `python3 -c "import secrets; print(secrets.token_urlsafe(50))"`

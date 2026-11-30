@@ -19,6 +19,7 @@ Neuron Runner is an open-source, self-hosted AI coding workspace. Each team work
 ## Where to go next
 
 - [Quickstart](./02-quickstart.md): run the whole stack with Docker Compose.
+- [Install on a VPS](../02-self-hosting/04-vps-install.md): one command for a server with HTTPS, backups and sandbox isolation.
 - [Architecture](./03-architecture.md): how the pieces fit together.
 - [Configuration](../02-self-hosting/01-configuration.md): every environment variable that matters.
 
