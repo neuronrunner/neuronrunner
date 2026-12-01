@@ -273,32 +273,69 @@ if store_root.is_dir() and state_archive.is_file() and not restored_marker.exist
                         ["git", "init", "-b", meta.get("branch") or "main", str(root)],
                         capture_output=True,
                     )
-                bundle = tmp_path / "unpushed.bundle"
-                if bundle.is_file() and bundle.stat().st_size > 0:
-                    subprocess.run(
-                        ["git", "-C", str(root), "fetch", str(bundle), "+refs/heads/*:refs/nr-bundle/*"],
-                        capture_output=True,
-                    )
-                    head_branch = meta.get("branch") or ""
-                    head_sha = meta.get("head") or ""
-                    if head_branch and head_sha:
-                        subprocess.run(["git", "-C", str(root), "checkout", "-B", head_branch, head_sha], capture_output=True)
-                    elif head_sha:
-                        subprocess.run(["git", "-C", str(root), "checkout", head_sha], capture_output=True)
-                diff_file = tmp_path / "working.patch"
-                if diff_file.is_file() and diff_file.stat().st_size > 0:
-                    subprocess.run(["git", "-C", str(root), "apply", "--whitespace=nowarn", str(diff_file)], capture_output=True)
-                untracked_dir = tmp_path / "untracked"
-                if untracked_dir.is_dir():
-                    for src in untracked_dir.rglob("*"):
-                        rel = src.relative_to(untracked_dir)
-                        dst = root / rel
-                        if src.is_dir():
-                            dst.mkdir(parents=True, exist_ok=True)
+                restore_failures = []
+
+                def _restore_repo(repo, src_dir, head_sha, head_branch, label):
+                    def _git(*args):
+                        proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+                        if proc.returncode != 0:
+                            restore_failures.append(f"{label}: git {' '.join(args[:2])}: {(proc.stderr or proc.stdout).strip()[-300:]}")
+                        return proc.returncode == 0
+                    bundle = src_dir / "unpushed.bundle"
+                    if bundle.is_file() and bundle.stat().st_size > 0:
+                        _git("fetch", str(bundle), "+refs/heads/*:refs/nr-bundle/*", "HEAD:refs/nr-bundle/HEAD")
+                    # Always return to the saved branch/commit so the patch applies to the tree it was made against.
+                    have_head = bool(head_sha) and subprocess.run(
+                        ["git", "-C", str(repo), "cat-file", "-e", f"{head_sha}^{{commit}}"], capture_output=True
+                    ).returncode == 0
+                    if have_head:
+                        if head_branch:
+                            _git("checkout", "-B", head_branch, head_sha)
                         else:
-                            dst.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(src, dst, follow_symlinks=False)
-                result["state_restored"] = True
+                            _git("checkout", head_sha)
+                    elif head_sha:
+                        restore_failures.append(f"{label}: saved commit {head_sha[:12]} is not available locally")
+                    diff_file = src_dir / "working.patch"
+                    if diff_file.is_file() and diff_file.stat().st_size > 0:
+                        _git("apply", "--whitespace=nowarn", str(diff_file))
+                    untracked_dir = src_dir / "untracked"
+                    if untracked_dir.is_dir():
+                        for src in untracked_dir.rglob("*"):
+                            rel = src.relative_to(untracked_dir)
+                            dst = repo / rel
+                            try:
+                                if src.is_dir():
+                                    dst.mkdir(parents=True, exist_ok=True)
+                                else:
+                                    dst.parent.mkdir(parents=True, exist_ok=True)
+                                    shutil.copy2(src, dst, follow_symlinks=False)
+                            except OSError as exc:
+                                restore_failures.append(f"{label}: copy {rel}: {exc}")
+
+                _restore_repo(root, tmp_path, meta.get("head") or "", meta.get("branch") or "", "root")
+                for sub in meta.get("submodules") or []:
+                    sub_path = str(sub.get("path") or "")
+                    sub_repo = (root / sub_path).resolve()
+                    if not sub_path or root.resolve() not in sub_repo.parents:
+                        continue
+                    if not (sub_repo / ".git").exists():
+                        subprocess.run(
+                            ["git", "-C", str(root), "submodule", "update", "--init", "--recursive", "--", sub_path],
+                            capture_output=True, text=True, timeout=180,
+                        )
+                    if not (sub_repo / ".git").exists():
+                        restore_failures.append(f"{sub_path}: submodule is not initialized")
+                        continue
+                    _restore_repo(sub_repo, tmp_path / "subs" / str(sub.get("dir")), sub.get("head") or "", sub.get("branch") or "", sub_path)
+                if restore_failures:
+                    # Keep the archive: the checkpoint loop must not treat this half-restored tree as "clean".
+                    print("nr-state restore problems: " + "; ".join(restore_failures), file=sys.stderr)
+                    result["state_restore_errors"] = restore_failures[:10]
+                    try:
+                        Path(f"/tmp/.nr-state-restore-failed-{env_id}").write_text("\n".join(restore_failures), encoding="utf-8")
+                    except OSError:
+                        pass
+                result["state_restored"] = not restore_failures
             elif mode == "files":
                 files_dir = tmp_path / "files"
                 if files_dir.is_dir():
@@ -311,6 +348,14 @@ if store_root.is_dir() and state_archive.is_file() and not restored_marker.exist
                             dst.parent.mkdir(parents=True, exist_ok=True)
                             shutil.copy2(src, dst, follow_symlinks=False)
                     result["state_restored"] = True
+        else:
+            msg = (unpack.stderr or "state archive could not be unpacked").strip()[-300:]
+            print("nr-state restore problems: " + msg, file=sys.stderr)
+            result["state_restore_errors"] = [msg]
+            try:
+                Path(f"/tmp/.nr-state-restore-failed-{env_id}").write_text(msg, encoding="utf-8")
+            except OSError:
+                pass
     try:
         restored_marker.write_text("ok", encoding="utf-8")
     except OSError:
