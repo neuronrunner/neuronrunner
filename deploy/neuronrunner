@@ -4,7 +4,7 @@
 #   neuronrunner setup      first-time install (idempotent, safe to re-run)
 #   neuronrunner status     containers + health
 #   neuronrunner logs [svc] follow logs
-#   neuronrunner update     pull the latest version and restart
+#   neuronrunner update     back up, pull the latest version, restart
 #   neuronrunner domain D   move to another domain (no rebuild needed)
 #   neuronrunner smtp       configure outgoing e-mail
 #   neuronrunner adduser    create a user without e-mail verification
@@ -71,6 +71,9 @@ env_set() { # env_set KEY VALUE
   { [ -f "$ENV_FILE" ] && grep -v "^$key=" "$ENV_FILE" || true; printf '%s=%s\n' "$key" "$val"; } >"$tmp"
   chmod 600 "$tmp"; mv "$tmp" "$ENV_FILE"
 }
+env_valid() { # env_valid KEY VALUE -> dies before anything is written
+  case "$2" in *"'"*|*$'\n'*) die "Value for $1 must not contain a single quote or newline." ;; esac
+}
 env_unset() {
   [ -f "$ENV_FILE" ] || return 0
   local tmp; tmp="$(mktemp "$DEPLOY_DIR/.env.XXXXXX")"
@@ -100,18 +103,37 @@ resolve4() { getent ahostsv4 "$1" 2>/dev/null | awk '{print $1; exit}'; }
 # Sandbox network + firewall
 # ----------------------------------------------------------------------------
 ensure_sandbox_network() {
+  local subnet="${NR_SANDBOX_SUBNET:-$SANDBOX_SUBNET_DEFAULT}" base
   if docker network inspect "$SANDBOX_NET" >/dev/null 2>&1; then
-    ok "Docker network $SANDBOX_NET exists"; return 0
-  fi
-  local subnet="${NR_SANDBOX_SUBNET:-$SANDBOX_SUBNET_DEFAULT}"
-  if docker network create --driver bridge --subnet "$subnet" \
-      -o "com.docker.network.bridge.name=$SANDBOX_BRIDGE" "$SANDBOX_NET" >/dev/null 2>&1; then
-    ok "Created Docker network $SANDBOX_NET ($subnet)"
+    ok "Docker network $SANDBOX_NET exists"
   else
-    warn "Subnet $subnet unavailable, letting Docker choose one"
-    docker network create --driver bridge -o "com.docker.network.bridge.name=$SANDBOX_BRIDGE" "$SANDBOX_NET" >/dev/null
-    ok "Created Docker network $SANDBOX_NET"
+    case "$subnet" in *.*.*.0/24) ;; *) die "NR_SANDBOX_SUBNET must be an IPv4 /24 such as 172.30.200.0/24 (got $subnet)" ;; esac
+    base="${subnet%.0/24}"
+    # Sandboxes are allocated from the lower half; the upper half is reserved
+    # for fixed addresses (the preview proxy gets .250).
+    docker network create --driver bridge --subnet "$subnet" --ip-range "$base.0/25" \
+      -o "com.docker.network.bridge.name=$SANDBOX_BRIDGE" "$SANDBOX_NET" >/dev/null \
+      || die "Could not create $SANDBOX_NET with subnet $subnet (already in use?). Set NR_SANDBOX_SUBNET to a free /24 and re-run."
+    ok "Created Docker network $SANDBOX_NET ($subnet)"
   fi
+  local ip; ip="$(sandbox_proxy_ip)" || die "Could not determine the sandbox network subnet (need an IPv4 /24)."
+  env_set NR_SANDBOX_PROXY_IP "$ip"
+  if [ "$(docker network inspect -f '{{.EnableIPv6}}' "$SANDBOX_NET" 2>/dev/null)" = "true" ]; then
+    warn "$SANDBOX_NET has IPv6 enabled; isolation rules for IPv6 are best-effort. Recreate it without IPv6 if possible."
+  fi
+}
+
+# Fixed address of the preview proxy on the sandbox network (the only peer
+# sandboxes accept connections from).
+sandbox_proxy_ip() {
+  local ip="${NR_SANDBOX_PROXY_IP:-}" sn
+  [ -z "$ip" ] && ip="$(env_get NR_SANDBOX_PROXY_IP)"
+  if [ -z "$ip" ] && command -v docker >/dev/null; then
+    sn="$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$SANDBOX_NET" 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9.]+\.0/24$' | head -n1 || true)"
+    [ -n "$sn" ] && ip="${sn%.0/24}.250"
+  fi
+  [ -n "$ip" ] || return 1
+  printf '%s' "$ip"
 }
 
 firewall_apply() {
@@ -122,7 +144,12 @@ firewall_apply() {
   iptables -L -n >/dev/null 2>&1 || { warn "iptables is not usable here (not root, or no netfilter support)"; return 1; }
   # Sandboxes run untrusted code. They get the internet, but not the host,
   # other containers, or private networks / cloud metadata.
-  local chain_in="NR-SANDBOX-IN" chain_fwd="NR-SANDBOX-FWD" net
+  local chain_in="NR-SANDBOX-IN" chain_fwd="NR-SANDBOX-FWD" chain_loc="NR-SANDBOX-LOCAL" net proxy_ip
+  proxy_ip="$(sandbox_proxy_ip || true)"
+  [ -n "$proxy_ip" ] || warn "Preview proxy address unknown; sandbox-to-sandbox AND proxy traffic will be blocked until 'neuronrunner setup' has run."
+  # Bridged (same-network) traffic only reaches iptables with br_netfilter.
+  modprobe br_netfilter >/dev/null 2>&1 || true
+  sysctl -qw net.bridge.bridge-nf-call-iptables=1 >/dev/null 2>&1 || true
   { iptables -N "$chain_in" 2>/dev/null || iptables -S "$chain_in" >/dev/null 2>&1; } || return 1
   iptables -F "$chain_in" || return 1
   iptables -A "$chain_in" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
@@ -132,7 +159,7 @@ firewall_apply() {
 
   { iptables -N "$chain_fwd" 2>/dev/null || iptables -S "$chain_fwd" >/dev/null 2>&1; } || return 1
   iptables -F "$chain_fwd" || return 1
-  for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10; do
+  for net in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/3; do
     iptables -A "$chain_fwd" -d "$net" -j DROP || return 1
   done
   iptables -A "$chain_fwd" -j RETURN || return 1
@@ -140,7 +167,26 @@ firewall_apply() {
   { iptables -N DOCKER-USER 2>/dev/null || iptables -S DOCKER-USER >/dev/null 2>&1; } || return 1
   iptables -C DOCKER-USER -i "$SANDBOX_BRIDGE" ! -o "$SANDBOX_BRIDGE" -j "$chain_fwd" >/dev/null 2>&1 \
     || iptables -I DOCKER-USER 1 -i "$SANDBOX_BRIDGE" ! -o "$SANDBOX_BRIDGE" -j "$chain_fwd" || return 1
-  ok "Sandbox network isolation applied (host, private networks and metadata blocked)"
+
+  # Inside the bridge: a sandbox must not reach its neighbours (other users'
+  # dev servers). Only the preview proxy may open connections to sandboxes.
+  { iptables -N "$chain_loc" 2>/dev/null || iptables -S "$chain_loc" >/dev/null 2>&1; } || return 1
+  iptables -F "$chain_loc" || return 1
+  iptables -A "$chain_loc" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
+  [ -z "$proxy_ip" ] || iptables -A "$chain_loc" -s "$proxy_ip" -j ACCEPT || return 1
+  iptables -A "$chain_loc" -j DROP || return 1
+  iptables -C DOCKER-USER -i "$SANDBOX_BRIDGE" -o "$SANDBOX_BRIDGE" -j "$chain_loc" >/dev/null 2>&1 \
+    || iptables -I DOCKER-USER 1 -i "$SANDBOX_BRIDGE" -o "$SANDBOX_BRIDGE" -j "$chain_loc" || return 1
+
+  # IPv6: sandboxes get none. If someone enabled it anyway, do not let it bypass the rules.
+  if command -v ip6tables >/dev/null && ip6tables -L -n >/dev/null 2>&1; then
+    { ip6tables -N DOCKER-USER 2>/dev/null || true; }
+    ip6tables -C DOCKER-USER -i "$SANDBOX_BRIDGE" -j DROP >/dev/null 2>&1 \
+      || ip6tables -I DOCKER-USER 1 -i "$SANDBOX_BRIDGE" -j DROP 2>/dev/null || true
+    ip6tables -C INPUT -i "$SANDBOX_BRIDGE" -j DROP >/dev/null 2>&1 \
+      || ip6tables -I INPUT 1 -i "$SANDBOX_BRIDGE" -j DROP 2>/dev/null || true
+  fi
+  ok "Sandbox network isolation applied (host, private networks, metadata and neighbouring sandboxes blocked)"
 }
 
 install_system_units() {
@@ -263,7 +309,9 @@ cmd_setup() {
   [ -n "$(env_get WORKSPACE_KEYS_ENCRYPTION_KEY)" ] || env_set WORKSPACE_KEYS_ENCRYPTION_KEY "$(fernet_key)"
   [ -z "$http_port" ] || env_set HTTP_PORT "$http_port"
   [ -z "$https_port" ] || env_set HTTPS_PORT "$https_port"
-  [ -n "$(env_get NR_VERSION)" ] || env_set NR_VERSION "${NR_VERSION:-latest}"
+  # An explicit NR_VERSION (installer with NR_REF=vX) moves the pin; otherwise keep what is there.
+  if [ -n "${NR_VERSION:-}" ]; then env_set NR_VERSION "$NR_VERSION"
+  elif [ -z "$(env_get NR_VERSION)" ]; then env_set NR_VERSION latest; fi
   env_set NR_DATA_DIR "$DATA_DIR"
   if [ "$local_certs" = "1" ]; then env_set CADDY_OPTS "local_certs"
   elif [ -n "$acme_email" ]; then env_set CADDY_OPTS "email $acme_email"
@@ -296,25 +344,12 @@ EOF
   else warn "Not root: skipped sandbox firewall rules. Run 'sudo neuronrunner firewall' to apply them."; fi
 
   step "Getting the sandbox image"
-  local reg="${NR_REGISTRY:-ghcr.io/neuronrunner}" ver; ver="$(env_get NR_VERSION)"
-  if [ "$build" != "1" ] && docker pull "$reg/neuronrunner-sandbox:$ver" >/dev/null 2>&1; then
-    docker tag "$reg/neuronrunner-sandbox:$ver" neuronrunner-sandbox:latest
-    ok "Pulled $reg/neuronrunner-sandbox:$ver"
-  elif docker image inspect neuronrunner-sandbox:latest >/dev/null 2>&1 && [ "$build" != "1" ]; then
-    ok "Using existing neuronrunner-sandbox:latest"
-  else
-    info "Building the sandbox image (a few minutes)..."
-    docker build -q -f "$NR_HOME/Dockerfile.sandbox" -t neuronrunner-sandbox:latest "$NR_HOME" >/dev/null
-    ok "Built neuronrunner-sandbox:latest"
-  fi
-
+  get_sandbox_image "$build" keep
   step "Getting the application images"
-  if [ "$build" = "1" ] || ! dc pull --quiet backend frontend >/dev/null 2>&1; then
-    info "Prebuilt images not available for '$ver'; building from source (5-10 minutes)..."
-    dc build
-  else
-    ok "Pulled application images"
-  fi
+  get_app_images "$build"
+
+  step "Checking ports"
+  check_ports
 
   step "Starting Neuron Runner"
   dc up -d --remove-orphans
@@ -327,8 +362,10 @@ EOF
     if [ -z "$admin_email" ]; then admin_email="$(ask "Admin e-mail" "admin@$(env_get NR_DOMAIN)")"; fi
     pw="${NR_ADMIN_PASSWORD:-$(rand 15)}"
     local out
-    if out="$(dc exec -T -e PYTHONWARNINGS=ignore -e NR_USER_PASSWORD="$pw" backend python manage.py create_selfhost_user \
+    # The password goes through the environment (-e NAME without a value), never argv.
+    if out="$(NR_USER_PASSWORD="$pw" dc exec -T -e PYTHONWARNINGS=ignore -e NR_USER_PASSWORD backend python manage.py create_selfhost_user \
         --email "$admin_email" --admin 2>&1)"; then
+      grep -E 'Promoted|deactivated' <<<"$out" >&2 || true
       if grep -q 'already exists' <<<"$out"; then creds=""; info "Admin already existed; password unchanged."
       else
         creds="$(printf 'E-mail:    %s\nPassword:  %s\n' "$admin_email" "$pw")"
@@ -362,6 +399,60 @@ EOF
     ${C_YLW}Security note:${C_OFF} the backend controls the Docker daemon to start sandboxes, which is
     root-equivalent on this machine. Use a dedicated VPS and keep it patched.
 EOF
+}
+
+warn_low_build_memory() {
+  local mem swap; mem="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
+  swap="$(awk '/SwapTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
+  if [ $((mem + swap)) -gt 0 ] && [ $((mem + swap)) -lt 3000 ]; then
+    warn "Building needs ~3 GB of RAM+swap and this machine has $((mem + swap)) MB; the build may be killed. Add swap (e.g. fallocate -l 2G /swapfile && mkswap /swapfile && swapon /swapfile) and re-run."
+  fi
+}
+
+# get_sandbox_image BUILD(0|1) [keep]   keep = reuse an existing local image
+get_sandbox_image() {
+  local build="$1" keep="${2:-}" reg ver err
+  reg="${NR_REGISTRY:-ghcr.io/neuronrunner}"; ver="$(env_get NR_VERSION)"
+  if [ "$build" != "1" ]; then
+    if err="$(docker pull "$reg/neuronrunner-sandbox:$ver" 2>&1)"; then
+      docker tag "$reg/neuronrunner-sandbox:$ver" neuronrunner-sandbox:latest
+      ok "Pulled $reg/neuronrunner-sandbox:$ver"; return 0
+    fi
+    warn "Could not pull $reg/neuronrunner-sandbox:$ver: $(tail -n1 <<<"$err")"
+    warn "(If this says denied/unauthorized the GHCR package is still private.) Falling back to a local build."
+    if [ "$keep" = "keep" ] && docker image inspect neuronrunner-sandbox:latest >/dev/null 2>&1; then
+      ok "Using existing neuronrunner-sandbox:latest"; return 0
+    fi
+  fi
+  info "Building the sandbox image (a few minutes)..."
+  warn_low_build_memory
+  docker build -q -f "$NR_HOME/Dockerfile.sandbox" -t neuronrunner-sandbox:latest "$NR_HOME" >/dev/null
+  ok "Built neuronrunner-sandbox:latest"
+}
+
+get_app_images() { # get_app_images BUILD(0|1)
+  local err ver; ver="$(env_get NR_VERSION)"
+  if [ "$1" != "1" ]; then
+    if err="$(dc pull --quiet backend frontend 2>&1)"; then ok "Pulled application images"; return 0; fi
+    warn "Could not pull prebuilt images for '$ver': $(tail -n1 <<<"$err")"
+    warn "(If this says denied/unauthorized the GHCR packages are still private.) Building from source instead."
+  fi
+  info "Building from source (5-10 minutes)..."
+  warn_low_build_memory
+  dc build
+}
+
+port_busy() { command -v ss >/dev/null && [ -n "$(ss -H -ltn "sport = :$1" 2>/dev/null)" ]; }
+check_ports() {
+  local p hp sp busy=0
+  # Our own caddy already holding the ports (re-run) is fine.
+  if dc ps --format '{{.Service}}={{.State}}' 2>/dev/null | grep -q '^caddy=running'; then ok "Ports already served by this install"; return 0; fi
+  hp="$(env_get HTTP_PORT)"; sp="$(env_get HTTPS_PORT)"
+  for p in "${hp:-80}" "${sp:-443}"; do
+    if port_busy "$p"; then warn "Port $p is already in use (another web server such as nginx or apache?)"; busy=1; fi
+  done
+  [ "$busy" = "0" ] || die "Free ports 80 and 443 (stop the other web server) or pass --http-port/--https-port, then re-run."
+  ok "Ports ${hp:-80} and ${sp:-443} are free"
 }
 
 wait_healthy() {
@@ -408,25 +499,30 @@ cmd_stop() { need_env; dc stop; }
 
 cmd_update() {
   need_env
-  local ref="${1:-}"
-  step "Backing up before updating"
-  cmd_backup --keep 7 || warn "Backup failed; continuing"
+  local ref="" skip_backup=0
+  while [ $# -gt 0 ]; do case "$1" in --skip-backup) skip_backup=1; shift ;; -*) die "Unknown option: $1" ;; *) ref="$1"; shift ;; esac; done
+  if [ "$skip_backup" = "1" ]; then warn "Skipping the pre-update backup (--skip-backup)"
+  else
+    step "Backing up before updating"
+    cmd_backup --keep 7 || die "Backup failed, so the update was not started. Fix the problem, or re-run with --skip-backup."
+  fi
   step "Fetching the new version"
   if [ -d "$NR_HOME/.git" ]; then
-    git -C "$NR_HOME" fetch --tags --quiet origin
-    if [ -n "$ref" ]; then git -C "$NR_HOME" checkout --quiet "$ref"
-    elif [ -n "$(git -C "$NR_HOME" symbolic-ref -q HEAD || true)" ]; then git -C "$NR_HOME" pull --ff-only --quiet
+    git -C "$NR_HOME" fetch --tags --quiet origin || die "git fetch failed"
+    if [ -n "$ref" ]; then git -C "$NR_HOME" checkout --quiet "$ref" || die "Could not check out $ref"
+    elif [ -n "$(git -C "$NR_HOME" symbolic-ref -q HEAD || true)" ]; then git -C "$NR_HOME" pull --ff-only --quiet || die "Could not fast-forward $NR_HOME (local changes?)"
     else info "Pinned to a release tag; pass a tag to move: neuronrunner update v1.2.3"; fi
     ok "Now at $(git -C "$NR_HOME" describe --tags --always)"
   else warn "$NR_HOME is not a git checkout; skipping code update"; fi
   [ -z "$ref" ] || { case "$ref" in v[0-9]*) env_set NR_VERSION "${ref#v}" ;; esac; }
-  local ver reg; ver="$(env_get NR_VERSION)"; reg="${NR_REGISTRY:-ghcr.io/neuronrunner}"
   step "Updating images"
-  if docker pull "$reg/neuronrunner-sandbox:$ver" >/dev/null 2>&1; then docker tag "$reg/neuronrunner-sandbox:$ver" neuronrunner-sandbox:latest
-  else docker build -q -f "$NR_HOME/Dockerfile.sandbox" -t neuronrunner-sandbox:latest "$NR_HOME" >/dev/null; fi
-  if ! dc pull --quiet backend frontend >/dev/null 2>&1; then dc build; fi
+  get_sandbox_image 0
+  get_app_images 0
+  ensure_sandbox_network >/dev/null
+  if is_root; then firewall_apply >/dev/null || warn "Could not re-apply sandbox firewall rules; run: sudo neuronrunner firewall"; fi
   dc up -d --remove-orphans
-  wait_healthy && ok "Updated" || die "Update finished but services are not healthy. Run: neuronrunner doctor"
+  wait_healthy || die "Update finished but services are not healthy. Run: neuronrunner doctor"
+  ok "Updated"
 }
 
 cmd_domain() {
@@ -445,7 +541,8 @@ cmd_domain() {
   fi
   rm -f "$saved"
   dc up -d --remove-orphans
-  wait_healthy && ok "Now served at https://$(env_get APP_HOST)"
+  wait_healthy || die "Services are not healthy on the new domain. Run: neuronrunner doctor"
+  ok "Now served at https://$(env_get APP_HOST)"
   info "Sign in again on the new address (browser storage is per origin)."
 }
 
@@ -466,6 +563,8 @@ cmd_smtp() {
     if can_prompt; then read -r -s -p "    SMTP password: " pass </dev/tty; echo; fi
   fi
   [ -n "$from" ] || from="$(ask "From address" "${user:-noreply@$(env_get NR_DOMAIN)}")"
+  local kv
+  for kv in "host=$host" "port=$port" "user=$user" "password=$pass" "from=$from"; do env_valid "SMTP ${kv%%=*}" "${kv#*=}"; done
   info "Neuron Runner uses STARTTLS, so use port 587 (not 465)."
   env_set EMAIL_BACKEND "django.core.mail.backends.smtp.EmailBackend"
   env_set EMAIL_HOST "$host"; env_set EMAIL_PORT "$port"
@@ -477,70 +576,109 @@ cmd_smtp() {
 
 cmd_adduser() {
   need_env
-  local email="" admin=() pw="${NR_USER_PASSWORD:-}"
+  local email="" username="" admin=() pw="${NR_USER_PASSWORD:-}"
   while [ $# -gt 0 ]; do
-    case "$1" in --admin) admin=(--admin); shift ;; -*) die "Unknown option: $1" ;; *) email="$1"; shift ;; esac
+    case "$1" in
+      --admin) admin=(--admin); shift ;;
+      --username) [ $# -ge 2 ] || die "--username needs a value"; username="$2"; shift 2 ;;
+      -*) die "Unknown option: $1" ;;
+      *) email="$1"; shift ;;
+    esac
   done
-  [ -n "$email" ] || die "Usage: neuronrunner adduser user@example.com [--admin]"
+  [ -n "$email" ] || die "Usage: neuronrunner adduser user@example.com [--username NAME] [--admin]"
   [ -n "$pw" ] || pw="$(rand 15)"
-  local out; out="$(dc exec -T -e PYTHONWARNINGS=ignore -e NR_USER_PASSWORD="$pw" backend python manage.py create_selfhost_user --email "$email" ${admin[@]+"${admin[@]}"})"
-  echo "$out" | grep -v '^GENERATED_PASSWORD='
-  if ! grep -q 'already exists' <<<"$out"; then printf '    Password: %s\n' "$pw"; fi
+  local out
+  out="$(NR_USER_PASSWORD="$pw" dc exec -T -e PYTHONWARNINGS=ignore -e NR_USER_PASSWORD backend python manage.py create_selfhost_user \
+    --email "$email" ${username:+--username "$username"} ${admin[@]+"${admin[@]}"} 2>&1)" || { printf '%s\n' "$out" >&2; die "Could not create the user"; }
+  printf '%s\n' "$out"
+  if grep -q '^Created user' <<<"$out"; then printf '    Password: %s\n' "$pw"; fi
 }
 
 cmd_backup() {
   need_env
   local keep=0
   while [ $# -gt 0 ]; do case "$1" in --keep) keep="$2"; shift 2 ;; *) die "Unknown option: $1" ;; esac; done
-  mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
-  local stamp work out; stamp="$(date +%Y%m%d-%H%M%S)"; work="$(mktemp -d)"
+  # Callers use `cmd_backup || ...`, which disables set -e in here, so every
+  # step reports failure explicitly and returns non-zero (never `die`).
+  mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR" || return 1
+  local stamp work out
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  # Scratch space lives next to the backups, not in a small/tmpfs /tmp.
+  work="$(mktemp -d "$BACKUP_DIR/.work.XXXXXX")" || return 1
   out="$BACKUP_DIR/neuronrunner-$stamp.tar.gz"
   info "Dumping the database..."
-  dc exec -T postgres pg_dump -U neuronrunner -d neuronrunner --clean --if-exists >"$work/database.sql"
-  [ -s "$work/database.sql" ] || die "Database dump is empty"
-  cp "$ENV_FILE" "$work/env"
+  if ! dc exec -T postgres pg_dump -U neuronrunner -d neuronrunner --clean --if-exists >"$work/database.sql"; then
+    warn "pg_dump failed"; rm -rf "$work"; return 1
+  fi
+  [ -s "$work/database.sql" ] || { warn "Database dump is empty"; rm -rf "$work"; return 1; }
+  cp "$ENV_FILE" "$work/env" || { rm -rf "$work"; return 1; }
   info "Archiving workspaces..."
   # Sandboxes write as root, so archive from a root helper container (works for any CLI user).
   mkdir -p "$DATA_DIR/workspaces"
-  docker run --rm -v "$DATA_DIR/workspaces:/src:ro" -v "$work:/out" "$HELPER_IMAGE" \
-    tar -czf /out/workspaces.tar.gz -C /src . || die "Could not archive workspaces"
-  (umask 077; tar -czf "$out" -C "$work" database.sql env workspaces.tar.gz)
+  if ! docker run --rm -v "$DATA_DIR/workspaces:/src:ro" -v "$work:/out" "$HELPER_IMAGE" \
+      tar -czf /out/workspaces.tar.gz -C /src .; then
+    warn "Could not archive workspaces"; rm -rf "$work"; return 1
+  fi
+  if ! (umask 077; tar -cf "$out.part" -C "$work" database.sql env workspaces.tar.gz) || ! mv "$out.part" "$out"; then
+    warn "Could not write $out (disk full?)"; rm -rf "$work" "$out.part"; return 1
+  fi
   rm -rf "$work"
   chmod 600 "$out"
-  ok "Backup written: $out ($(du -h "$out" | cut -f1)). It contains your secrets: store it somewhere safe."
+  ok "Backup written: $out ($(du -h "$out" | cut -f1)). It contains your secrets."
+  info "It is on this same disk: copy it off the server (scp/rsync/rclone) or it will not survive losing the VPS."
   if [ "$keep" -gt 0 ]; then
     ls -1t "$BACKUP_DIR"/neuronrunner-*.tar.gz 2>/dev/null | tail -n +"$((keep + 1))" | xargs -r rm -f
   fi
+  return 0
 }
 
 cmd_restore() {
   need_env
   local f="${1:-}"; [ -f "$f" ] || die "Usage: neuronrunner restore /path/to/neuronrunner-YYYYmmdd-HHMMSS.tar.gz"
   docker image inspect "$HELPER_IMAGE" >/dev/null 2>&1 || die "Run 'neuronrunner setup' first (helper image missing)"
+  # Validate everything before touching live data.
+  local listing; listing="$(tar -tzf "$f" 2>/dev/null)" || die "$f is not a readable .tar.gz archive. Nothing was changed."
+  grep -qx 'database.sql' <<<"$listing" || die "Not a Neuron Runner backup (database.sql missing). Nothing was changed."
+  grep -qx 'workspaces.tar.gz' <<<"$listing" || die "Backup has no workspaces.tar.gz. Nothing was changed."
   warn "This replaces the current database and workspaces with the backup (running sandboxes are removed and recreated)."
   if can_prompt; then [ "$(ask "Type 'yes' to continue" "no")" = "yes" ] || die "Aborted"; fi
-  local work; work="$(mktemp -d)"
-  tar -xzf "$f" -C "$work"
-  [ -f "$work/database.sql" ] || die "Not a Neuron Runner backup (database.sql missing)"
+  mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
+  local work; work="$(mktemp -d "$BACKUP_DIR/.restore.XXXXXX")"
+  tar -xzf "$f" -C "$work" || { rm -rf "$work"; die "Could not extract $f. Nothing was changed."; }
+  docker run --rm -v "$work:/in:ro" "$HELPER_IMAGE" tar -tzf /in/workspaces.tar.gz >/dev/null 2>&1 \
+    || { rm -rf "$work"; die "workspaces.tar.gz inside the backup is corrupt. Nothing was changed."; }
+  step "Taking a safety backup of the current state"
+  cmd_backup --keep 0 || { rm -rf "$work"; die "Could not back up the current state first; aborting. Nothing was changed."; }
+  local safety; safety="$(ls -1t "$BACKUP_DIR"/neuronrunner-*.tar.gz | head -n1)"
+  step "Restoring"
   dc stop backend preview-proxy caddy
   # Sandbox containers bind-mount their workspace folder; replacing the files
   # under a running one leaves it with a stale mount. They are recreated on demand.
   docker ps -aq --filter "label=neuronrunner.workspace" | xargs -r docker rm -f >/dev/null
-  dc exec -T postgres psql -U neuronrunner -d neuronrunner -v ON_ERROR_STOP=1 -q <"$work/database.sql" >/dev/null
-  [ -f "$work/workspaces.tar.gz" ] || die "Backup has no workspaces.tar.gz"
   mkdir -p "$DATA_DIR/workspaces"
-  docker run --rm -v "$DATA_DIR/workspaces:/dst" -v "$work:/in:ro" "$HELPER_IMAGE" \
-    sh -c 'find /dst -mindepth 1 -delete && tar -xzpf /in/workspaces.tar.gz -C /dst' || die "Could not restore workspaces (services are stopped; fix the problem and re-run restore)"
+  # Extract next to the live folder and swap, so a failure never leaves it half-deleted.
+  docker run --rm -v "$DATA_DIR:/data" -v "$work:/in:ro" "$HELPER_IMAGE" sh -ec '
+      rm -rf /data/workspaces.new /data/workspaces.old
+      mkdir /data/workspaces.new
+      tar -xzpf /in/workspaces.tar.gz -C /data/workspaces.new
+      mv /data/workspaces /data/workspaces.old
+      mv /data/workspaces.new /data/workspaces
+      rm -rf /data/workspaces.old' \
+    || die "Could not restore workspaces. Services are stopped; your previous state is in $safety"
+  dc exec -T postgres psql -U neuronrunner -d neuronrunner -v ON_ERROR_STOP=1 -q --single-transaction <"$work/database.sql" >/dev/null \
+    || die "Database restore failed (it was rolled back). Services are stopped; workspaces were already restored. Previous state: $safety"
   # Keys must match the restored data (BYOK vault is encrypted with them).
   if [ -f "$work/env" ]; then
-    for k in SECRET_KEY WORKSPACE_KEYS_ENCRYPTION_KEY DB_PASSWORD; do
+    local k v
+    for k in SECRET_KEY WORKSPACE_KEYS_ENCRYPTION_KEY; do
       v="$(sed -n "s/^$k=//p" "$work/env" | tail -n1 | sed "s/^'\(.*\)'\$/\1/")"
-      [ -z "$v" ] || { [ "$k" = "DB_PASSWORD" ] || env_set "$k" "$v"; }
+      [ -z "$v" ] || env_set "$k" "$v"
     done
   fi
   rm -rf "$work"
   dc up -d
-  wait_healthy && ok "Restored from $f"
+  wait_healthy || die "Restored, but services are not healthy. Run: neuronrunner doctor (previous state: $safety)"
+  ok "Restored from $f (previous state kept in $safety)"
 }
 
 cmd_doctor() {
@@ -561,6 +699,13 @@ cmd_doctor() {
   if is_root && command -v iptables >/dev/null; then
     iptables -C INPUT -i "$SANDBOX_BRIDGE" -j NR-SANDBOX-IN >/dev/null 2>&1 && ok "sandbox firewall active" || { warn "sandbox firewall NOT active (run: sudo neuronrunner firewall)"; bad=1; }
   else info "(run as root to also check the sandbox firewall)"; fi
+  if is_root && command -v iptables >/dev/null; then
+    iptables -C DOCKER-USER -i "$SANDBOX_BRIDGE" -o "$SANDBOX_BRIDGE" -j NR-SANDBOX-LOCAL >/dev/null 2>&1 \
+      && ok "sandboxes cannot reach each other" || { warn "sandbox-to-sandbox isolation NOT active (run: sudo neuronrunner firewall)"; bad=1; }
+    [ "$(cat /proc/sys/net/bridge/bridge-nf-call-iptables 2>/dev/null || echo 1)" = "1" ] \
+      || { warn "br_netfilter is off, so same-bridge rules do not apply (run: sudo neuronrunner firewall)"; bad=1; }
+  fi
+  [ "$(docker network inspect -f '{{.EnableIPv6}}' "$SANDBOX_NET" 2>/dev/null)" = "true" ] && { warn "$SANDBOX_NET has IPv6 enabled; sandboxes could bypass the IPv4 rules"; bad=1; }
   [ "$(env_get EMAIL_HOST)" ] && ok "SMTP configured" || info "SMTP not configured (users can't receive sign-in codes; use 'neuronrunner adduser' or 'neuronrunner smtp')"
   verify_public || bad=1
   df -Pk "$DEPLOY_DIR" | awk 'NR==2 {printf "    disk: %d GB free\n", $4/1048576}'

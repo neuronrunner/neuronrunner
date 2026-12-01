@@ -59,3 +59,35 @@ class CreateSelfhostUserTests(TestCase):
         self.run_cmd("--email", "a@example.com", env={"NR_USER_PASSWORD": "x-pass-123"})
         user = get_user_model().objects.get(email="a@example.com")
         self.assertTrue(WorkspaceMembership.objects.filter(user=user).exists())
+
+    def test_existing_inactive_user_is_not_reactivated(self):
+        User = get_user_model()
+        u = User(username="gone", email="gone@example.com", is_active=False)
+        u.set_password("x")
+        u.save()
+        out = self.run_cmd("--email", "gone@example.com", env={"NR_USER_PASSWORD": "s3cret-pass-123"})
+        u.refresh_from_db()
+        self.assertFalse(u.is_active)
+        self.assertIn("deactivated", out)
+
+    def test_admin_flag_promotes_existing_user_with_notice(self):
+        User = get_user_model()
+        u = User(username="bob", email="bob@example.com")
+        u.set_password("x")
+        u.save()
+        out = self.run_cmd("--email", "bob@example.com", "--admin", env={"NR_USER_PASSWORD": "s3cret-pass-123"})
+        u.refresh_from_db()
+        self.assertTrue(u.is_superuser)
+        self.assertIn("Promoted", out)
+
+    def test_username_collision_and_explicit_username(self):
+        self.run_cmd("--email", "john@a.com", env={"NR_USER_PASSWORD": "s3cret-pass-123"})
+        with self.assertRaises(CommandError):
+            self.run_cmd("--email", "john@b.com", env={"NR_USER_PASSWORD": "s3cret-pass-123"})
+        self.run_cmd("--email", "john@b.com", "--username", "john2", env={"NR_USER_PASSWORD": "s3cret-pass-123"})
+        self.assertTrue(get_user_model().objects.filter(username="john2").exists())
+
+    def test_weak_password_rejected(self):
+        with self.assertRaises(CommandError):
+            self.run_cmd("--email", "w@example.com", env={"NR_USER_PASSWORD": "123"})
+

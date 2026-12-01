@@ -47,9 +47,13 @@ docker info >/dev/null 2>&1 || fail "Docker is installed but the daemon is not r
 
 say "Fetching Neuron Runner ($NR_REF) into $NR_HOME"
 if [ -d "$NR_HOME/.git" ]; then
-  git -C "$NR_HOME" fetch --tags --quiet origin
-  git -C "$NR_HOME" checkout --quiet "$NR_REF"
-  if [ -n "$(git -C "$NR_HOME" symbolic-ref -q HEAD || true)" ]; then git -C "$NR_HOME" pull --ff-only --quiet origin "$NR_REF" || true; fi
+  [ -z "$(git -C "$NR_HOME" status --porcelain --untracked-files=no)" ] \
+    || fail "$NR_HOME has local changes. Commit or discard them (git -C $NR_HOME status), then re-run."
+  git -C "$NR_HOME" fetch --tags --quiet origin || fail "git fetch failed in $NR_HOME"
+  git -C "$NR_HOME" checkout --quiet "$NR_REF" || fail "Could not check out $NR_REF"
+  if [ -n "$(git -C "$NR_HOME" symbolic-ref -q HEAD || true)" ]; then
+    git -C "$NR_HOME" pull --ff-only --quiet origin "$NR_REF" || fail "Could not fast-forward $NR_HOME to $NR_REF (diverged history?)"
+  fi
 else
   [ ! -e "$NR_HOME" ] || [ -z "$(ls -A "$NR_HOME" 2>/dev/null)" ] || fail "$NR_HOME exists and is not a Neuron Runner checkout."
   git clone --quiet --depth 1 --branch "$NR_REF" "$NR_REPO" "$NR_HOME"

@@ -5,6 +5,7 @@
 #   docker run --rm --privileged -v "$PWD/deploy:/deploy:ro" ubuntu:22.04 bash /deploy/tests/firewall-test.sh
 set -euo pipefail
 apt-get update -qq >/dev/null && apt-get install -y -qq iptables iproute2 iputils-ping conntrack >/dev/null 2>&1
+modprobe br_netfilter 2>/dev/null || true; sysctl -qw net.bridge.bridge-nf-call-iptables=1 2>/dev/null || true
 sysctl -qw net.ipv4.ip_forward=1
 
 ip link add nrsandbox0 type bridge; ip addr add 172.30.200.1/24 dev nrsandbox0; ip link set nrsandbox0 up
@@ -15,6 +16,8 @@ mk_sb() { # name ip
   ip -n "$1" route add default via 172.30.200.1
 }
 mk_sb sb1 172.30.200.10; mk_sb sb2 172.30.200.11
+mk_sb proxy 172.30.200.250   # stands in for the preview proxy container
+export NR_SANDBOX_PROXY_IP=172.30.200.250
 
 # "outside world": one public-looking and one private address behind a router hop
 ip netns add ext; ip link add vext type veth peer name pext; ip link set pext netns ext
@@ -44,6 +47,7 @@ expect reachable sb1 172.30.200.1 "host"
 bash /deploy/neuronrunner firewall
 bash /deploy/neuronrunner firewall   # idempotent: must not duplicate rules
 [ "$(iptables -S INPUT | grep -c NR-SANDBOX-IN)" = 1 ] || { echo "FAIL duplicate INPUT jump"; fail=1; }
+[ "$(iptables -S DOCKER-USER | grep -c NR-SANDBOX-LOCAL)" = 1 ] || { echo "FAIL duplicate LOCAL jump"; fail=1; }
 [ "$(iptables -S DOCKER-USER | grep -c NR-SANDBOX-FWD)" = 1 ] || { echo "FAIL duplicate DOCKER-USER jump"; fail=1; }
 
 echo "--- after firewall"
@@ -51,6 +55,9 @@ expect reachable sb1 203.0.113.5 "internet still works"
 expect blocked   sb1 10.9.9.9 "private network"
 expect blocked   sb1 169.254.169.254 "cloud metadata"
 expect blocked   sb1 172.30.200.1 "host (bridge gateway)"
-expect reachable sb1 172.30.200.11 "sibling on same bridge (preview proxy path)"
-expect reachable sb2 172.30.200.10 "sibling, reverse"
+expect blocked   sb1 172.30.200.11 "neighbouring sandbox"
+expect blocked   sb2 172.30.200.10 "neighbouring sandbox, reverse"
+expect blocked   sb1 172.30.200.250 "sandbox -> preview proxy"
+expect reachable proxy 172.30.200.10 "preview proxy -> sandbox (preview path)"
+expect reachable proxy 172.30.200.11 "preview proxy -> sandbox 2"
 [ "$fail" = 0 ] && echo "ALL PASSED" || { echo "SOME FAILED"; exit 1; }

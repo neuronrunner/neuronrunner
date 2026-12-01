@@ -12,6 +12,7 @@ import secrets
 
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
+from django.contrib.auth.password_validation import validate_password
 from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
 
@@ -56,6 +57,11 @@ class Command(BaseCommand):
 
         user = User.objects.filter(email__iexact=email).first()
         created = user is None
+        if not generated and (created or options["reset_password"]):
+            try:
+                validate_password(password)
+            except ValidationError as exc:
+                raise CommandError("Password rejected: " + " ".join(exc.messages)) from exc
         if created:
             if User.objects.filter(username=username).exists():
                 raise CommandError(f"Username '{username}' is already taken.")
@@ -66,10 +72,14 @@ class Command(BaseCommand):
         else:
             generated = False  # existing password is left alone
 
+        promoted = False
         if options["admin"]:
+            promoted = not created and not (user.is_staff and user.is_superuser)
             user.is_staff = True
             user.is_superuser = True
-        user.is_active = True
+        if created:
+            # Never re-enable an existing account: it may have been deactivated on purpose.
+            user.is_active = True
         user.save()
         SandboxBootstrapService.ensure_personal_workspace(user)
 
@@ -79,5 +89,9 @@ class Command(BaseCommand):
             self.stdout.write(self.style.SUCCESS(f"Updated password for {user.username} <{email}>"))
         else:
             self.stdout.write(f"User {user.username} <{email}> already exists; password unchanged.")
+        if promoted:
+            self.stdout.write(self.style.WARNING(f"Promoted existing user {user.username} to superuser."))
+        if not user.is_active:
+            self.stdout.write(self.style.WARNING(f"User {user.username} is deactivated and was left that way."))
         if generated and (created or options["reset_password"]):
             self.stdout.write(f"GENERATED_PASSWORD={password}")

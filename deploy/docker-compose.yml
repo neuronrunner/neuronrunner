@@ -41,7 +41,7 @@ x-backend: &backend
 
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:0.8.0-pg16
     restart: unless-stopped
     environment:
       POSTGRES_DB: neuronrunner
@@ -96,7 +96,16 @@ services:
       retries: 12
 
   preview-proxy:
-    <<: *backend
+    # Deliberately NOT the shared backend env: this process sits on the sandbox
+    # network, so it only gets what it needs (the Redis token cache). No
+    # database password, encryption key, SMTP or provider credentials.
+    image: ${NR_REGISTRY:-ghcr.io/neuronrunner}/neuronrunner-backend:${NR_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      DEBUG: "False"
+      # Django requires a key to load settings; the proxy never signs anything.
+      SECRET_KEY: preview-proxy-does-not-use-this-key
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       backend:
         condition: service_healthy
@@ -108,8 +117,10 @@ services:
       retries: 6
     networks:
       - default
-      # The proxy reaches sandbox containers by their IP on this network.
-      - sandboxes
+      # The proxy reaches sandbox containers by their IP on this network. It has
+      # a fixed address so the firewall can allow only it to talk to sandboxes.
+      sandboxes:
+        ipv4_address: ${NR_SANDBOX_PROXY_IP:?NR_SANDBOX_PROXY_IP missing - run `neuronrunner setup`}
 
   frontend:
     image: ${NR_REGISTRY:-ghcr.io/neuronrunner}/neuronrunner-frontend:${NR_VERSION:-latest}

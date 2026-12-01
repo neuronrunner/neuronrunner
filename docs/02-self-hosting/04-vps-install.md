@@ -34,7 +34,7 @@ sudo bash install.sh
 1. Installs Docker if it is missing and fetches Neuron Runner into `/opt/neuronrunner`.
 2. Asks for a domain (press Enter to use the `sslip.io` name) and checks that DNS points at the server.
 3. Generates the secrets (`SECRET_KEY`, the key that encrypts stored provider keys, the database password) and writes `/opt/neuronrunner/deploy/.env`.
-4. Creates an isolated Docker network for sandboxes and firewall rules so sandbox code can reach the internet but **not** the host, your private network or cloud metadata. A systemd unit re-applies them after a reboot.
+4. Creates an isolated Docker network for sandboxes and firewall rules so sandbox code can reach the internet but **not** the host, your private network, cloud metadata or other users' sandboxes (only the preview proxy may connect to a sandbox). A systemd unit re-applies them after a reboot.
 5. Pulls the prebuilt images (or builds them if none are published for your version), starts the stack and waits until it is healthy.
 6. Creates the admin account and prints the password once.
 7. Schedules a daily backup at 03:17 that keeps the last seven.
@@ -100,6 +100,7 @@ Sign-in codes are sent by e-mail. Until you configure SMTP, create accounts your
 ```bash
 sudo neuronrunner adduser teammate@example.com           # prints a password
 sudo neuronrunner adduser boss@example.com --admin
+sudo neuronrunner adduser john@other.com --username john2   # when the e-mail's local part is taken
 ```
 
 To let people sign themselves up and invite teammates, configure outgoing mail (use port 587, which uses STARTTLS):
@@ -122,13 +123,13 @@ sudo neuronrunner uninstall         # remove containers (keeps data); add --purg
 ```
 
 > [!IMPORTANT]
-> A backup contains your encryption keys and secrets. Copy backups off the server and keep them private. Without the keys from `.env`, stored provider keys cannot be decrypted.
+> A backup contains your encryption keys and secrets. Backups are written to the **same disk** as the data, so they do not protect you from losing the server: copy them off (for example `rsync`, `scp` or `rclone` from a cron job). Without the keys from `.env`, stored provider keys cannot be decrypted.
 
-Restoring removes the running sandbox containers and recreates them on demand; files in `/workspace` come back, but system packages installed inside a sandbox do not.
+`restore` validates the archive first, takes a safety backup of the current state, restores workspaces and then the database (in one transaction), and tells you where the safety backup is if anything fails. It removes the running sandbox containers and recreates them on demand; files in `/workspace` come back, but system packages installed inside a sandbox do not.
 
 ## Updating and versions
 
-`neuronrunner update` follows the branch you installed. To pin a release install with `NR_REF=v1.2.3` and move later with `sudo neuronrunner update v1.3.0`. The database is migrated automatically on start; the installer always takes a backup first.
+`neuronrunner update` follows the branch you installed. To pin a release install with `NR_REF=v1.2.3` and move later with `sudo neuronrunner update v1.3.0`. The database is migrated automatically on start. `update` takes a backup first and stops if it fails (override with `--skip-backup`).
 
 ## Troubleshooting
 
@@ -138,6 +139,8 @@ Restoring removes the running sandbox containers and recreates them on demand; f
 | Browser shows a certificate warning | Certificates are issued on the first request; wait a minute. `sudo neuronrunner logs caddy` shows why when it fails (usually DNS or a closed port 80/443). |
 | `502` from the preview address | The server inside the sandbox is not listening yet, or on `127.0.0.1` only when it should accept connections from other containers. |
 | A custom model cannot be reached | See the local-model section: use `host.docker.internal`, listen on `0.0.0.0`, allow the Docker subnet in your host firewall. |
+| The installer says the images could not be pulled | The prebuilt images are published to GitHub Container Registry. If the packages are still private, the installer falls back to building from source (5-10 minutes, about 3 GB of RAM or swap). |
+| Let's Encrypt refuses to issue for `<ip>.sslip.io` | sslip.io is shared by many users and can hit Let's Encrypt rate limits. Use your own domain, or retry later. |
 | Sign-in code never arrives | SMTP is not configured: use `neuronrunner adduser` or `neuronrunner smtp`. |
 | Not sure what is wrong | `sudo neuronrunner doctor` |
 
