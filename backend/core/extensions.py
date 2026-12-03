@@ -96,6 +96,9 @@ class RuntimeHooks:
     close_port_preview: Callable[..., dict[str, Any] | None] | None = None
     list_preview_ports: Callable[..., list[int] | None] | None = None
     extra_agent_tools: list[dict[str, Any]] = field(default_factory=list)
+    # Extra system-prompt text describing the runtime to coding agents (built-in and CLI agents),
+    # e.g. which user they run as and how to install packages. Empty for the local Docker sandbox.
+    agent_environment_notes: str = ""
     dispatch_extra_tool: Callable[..., Any] | None = None
 
 
