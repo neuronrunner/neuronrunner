@@ -43,7 +43,7 @@
         },
         "opencode": {
           "name": "OpenCode",
-          "desc": "OpenCode Go、ChatGPT、GitHub Copilot、または API キー"
+          "desc": "無料モデル、サインイン不要"
         }
       },
       "oauth": {

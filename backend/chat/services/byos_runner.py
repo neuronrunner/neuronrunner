@@ -270,18 +270,8 @@ elif provider == 'antigravity_sub':
             '--yolo',
         ]
 elif provider == 'opencode_sub':
+    # No sign-in check: OpenCode's free models need none, and a model that does reports its own error.
     cli = ensure_cli('opencode', '@opencode/cli', '2.4.4')
-    # OpenCode keeps its logins in its own database (~/.local/share/opencode); ask the CLI instead of
-    # looking for a file. Environment API keys count too (they show up as "environment" entries).
-    try:
-        auth = subprocess.run([cli, 'auth', 'list', '--format', 'json', '--standalone'], capture_output=True, text=True,
-                              env=env, timeout=60)
-        logins = json.loads(auth.stdout or '[]') if auth.returncode == 0 else []
-    except (subprocess.TimeoutExpired, OSError, ValueError):
-        logins = []
-    if not logins:
-        sys.stderr.write("OpenCode is not signed in to any provider in this VM. Click 'Connect in VM' to sign in.\\n")
-        sys.exit(1)
     if has_mcp:
         import fcntl
         config_dir = Path(env.get('XDG_CONFIG_HOME') or (_home + '/.config')) / 'opencode'

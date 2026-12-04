@@ -291,14 +291,13 @@ class WorkspaceProviderKeySyncFromVMView(APIView):
             '/root/.gemini/oauth_creds.json',
             '/home/user/.gemini/oauth_creds.json',
         ],
-        # OpenCode keeps its logins in this database, not in a token file, so presence alone proves nothing:
-        # the CLI is asked instead (OPENCODE_CHECK). The path is only reported to the login dialog.
+        # OpenCode needs no sign-in (its free models work without one); its optional logins live in this
+        # database. Connecting means the CLI is installed and lists models. The path is only shown in the dialog.
         'opencode_sub': ['/home/workspace/.local/share/opencode/opencode.db'],
     }
-    OPENCODE_CHECK = (
+    OPENCODE_INSTALLED = (
         'PATH="$HOME/.opencode/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; '
-        'command -v opencode >/dev/null 2>&1 || { echo "[]"; exit 0; }; '
-        'opencode auth list --format json --standalone 2>/dev/null || echo "[]"'
+        'command -v opencode >/dev/null 2>&1 && echo yes || echo no'
     )
 
     def post(self, request, workspace_uuid):
@@ -317,17 +316,21 @@ class WorkspaceProviderKeySyncFromVMView(APIView):
             return Response({'error': str(exc)}, status=400)
 
         if provider == 'opencode_sub':
+            from sandbox.services import byos_models
+
             try:
-                proc = runtime.exec('sh', '-lc', self.OPENCODE_CHECK, timeout=60)
+                proc = runtime.exec('sh', '-lc', self.OPENCODE_INSTALLED, timeout=30)
                 output = proc.stdout.read()
                 if isinstance(output, bytes):
                     output = output.decode('utf-8', errors='replace')
-                proc.wait(60)
-                logins = json.loads((output or '').strip() or '[]')
+                proc.wait(30)
             except Exception as exc:
                 return Response({'error': f'Failed to inspect container session status: {exc}'}, status=400)
-            if not logins:
-                return Response({'error': "OpenCode is not signed in yet. Complete 'opencode auth login' in the workspace terminal first."}, status=400)
+            if (output or '').strip() != 'yes':
+                return Response({'error': "OpenCode is not installed in the workspace yet. Finish the setup in the workspace terminal first."}, status=400)
+            models, warning = byos_models.fetch_live_byos_models_with_status(provider, runtime=runtime)
+            if not models:
+                return Response({'error': f"OpenCode lists no models yet{f' ({warning})' if warning else ''}."}, status=400)
             key = save_workspace_provider_credential(workspace, provider, user=request.user, runtime=runtime)
             response = Response(metadata(key))
             response['Cache-Control'] = 'no-store'
@@ -400,12 +403,15 @@ class WorkspaceProviderVMLoginPrepareView(APIView):
             '(command -v agy >/dev/null 2>&1 || curl -fsSL https://antigravity.google/cli/install.sh | bash) && '
             'agy -p "Say OK" --output-format text'
         ),
-        # OpenCode signs in to many providers (OpenCode Go, ChatGPT, GitHub Copilot, API keys); its own
-        # picker asks which one. Logins stay in OpenCode's database inside the VM.
+        # OpenCode works without signing in (free models); the dialog connects as soon as it is installed and
+        # lists models. Signing in to more providers (OpenCode Go, ChatGPT, GitHub Copilot, API keys) is optional
+        # and stays in OpenCode's database inside the VM.
         'opencode_sub': (
             'export PATH="$HOME/.opencode/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; '
             '(command -v opencode >/dev/null 2>&1 || npm install -g @opencode/cli@2.4.4) && '
-            'opencode auth login --standalone'
+            'opencode models --standalone && '
+            'echo && echo "OpenCode is ready. Free models work without signing in." && '
+            'echo "To add your own providers (ChatGPT, GitHub Copilot, API keys) run: opencode auth login"'
         ),
     }
 

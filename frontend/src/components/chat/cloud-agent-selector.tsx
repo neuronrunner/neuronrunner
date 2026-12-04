@@ -81,7 +81,7 @@ const AGENT_DEFINITIONS: AgentDefinition[] = [
     labelKey: "home.agentSelector.agents.opencode.name",
     fallbackLabel: "OpenCode",
     descKey: "home.agentSelector.agents.opencode.desc",
-    fallbackDesc: "OpenCode Go, ChatGPT, GitHub Copilot or API keys",
+    fallbackDesc: "Free models, no sign-in needed",
     accentClasses:
       "border-foreground/15 bg-gradient-to-br from-foreground/[0.09] to-foreground/[0.03] text-foreground shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)]",
   },

@@ -1006,37 +1006,43 @@ class OpencodeBYOSTests(TestCase):
         self.assertEqual(len(set(slugs)), len(slugs))
         self.assertTrue(all(len(slug) <= 48 for slug in slugs))
 
-    def _sync(self, auth_list_output):
+    def _sync(self, installed='yes', live=None):
         fake_runtime = Mock()
-        fake_runtime.exec.return_value = _FakeVMProcess(stdout_lines=io.StringIO(auth_list_output))
+        fake_runtime.exec.return_value = _FakeVMProcess(stdout_lines=io.StringIO(installed + '\n'))
         fake_manager = Mock()
         fake_manager.get_or_create.return_value = fake_runtime
-        live = [{'slug_suffix': 'byos-opencode-opencode-gpt-5-5', 'display_name': 'gpt-5.5 (opencode)',
-                 'external_model_id': 'opencode/gpt-5.5', 'supports_vision': True, 'supports_tools': True,
-                 'is_reasoning': False, 'context_length': 200000, 'max_tokens': 16384}]
+        if live is None:
+            live = [{'slug_suffix': 'byos-opencode-opencode-gpt-5-5-free', 'display_name': 'gpt-5.5-free (opencode)',
+                     'external_model_id': 'opencode/gpt-5.5-free', 'supports_vision': True, 'supports_tools': True,
+                     'is_reasoning': False, 'context_length': 200000, 'max_tokens': 16384}]
         with patch('sandbox.services.sandbox_session.get_sandbox_manager', return_value=fake_manager), \
                 patch('sandbox.services.byos_models.fetch_live_byos_models_with_status', return_value=(live, None)):
             res = self.client.post(f'/sandbox/workspaces/{self.workspace.pk}/provider-keys/sync-from-vm/',
                                    {'provider': 'opencode_sub'})
         return res, fake_runtime
 
-    def test_connect_asks_the_cli_for_logins_and_stores_no_token(self):
-        res, runtime = self._sync(json.dumps([{'id': 'opencode', 'name': 'OpenCode', 'connections': [{}]}]))
+    def test_connect_needs_no_sign_in_only_the_cli_and_its_models(self):
+        res, runtime = self._sync()
         self.assertEqual(res.status_code, 200, res.data)
-        self.assertIn('opencode auth list --format json --standalone', runtime.exec.call_args[0][2])
+        self.assertIn('command -v opencode', runtime.exec.call_args[0][2])
         key = WorkspaceProviderKey.objects.get(workspace=self.workspace, provider='opencode_sub')
         self.assertEqual(key.encrypted_key, '')
         model = Model.objects.get(workspace=self.workspace, provider_name='opencode_sub')
-        self.assertEqual(model.external_model_id, 'opencode/gpt-5.5')
+        self.assertEqual(model.external_model_id, 'opencode/gpt-5.5-free')
         self.assertTrue(is_byos_model(model))
 
-    def test_connect_without_a_login_is_refused(self):
-        res, _ = self._sync('[]')
+    def test_connect_before_the_cli_is_installed_waits(self):
+        res, _ = self._sync(installed='no')
         self.assertEqual(res.status_code, 400)
-        self.assertIn('opencode auth login', res.data['error'])
+        self.assertIn('not installed', res.data['error'])
         self.assertFalse(WorkspaceProviderKey.objects.filter(workspace=self.workspace, provider='opencode_sub').exists())
 
-    def test_vm_login_installs_and_runs_opencode_auth_login(self):
+    def test_connect_with_no_models_is_refused(self):
+        res, _ = self._sync(live=[])
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('no models', res.data['error'])
+
+    def test_vm_login_installs_opencode_and_makes_sign_in_optional(self):
         fake_manager = Mock()
         fake_manager.get_or_create.return_value = Mock()
         with patch('sandbox.services.sandbox_session.get_sandbox_manager', return_value=fake_manager):
@@ -1044,7 +1050,8 @@ class OpencodeBYOSTests(TestCase):
                                    {'provider': 'opencode_sub'}, format='json')
         self.assertEqual(res.status_code, 200, res.data)
         self.assertIn('npm install -g @opencode/cli@', res.data['login_command'])
-        self.assertTrue(res.data['login_command'].endswith('opencode auth login --standalone'))
+        self.assertIn('opencode models --standalone', res.data['login_command'])
+        self.assertIn('opencode auth login', res.data['login_command'])  # offered, not run
         self.assertTrue(res.data['auth_paths'])
 
     def test_guest_runner_pipes_the_prompt_to_opencode_run(self):
@@ -1081,7 +1088,7 @@ echo '{{"type":"text","part":{{"text":"hi"}}}}'
         self.assertNotIn('--help me', calls.split('STDIN')[0])  # the prompt never becomes a flag
         self.assertIn('STDIN --help me with this', calls)
 
-    def test_guest_runner_reports_a_missing_login(self):
+    def test_guest_runner_runs_without_any_sign_in(self):
         import base64
         import subprocess
         import sys
@@ -1093,16 +1100,16 @@ echo '{{"type":"text","part":{{"text":"hi"}}}}'
             os.makedirs(bin_dir)
             fake = os.path.join(bin_dir, 'opencode')
             with open(fake, 'w') as fh:
-                fh.write('#!/bin/sh\necho "[]"\n')
+                fh.write('#!/bin/sh\n[ "$1" = auth ] && { echo "[]"; exit 0; }\ncat >/dev/null\necho \'{"type":"text","part":{"text":"free"}}\'\n')
             os.chmod(fake, 0o755)
-            payload = {'provider': 'opencode_sub', 'model_id': 'opencode/gpt-5.5', 'prompt': 'hi',
+            payload = {'provider': 'opencode_sub', 'model_id': 'opencode/gpt-5.5-free', 'prompt': 'hi',
                        'cwd': os.path.join(tmp, 'work')}
             env = {**os.environ, 'HOME': tmp, 'PATH': bin_dir + ':' + os.environ.get('PATH', '')}
             proc = subprocess.run([sys.executable, '-c', _GUEST_BYOS_RUNNER,
                                    base64.b64encode(json.dumps(payload).encode()).decode()],
                                   capture_output=True, text=True, env=env, timeout=60)
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn('not signed in', proc.stderr)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('"text":"free"', proc.stdout)
 
     def test_model_sync_runs_opencode_models_standalone_in_the_vm(self):
         from sandbox.services.byos_models import fetch_live_byos_models_with_status

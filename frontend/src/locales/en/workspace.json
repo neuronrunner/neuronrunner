@@ -872,7 +872,7 @@
       "claude": "Claude Pro / Max",
       "codex": "ChatGPT Plus / Pro",
       "antigravity": "Google account",
-      "opencode": "Many providers"
+      "opencode": "Free models"
     },
     "key": {
       "title": "Connect {{provider}}",

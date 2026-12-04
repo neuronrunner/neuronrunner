@@ -43,7 +43,7 @@
         },
         "opencode": {
           "name": "OpenCode",
-          "desc": "OpenCode Go, ChatGPT, GitHub Copilot oder API-Schlüssel"
+          "desc": "Kostenlose Modelle, ohne Anmeldung"
         }
       },
       "oauth": {

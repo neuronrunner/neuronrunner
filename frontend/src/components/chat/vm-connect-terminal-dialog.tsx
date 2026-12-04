@@ -78,7 +78,7 @@ function getProviderMeta(provider: ByosProvider, t: TFunction<"landing">) {
   if (provider === "opencode_sub") {
     return {
       name: t("home.agentSelector.agents.opencode.name", { defaultValue: "OpenCode" }),
-      desc: t("home.agentSelector.agents.opencode.desc", { defaultValue: "OpenCode Go, ChatGPT, GitHub Copilot or API keys" }),
+      desc: t("home.agentSelector.agents.opencode.desc", { defaultValue: "Free models, no sign-in needed" }),
       logo: <OpencodeBrandLogo className="h-4 w-4" />,
     };
   }
