@@ -50,7 +50,7 @@ export function sanitizeModelList(rawModels: Model[]): Model[] {
     }
 
     const key = name.toLowerCase();
-    const isSub = ["anthropic_sub", "openai_sub", "antigravity_sub"].includes(m.provider_name || "");
+    const isSub = ["anthropic_sub", "openai_sub", "antigravity_sub", "opencode_sub"].includes(m.provider_name || "");
     // Scope by provider so a BYOS model (e.g. Claude Code Haiku) isn't dropped by a same-named platform model.
     const displayKey = `${isSub ? m.provider_name : "neuron"}::${displayName.toLowerCase()}`;
     if (seenNames.has(key) || seenDisplayNames.has(displayKey)) {
@@ -74,7 +74,8 @@ export function sanitizeModelList(rawModels: Model[]): Model[] {
         m.is_byos ||
           m.provider_name === "anthropic_sub" ||
           m.provider_name === "openai_sub" ||
-          m.provider_name === "antigravity_sub"
+          m.provider_name === "antigravity_sub" ||
+          m.provider_name === "opencode_sub"
       ),
       is_reasoning: resolvedIsReasoning,
       reasoning_mode:

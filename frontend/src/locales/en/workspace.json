@@ -871,7 +871,8 @@
     "subscriptions": {
       "claude": "Claude Pro / Max",
       "codex": "ChatGPT Plus / Pro",
-      "antigravity": "Google account"
+      "antigravity": "Google account",
+      "opencode": "Many providers"
     },
     "key": {
       "title": "Connect {{provider}}",

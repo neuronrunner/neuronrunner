@@ -17,7 +17,7 @@ import {
   LuShieldCheck,
   LuTerminal,
 } from "react-icons/lu";
-import { AntigravityBrandLogo, ClaudeBrandLogo, OpenAICodexBrandLogo } from "@/components/brand-logos";
+import { AntigravityBrandLogo, ClaudeBrandLogo, OpenAICodexBrandLogo, OpencodeBrandLogo } from "@/components/brand-logos";
 import {
   Dialog,
   DialogContent,
@@ -31,7 +31,7 @@ import { authedAxios } from "@/lib/axios";
 import { env } from "@/lib/env";
 import useAuthStore from "@/stores/auth";
 
-export type ByosProvider = "anthropic_sub" | "openai_sub" | "antigravity_sub";
+export type ByosProvider = "anthropic_sub" | "openai_sub" | "antigravity_sub" | "opencode_sub";
 
 interface VmLoginPrepareResponse {
   provider: ByosProvider;
@@ -57,7 +57,7 @@ const API_BASE = env.API_URL || "";
 
 // Strip ANSI escape sequences before extracting login URLs / device codes from PTY output.
 const ANSI_ESCAPE_RE = /(?:\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
-const AUTH_URL_RE = /https:\/\/(?:claude\.ai|claude\.com|console\.anthropic\.com|platform\.claude\.com|auth\.openai\.com|accounts\.google\.com)\/[^\s"'<>)\]]+/g;
+const AUTH_URL_RE = /https:\/\/(?:claude\.ai|claude\.com|console\.anthropic\.com|platform\.claude\.com|auth\.openai\.com|accounts\.google\.com|github\.com\/login\/device|opencode\.ai)\/[^\s"'<>)\]]+/g;
 const DEVICE_CODE_RE = /\b([A-Z0-9]{4,5}-[A-Z0-9]{4,5})\b/;
 
 function getProviderMeta(provider: ByosProvider, t: TFunction<"landing">) {
@@ -73,6 +73,13 @@ function getProviderMeta(provider: ByosProvider, t: TFunction<"landing">) {
       name: t("home.agentSelector.agents.codex.name", { defaultValue: "OpenAI Codex" }),
       desc: t("home.agentSelector.agents.codex.desc", { defaultValue: "ChatGPT Plus / Pro subscription" }),
       logo: <OpenAICodexBrandLogo className="h-4 w-4" />,
+    };
+  }
+  if (provider === "opencode_sub") {
+    return {
+      name: t("home.agentSelector.agents.opencode.name", { defaultValue: "OpenCode" }),
+      desc: t("home.agentSelector.agents.opencode.desc", { defaultValue: "OpenCode Go, ChatGPT, GitHub Copilot or API keys" }),
+      logo: <OpencodeBrandLogo className="h-4 w-4" />,
     };
   }
   return {

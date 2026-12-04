@@ -18,7 +18,7 @@ PROVIDER_URLS = {
     'google': 'https://generativelanguage.googleapis.com/v1beta/openai',
 }
 
-BYOS_PROVIDERS = ('anthropic_sub', 'openai_sub', 'antigravity_sub')
+BYOS_PROVIDERS = ('anthropic_sub', 'openai_sub', 'antigravity_sub', 'opencode_sub')
 
 
 def cipher():

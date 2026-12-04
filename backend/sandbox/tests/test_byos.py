@@ -951,3 +951,155 @@ class ClaudeCliModelParsingTests(TestCase):
         self.assertEqual(models, [])
         self.assertTrue(warning)
 
+
+
+class OpencodeBYOSTests(TestCase):
+    """OpenCode (`opencode run --format json`) as a BYOS CLI agent inside the workspace VM."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username='oc-owner', email='oc-owner@example.com', password='password123')
+        self.workspace = Workspace.objects.create(name='OC', slug='oc', owner=self.owner)
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=self.owner, role='owner')
+        self.client = APIClient()
+        self.client.force_authenticate(self.owner)
+
+    def test_text_reasoning_tool_usage_and_error_events(self):
+        line = lambda event: normalize_byos_line('opencode_sub', json.dumps(event))
+        self.assertEqual(line({'type': 'text', 'part': {'type': 'text', 'text': 'Merhaba'}}),
+                         [{'kind': 'text', 'text': 'Merhaba'}])
+        self.assertEqual(line({'type': 'reasoning', 'part': {'type': 'reasoning', 'text': 'thinking'}}),
+                         [{'kind': 'thinking', 'text': 'thinking'}])
+
+        done = line({'type': 'tool_use', 'part': {'type': 'tool', 'id': 'call_1', 'tool': 'bash', 'state': {
+            'status': 'completed', 'input': {'command': 'echo ok'}, 'output': 'ok\n', 'title': 'echo ok'}}})
+        self.assertEqual(done[0]['kind'], 'tool_call')
+        self.assertEqual(done[0]['id'], 'call_1')
+        self.assertEqual(done[0]['name'], 'bash')
+        self.assertEqual(json.loads(done[0]['arguments']), {'command': 'echo ok'})
+        self.assertEqual(done[1], {'kind': 'tool_result', 'id': 'call_1', 'name': 'bash',
+                                   'result': {'output': 'ok\n', 'is_error': False}})
+
+        failed = line({'type': 'tool_use', 'part': {'type': 'tool', 'id': 'call_2', 'tool': 'neuronrunner_browser_open',
+                                                     'state': {'status': 'error', 'input': {}, 'error': 'boom'}}})
+        self.assertEqual(failed[0]['name'], 'browser_open')  # the NeuronRunner MCP prefix is dropped
+        self.assertTrue(failed[1]['result']['is_error'])
+
+        usage = line({'type': 'step_finish', 'part': {'type': 'step-finish', 'cost': 0.01, 'tokens': {
+            'input': 100, 'output': 20, 'reasoning': 5, 'cache': {'read': 40, 'write': 10}}}})
+        self.assertEqual(usage, [{'kind': 'usage', 'input_tokens': 110, 'output_tokens': 25, 'cached_tokens': 40}])
+        self.assertEqual(line({'type': 'step_start', 'part': {'type': 'step-start'}}), [])
+        self.assertEqual(line({'type': 'error', 'error': {'type': 'auth', 'message': 'Not signed in'}}),
+                         [{'kind': 'error', 'message': 'Not signed in'}])
+
+    def test_models_are_parsed_from_opencode_models_with_unique_slugs(self):
+        from sandbox.services.byos_models import _parse_opencode_models_output
+
+        long_a = 'openrouter/anthropic/claude-sonnet-5.5-extended-thinking-preview-a'
+        long_b = 'openrouter/anthropic/claude-sonnet-5.5-extended-thinking-preview-b'
+        raw = f'\x1b[2mopencode/gpt-5.5\x1b[0m\ngithub-copilot/claude-sonnet-5.5\n\nnot a model line\n{long_a}\n{long_b}\nopencode/gpt-5.5\n'
+        models = _parse_opencode_models_output(raw)
+        self.assertEqual([m['external_model_id'] for m in models],
+                         ['opencode/gpt-5.5', 'github-copilot/claude-sonnet-5.5', long_a, long_b])
+        self.assertEqual(models[0]['slug_suffix'], 'byos-opencode-opencode-gpt-5-5')
+        self.assertEqual(models[1]['display_name'], 'claude-sonnet-5.5 (github-copilot)')
+        slugs = [m['slug_suffix'] for m in models]
+        self.assertEqual(len(set(slugs)), len(slugs))
+        self.assertTrue(all(len(slug) <= 48 for slug in slugs))
+
+    def _sync(self, auth_list_output):
+        fake_runtime = Mock()
+        fake_runtime.exec.return_value = _FakeVMProcess(stdout_lines=io.StringIO(auth_list_output))
+        fake_manager = Mock()
+        fake_manager.get_or_create.return_value = fake_runtime
+        live = [{'slug_suffix': 'byos-opencode-opencode-gpt-5-5', 'display_name': 'gpt-5.5 (opencode)',
+                 'external_model_id': 'opencode/gpt-5.5', 'supports_vision': True, 'supports_tools': True,
+                 'is_reasoning': False, 'context_length': 200000, 'max_tokens': 16384}]
+        with patch('sandbox.services.sandbox_session.get_sandbox_manager', return_value=fake_manager), \
+                patch('sandbox.services.byos_models.fetch_live_byos_models_with_status', return_value=(live, None)):
+            res = self.client.post(f'/sandbox/workspaces/{self.workspace.pk}/provider-keys/sync-from-vm/',
+                                   {'provider': 'opencode_sub'})
+        return res, fake_runtime
+
+    def test_connect_asks_the_cli_for_logins_and_stores_no_token(self):
+        res, runtime = self._sync(json.dumps([{'id': 'opencode', 'name': 'OpenCode', 'connections': [{}]}]))
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertIn('opencode auth list --format json', runtime.exec.call_args[0][2])
+        key = WorkspaceProviderKey.objects.get(workspace=self.workspace, provider='opencode_sub')
+        self.assertEqual(key.encrypted_key, '')
+        model = Model.objects.get(workspace=self.workspace, provider_name='opencode_sub')
+        self.assertEqual(model.external_model_id, 'opencode/gpt-5.5')
+        self.assertTrue(is_byos_model(model))
+
+    def test_connect_without_a_login_is_refused(self):
+        res, _ = self._sync('[]')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('opencode auth login', res.data['error'])
+        self.assertFalse(WorkspaceProviderKey.objects.filter(workspace=self.workspace, provider='opencode_sub').exists())
+
+    def test_vm_login_installs_and_runs_opencode_auth_login(self):
+        fake_manager = Mock()
+        fake_manager.get_or_create.return_value = Mock()
+        with patch('sandbox.services.sandbox_session.get_sandbox_manager', return_value=fake_manager):
+            res = self.client.post(f'/sandbox/workspaces/{self.workspace.uuid}/provider-keys/vm-login/',
+                                   {'provider': 'opencode_sub'}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertIn('npm install -g @opencode/cli@', res.data['login_command'])
+        self.assertTrue(res.data['login_command'].endswith('opencode auth login'))
+        self.assertTrue(res.data['auth_paths'])
+
+    def test_guest_runner_pipes_the_prompt_to_opencode_run(self):
+        """Run the real guest script against a stand-in `opencode` binary."""
+        import base64
+        import subprocess
+        import sys
+        import tempfile
+        from chat.services.byos_runner import _GUEST_BYOS_RUNNER
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = os.path.join(tmp, 'bin')
+            os.makedirs(bin_dir)
+            log = os.path.join(tmp, 'calls.log')
+            fake = os.path.join(bin_dir, 'opencode')
+            with open(fake, 'w') as fh:
+                fh.write(f"""#!/bin/sh
+if [ "$1" = auth ]; then echo '[{{"id":"opencode","connections":[{{}}]}}]'; exit 0; fi
+echo "ARGS $*" >> {log}
+echo "STDIN $(cat)" >> {log}
+echo '{{"type":"text","part":{{"text":"hi"}}}}'
+""")
+            os.chmod(fake, 0o755)
+            payload = {'provider': 'opencode_sub', 'model_id': 'opencode/gpt-5.5', 'prompt': '--help me with this',
+                       'cwd': os.path.join(tmp, 'work')}
+            env = {**os.environ, 'HOME': tmp, 'PATH': bin_dir + ':' + os.environ.get('PATH', '')}
+            proc = subprocess.run([sys.executable, '-c', _GUEST_BYOS_RUNNER,
+                                   base64.b64encode(json.dumps(payload).encode()).decode()],
+                                  capture_output=True, text=True, env=env, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn('"text":"hi"', proc.stdout)
+            calls = open(log).read()
+        self.assertIn('ARGS run --format json --auto --thinking -m opencode/gpt-5.5', calls)
+        self.assertNotIn('--help me', calls.split('STDIN')[0])  # the prompt never becomes a flag
+        self.assertIn('STDIN --help me with this', calls)
+
+    def test_guest_runner_reports_a_missing_login(self):
+        import base64
+        import subprocess
+        import sys
+        import tempfile
+        from chat.services.byos_runner import _GUEST_BYOS_RUNNER
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = os.path.join(tmp, 'bin')
+            os.makedirs(bin_dir)
+            fake = os.path.join(bin_dir, 'opencode')
+            with open(fake, 'w') as fh:
+                fh.write('#!/bin/sh\necho "[]"\n')
+            os.chmod(fake, 0o755)
+            payload = {'provider': 'opencode_sub', 'model_id': 'opencode/gpt-5.5', 'prompt': 'hi',
+                       'cwd': os.path.join(tmp, 'work')}
+            env = {**os.environ, 'HOME': tmp, 'PATH': bin_dir + ':' + os.environ.get('PATH', '')}
+            proc = subprocess.run([sys.executable, '-c', _GUEST_BYOS_RUNNER,
+                                   base64.b64encode(json.dumps(payload).encode()).decode()],
+                                  capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn('not signed in', proc.stderr)

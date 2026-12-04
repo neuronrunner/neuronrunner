@@ -18,7 +18,7 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _AGY_MODEL_LINE_RE = re.compile(r"^([a-z0-9][a-z0-9._-]+)(?:\t|\s{2,})(.+)$")
 _AGY_TIER_SUFFIX_RE = re.compile(r"\((minimal|low|medium|high|xhigh|max)\)$", re.IGNORECASE)
 
-_VM_PATH_PREFIX = 'PATH="$HOME/.gemini/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/home/linuxbrew/.linuxbrew/bin:/root/.gemini/bin:/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:$PATH"'
+_VM_PATH_PREFIX = 'PATH="$HOME/.gemini/bin:$HOME/.opencode/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/home/linuxbrew/.linuxbrew/bin:/root/.gemini/bin:/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:$PATH"'
 
 _CODEX_CLI_FALLBACK_MODELS: list[dict[str, Any]] = [
     {
@@ -381,6 +381,77 @@ def _fetch_claude_cli_models(*, runtime=None) -> tuple[list[dict[str, Any]], str
         return [], f"VM claude initialize failed: {exc}"
 
 
+_OPENCODE_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:@/+-]*$")
+
+
+def _opencode_display_name(model_id: str) -> str:
+    provider_id, _, name = model_id.partition("/")
+    return f"{name} ({provider_id})" if name else model_id
+
+
+def _opencode_slug_suffix(model_id: str) -> str:
+    """Stable and unique within the 48 characters the model name leaves for it."""
+    slug = f"byos-opencode-{_slugify_model_id(model_id)}"
+    if len(slug) <= 48:
+        return slug
+    import hashlib
+    return f"{slug[:39].rstrip('-')}-{hashlib.sha1(model_id.encode()).hexdigest()[:8]}"
+
+
+def _parse_opencode_models_output(raw_output: str) -> list[dict[str, Any]]:
+    """`opencode models` prints one `provider/model` per line (only providers the CLI is signed in to)."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for line in _ANSI_RE.sub("", raw_output or "").splitlines():
+        model_id = line.strip()
+        if not model_id or model_id in seen or not _OPENCODE_MODEL_RE.match(model_id):
+            continue
+        seen.add(model_id)
+        out.append(
+            {
+                "slug_suffix": _opencode_slug_suffix(model_id),
+                "display_name": _opencode_display_name(model_id),
+                "external_model_id": model_id,
+                "supports_vision": True,
+                "supports_tools": True,
+                "is_reasoning": False,
+                "context_length": 200000,
+                "max_tokens": 16384,
+            }
+        )
+    return out
+
+
+def _fetch_opencode_cli_models(*, runtime=None) -> tuple[list[dict[str, Any]], str | None]:
+    """Query `opencode models` inside the user's VM (or a local CLI) without backend HTTP calls."""
+    if runtime is not None:
+        try:
+            stdout, exit_code = _read_vm_command_output(runtime, "opencode models", timeout=60)
+            parsed = _parse_opencode_models_output(stdout)
+            if parsed:
+                return parsed, None
+            return [], f"VM opencode models returned 0 models (exit={exit_code})"
+        except Exception as exc:
+            logger.warning("VM opencode models invocation failed: %s", exc)
+            return [], f"VM opencode models failed: {exc}"
+
+    opencode_bin = _find_cli_binary("opencode") or (
+        str(Path.home() / ".opencode" / "bin" / "opencode") if (Path.home() / ".opencode" / "bin" / "opencode").is_file() else None
+    )
+    if not opencode_bin:
+        return [], None
+    try:
+        res = subprocess.run([opencode_bin, "models"], capture_output=True, text=True, timeout=60)
+        parsed = _parse_opencode_models_output(res.stdout or "")
+        if parsed:
+            return parsed, None
+        err = (res.stderr or res.stdout or "").strip()
+        return [], f"opencode models returned 0 models{f': {err[:160]}' if err else ''}"
+    except Exception as exc:
+        logger.warning("opencode models invocation failed: %s", exc)
+        return [], f"opencode models failed: {exc}"
+
+
 def fetch_live_byos_models_with_status(
     provider: str,
     secret: str = "",
@@ -405,6 +476,12 @@ def fetch_live_byos_models_with_status(
         if cli_models:
             return cli_models, None
         return [], cli_err or "Start a workspace VM with the Antigravity CLI to sync live models."
+
+    if provider == "opencode_sub":
+        cli_models, cli_err = _fetch_opencode_cli_models(runtime=runtime)
+        if cli_models:
+            return cli_models, None
+        return [], cli_err or "Start a workspace VM with OpenCode signed in to sync its models."
 
     return [], f"Unsupported BYOS provider: {provider}"
 

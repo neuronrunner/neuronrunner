@@ -10,7 +10,7 @@ import {
   LuLoader,
   LuRefreshCw,
 } from "react-icons/lu";
-import { AntigravityBrandLogo, ClaudeBrandLogo, OpenAICodexBrandLogo } from "@/components/brand-logos";
+import { AntigravityBrandLogo, ClaudeBrandLogo, OpenAICodexBrandLogo, OpencodeBrandLogo } from "@/components/brand-logos";
 import VmConnectTerminalDialog, { type ByosProvider } from "@/components/chat/vm-connect-terminal-dialog";
 import NeuronLogo from "@/components/neuron-logo";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -22,7 +22,7 @@ import useModelStore from "@/stores/search-models";
 import useWorkspacesStore from "@/stores/workspaces";
 
 const API_BASE = env.API_URL || "";
-const BYOS_PROVIDER_IDS = new Set<string>(["anthropic_sub", "openai_sub", "antigravity_sub"]);
+const BYOS_PROVIDER_IDS = new Set<string>(["anthropic_sub", "openai_sub", "antigravity_sub", "opencode_sub"]);
 
 export type AgentId = "neuron" | ByosProvider;
 export type { ByosProvider };
@@ -77,6 +77,15 @@ const AGENT_DEFINITIONS: AgentDefinition[] = [
     preferredModelSuffix: "antigravity-gemini-4-argon-medium",
   },
   {
+    id: "opencode_sub",
+    labelKey: "home.agentSelector.agents.opencode.name",
+    fallbackLabel: "OpenCode",
+    descKey: "home.agentSelector.agents.opencode.desc",
+    fallbackDesc: "OpenCode Go, ChatGPT, GitHub Copilot or API keys",
+    accentClasses:
+      "border-foreground/15 bg-gradient-to-br from-foreground/[0.09] to-foreground/[0.03] text-foreground shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)]",
+  },
+  {
     id: "neuron",
     labelKey: "home.agentSelector.agents.neuron.name",
     fallbackLabel: "Neuron Agent",
@@ -103,6 +112,9 @@ function AgentBrandLogo({ id, size = 20 }: { id: AgentId; size?: number }) {
   }
   if (id === "openai_sub") {
     return <OpenAICodexBrandLogo className={size <= 16 ? "h-3.5 w-3.5" : "h-[19px] w-[19px]"} />;
+  }
+  if (id === "opencode_sub") {
+    return <OpencodeBrandLogo className={size <= 16 ? "h-3.5 w-3.5" : "h-[19px] w-[19px]"} />;
   }
   return <AntigravityBrandLogo className={size <= 16 ? "h-3.5 w-3.5" : "h-[19px] w-[19px]"} />;
 }
@@ -150,6 +162,9 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
     }
     if (providerName === "antigravity_sub" || selectedModel.includes("-byos-antigravity-")) {
       return "antigravity_sub";
+    }
+    if (providerName === "opencode_sub" || selectedModel.includes("-byos-opencode-")) {
+      return "opencode_sub";
     }
     if (activeModelObj && !activeModelObj.is_byos && !BYOS_PROVIDER_IDS.has(providerName || "")) {
       return "neuron";

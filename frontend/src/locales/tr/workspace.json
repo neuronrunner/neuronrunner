@@ -871,7 +871,8 @@
     "subscriptions": {
       "claude": "Claude Pro / Max",
       "codex": "ChatGPT Plus / Pro",
-      "antigravity": "Google hesabı"
+      "antigravity": "Google hesabı",
+      "opencode": "Birçok sağlayıcı"
     },
     "key": {
       "title": "{{provider}} bağla",

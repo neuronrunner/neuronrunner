@@ -27,7 +27,7 @@ import {
   LuZap,
 } from "react-icons/lu";
 import { SiGitlab, SiGooglegemini, SiOpenai } from "react-icons/si";
-import { AntigravityBrandLogo, ClaudeBrandLogo, OpenAICodexBrandLogo } from "@/components/brand-logos";
+import { AntigravityBrandLogo, ClaudeBrandLogo, OpenAICodexBrandLogo, OpencodeBrandLogo } from "@/components/brand-logos";
 import VmConnectTerminalDialog, { type ByosProvider } from "@/components/chat/vm-connect-terminal-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -134,7 +134,7 @@ const KEY_PROVIDERS: ProviderOption[] = [
 const SUBSCRIPTIONS: {
   id: ByosProvider;
   name: string;
-  descKey: `hello.subscriptions.${"claude" | "codex" | "antigravity"}`;
+  descKey: `hello.subscriptions.${"claude" | "codex" | "antigravity" | "opencode"}`;
   Logo: typeof ClaudeBrandLogo;
   hoverBorder: string;
   hoverGlow: string;
@@ -166,6 +166,15 @@ const SUBSCRIPTIONS: {
     hoverBorder: "hover:border-sky-500/50",
     hoverGlow: "from-sky-500/[0.11] via-indigo-500/[0.03] to-transparent",
     logoSurface: "border-sky-500/25 bg-sky-500/[0.08]",
+  },
+  {
+    id: "opencode_sub",
+    name: "OpenCode",
+    descKey: "hello.subscriptions.opencode",
+    Logo: OpencodeBrandLogo,
+    hoverBorder: "hover:border-foreground/30",
+    hoverGlow: "from-foreground/[0.07] via-foreground/[0.02] to-transparent",
+    logoSurface: "border-border/80 bg-muted/60",
   },
 ];
 

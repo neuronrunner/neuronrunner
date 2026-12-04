@@ -291,7 +291,15 @@ class WorkspaceProviderKeySyncFromVMView(APIView):
             '/root/.gemini/oauth_creds.json',
             '/home/user/.gemini/oauth_creds.json',
         ],
+        # OpenCode keeps its logins in this database, not in a token file, so presence alone proves nothing:
+        # the CLI is asked instead (OPENCODE_CHECK). The path is only reported to the login dialog.
+        'opencode_sub': ['/home/workspace/.local/share/opencode/opencode.db'],
     }
+    OPENCODE_CHECK = (
+        'PATH="$HOME/.opencode/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; '
+        'command -v opencode >/dev/null 2>&1 || { echo "[]"; exit 0; }; '
+        'opencode auth list --format json 2>/dev/null || echo "[]"'
+    )
 
     def post(self, request, workspace_uuid):
         workspace = _get_manageable_workspace(request, workspace_uuid)
@@ -307,6 +315,23 @@ class WorkspaceProviderKeySyncFromVMView(APIView):
             runtime = get_sandbox_manager().get_or_create(project)
         except Exception as exc:
             return Response({'error': str(exc)}, status=400)
+
+        if provider == 'opencode_sub':
+            try:
+                proc = runtime.exec('sh', '-lc', self.OPENCODE_CHECK, timeout=60)
+                output = proc.stdout.read()
+                if isinstance(output, bytes):
+                    output = output.decode('utf-8', errors='replace')
+                proc.wait(60)
+                logins = json.loads((output or '').strip() or '[]')
+            except Exception as exc:
+                return Response({'error': f'Failed to inspect container session status: {exc}'}, status=400)
+            if not logins:
+                return Response({'error': "OpenCode is not signed in yet. Complete 'opencode auth login' in the workspace terminal first."}, status=400)
+            key = save_workspace_provider_credential(workspace, provider, user=request.user, runtime=runtime)
+            response = Response(metadata(key))
+            response['Cache-Control'] = 'no-store'
+            return response
 
         paths = self.CANDIDATE_PATHS[provider]
         check_script = (
@@ -374,6 +399,13 @@ class WorkspaceProviderVMLoginPrepareView(APIView):
             '~/.gemini/oauth_creds.json /root/.gemini/oauth_creds.json /home/user/.gemini/oauth_creds.json 2>/dev/null; '
             '(command -v agy >/dev/null 2>&1 || curl -fsSL https://antigravity.google/cli/install.sh | bash) && '
             'agy -p "Say OK" --output-format text'
+        ),
+        # OpenCode signs in to many providers (OpenCode Go, ChatGPT, GitHub Copilot, API keys); its own
+        # picker asks which one. Logins stay in OpenCode's database inside the VM.
+        'opencode_sub': (
+            'export PATH="$HOME/.opencode/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; '
+            '(command -v opencode >/dev/null 2>&1 || npm install -g @opencode/cli@2.4.4) && '
+            'opencode auth login'
         ),
     }
 

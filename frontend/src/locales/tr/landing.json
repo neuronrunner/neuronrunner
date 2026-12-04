@@ -43,6 +43,10 @@
         "antigravity": {
           "name": "Antigravity",
           "desc": "Google Antigravity / Gemini OAuth"
+        },
+        "opencode": {
+          "name": "OpenCode",
+          "desc": "OpenCode Go, ChatGPT, GitHub Copilot veya API anahtarları"
         }
       },
       "oauth": {
