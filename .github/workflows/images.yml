@@ -1,0 +1,70 @@
+name: Publish images
+
+# Prebuilt images for `neuronrunner setup` (deploy/). Self-hosters pull these
+# instead of compiling the frontend on a small VPS.
+#   main        -> :latest
+#   v1.2.3 tag  -> :1.2.3 and :latest
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  OWNER: neuronrunner
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: neuronrunner-backend
+            context: backend
+            file: backend/Dockerfile
+          - name: neuronrunner-frontend
+            context: frontend
+            file: frontend/Dockerfile
+          - name: neuronrunner-sandbox
+            context: .
+            file: Dockerfile.sandbox
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.name }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=raw,value=latest
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          # The frontend image reads the markdown docs from the repository root.
+          build-contexts: ${{ matrix.name == 'neuronrunner-frontend' && 'docs=./docs' || '' }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}

@@ -1,5 +1,7 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
+# Keep the build inside ~1.5 GB so it also works on small VPSes.
+ENV NODE_OPTIONS=--max-old-space-size=1536
 COPY package.json package-lock.json .npmrc ./
 RUN npm ci
 COPY . .
@@ -19,5 +21,6 @@ RUN npm run build
 
 FROM nginx:alpine AS runner
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY docker-entrypoint.d/40-runtime-config.sh /docker-entrypoint.d/40-runtime-config.sh
 COPY --from=builder /app/dist /usr/share/nginx/html
 EXPOSE 80

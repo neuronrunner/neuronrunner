@@ -1,0 +1,178 @@
+# Production stack for a single VPS. Managed by the `neuronrunner` CLI
+# (deploy/neuronrunner); the installer writes deploy/.env for you.
+#
+#   internet -> caddy (80/443, automatic HTTPS)
+#                 |- APP_HOST     -> frontend  (nginx, static app)
+#                 |- API_HOST     -> backend   (daphne: REST, SSE, WebSocket)
+#                 '- PREVIEW_HOST -> preview-proxy (isolated origin for port previews)
+#
+# Only caddy publishes ports. Postgres, Redis, backend and the preview proxy
+# are reachable only on the internal Docker network.
+name: neuronrunner
+
+x-backend: &backend
+  image: ${NR_REGISTRY:-ghcr.io/neuronrunner}/neuronrunner-backend:${NR_VERSION:-latest}
+  restart: unless-stopped
+  env_file:
+    - .env
+  environment:
+    DEBUG: "False"
+    ENABLE_ADMIN: "False"
+    ALLOWED_HOSTS: ${API_HOST},localhost,127.0.0.1
+    FRONTEND_BASE_URL: https://${APP_HOST}
+    CORS_ALLOWED_ORIGINS: https://${APP_HOST}
+    CSRF_TRUSTED_ORIGINS: https://${APP_HOST},https://${API_HOST}
+    PREVIEW_PROXY_BASE_URL: https://${PREVIEW_HOST}
+    # TLS is terminated by Caddy; it forwards X-Forwarded-Proto.
+    SECURE_SSL_REDIRECT: "False"
+    DB_ENGINE: django.db.backends.postgresql
+    DB_HOST: postgres
+    DB_PORT: "5432"
+    DB_DATABASE: neuronrunner
+    DB_USER: neuronrunner
+    DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD missing - run `neuronrunner setup`}
+    REDIS_URL: redis://redis:6379/0
+    SECRET_KEY: ${SECRET_KEY:?SECRET_KEY missing - run `neuronrunner setup`}
+    SANDBOX_PROVIDER: docker
+    DOCKER_SANDBOX_IMAGE: neuronrunner-sandbox:latest
+    DOCKER_SANDBOX_NETWORK: nr-sandboxes
+    LOCAL_WORKSPACE_ROOT: /app/workspaces
+    DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-noreply@${API_HOST}}
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.0-pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: neuronrunner
+      POSTGRES_USER: neuronrunner
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD missing - run `neuronrunner setup`}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U neuronrunner -d neuronrunner"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  backend:
+    <<: *backend
+    build:
+      context: ../backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    extra_hosts:
+      # Lets custom models point at a server on this machine, e.g.
+      # http://host.docker.internal:11434/v1 for Ollama (works on Linux too).
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # The backend starts sandbox containers through the host's Docker daemon.
+      # This is root-equivalent on the host: run Neuron Runner on a dedicated VPS.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${NR_DATA_DIR:-./data}/workspaces:/app/workspaces
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             exec daphne -b 0.0.0.0 -p 8000 app.asgi:application"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health/"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 12
+
+  preview-proxy:
+    # Deliberately NOT the shared backend env: this process sits on the sandbox
+    # network, so it only gets what it needs (the Redis token cache). No
+    # database password, encryption key, SMTP or provider credentials.
+    image: ${NR_REGISTRY:-ghcr.io/neuronrunner}/neuronrunner-backend:${NR_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      DEBUG: "False"
+      # Django requires a key to load settings; the proxy never signs anything.
+      SECRET_KEY: preview-proxy-does-not-use-this-key
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: ["python", "manage.py", "run_preview_proxy", "--host", "0.0.0.0", "--port", "8090"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import socket; socket.create_connection(('127.0.0.1', 8090), 3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    networks:
+      default: {}
+      # The proxy reaches sandbox containers by their IP on this network. It has
+      # a fixed address so the firewall can allow only it to talk to sandboxes.
+      sandboxes:
+        ipv4_address: ${NR_SANDBOX_PROXY_IP:?NR_SANDBOX_PROXY_IP missing - run `neuronrunner setup`}
+
+  frontend:
+    image: ${NR_REGISTRY:-ghcr.io/neuronrunner}/neuronrunner-frontend:${NR_VERSION:-latest}
+    build:
+      context: ../frontend
+      additional_contexts:
+        docs: ../docs
+    restart: unless-stopped
+    environment:
+      # Read at container start (see frontend/docker-entrypoint.d), so changing
+      # the domain never needs a rebuild.
+      API_URL: https://${API_HOST}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+      preview-proxy:
+        condition: service_healthy
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    environment:
+      APP_HOST: ${APP_HOST}
+      API_HOST: ${API_HOST}
+      PREVIEW_HOST: ${PREVIEW_HOST}
+      CADDY_OPTS: ${CADDY_OPTS:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+networks:
+  sandboxes:
+    # Created by `neuronrunner setup` (fixed bridge name, firewall rules attach to it).
+    external: true
+    name: nr-sandboxes
+
+volumes:
+  postgres_data:
+  redis_data:
+  caddy_data:
+  caddy_config:

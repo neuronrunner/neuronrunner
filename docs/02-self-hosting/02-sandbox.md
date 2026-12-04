@@ -20,7 +20,7 @@ To use your own image (for example with extra language runtimes), build it and p
 
 ## Files and persistence
 
-Workspace files are stored on the host under `LOCAL_WORKSPACE_ROOT` and mounted into the container at `/workspace`. With Docker Compose this is the `./workspaces` folder in the repository. Stopping or recreating a container does not delete them.
+Workspace files are stored on the host under `LOCAL_WORKSPACE_ROOT` and mounted into the container at `/workspace`. With the development Compose file this is the `./workspaces` folder in the repository; with the VPS installer it is `deploy/data/workspaces`, which `neuronrunner backup` includes. Stopping or recreating a container does not delete them. Files are owned by root, so use `sudo` when you handle them from the host.
 
 ## Limits and isolation
 
@@ -28,6 +28,15 @@ Workspace files are stored on the host under `LOCAL_WORKSPACE_ROOT` and mounted 
 - `--security-opt no-new-privileges`.
 - Workspace secrets (set in the UI, `.env` bulk import supported) are injected as environment variables.
 - `DOCKER_SANDBOX_NETWORK` attaches sandboxes to a specific Docker network, useful for restricting what they can reach.
+
+### Network isolation with the VPS installer
+
+The [VPS installer](./04-vps-install.md) sets `DOCKER_SANDBOX_NETWORK=nr-sandboxes`, a dedicated bridge network, and adds firewall rules for it. Sandbox code can reach the internet, but not:
+
+- the host itself (including services listening on it);
+- private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) and link-local or carrier-grade NAT ranges, which covers cloud metadata endpoints such as `169.254.169.254`.
+
+Sandboxes of the same network can still reach each other. The rules are reapplied after a reboot by a systemd unit; `sudo neuronrunner firewall` reapplies them by hand and `sudo neuronrunner doctor` checks them. A local model server on the host is reached through the backend, not from the sandbox (see [local models](./04-vps-install.md#use-a-local-model-ollama-vllm-llamacpp)).
 
 ## Several runtimes per workspace
 

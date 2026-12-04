@@ -4,7 +4,10 @@ description: Run Neuron Runner locally with Docker Compose in a few minutes.
 badge: 5 min
 ---
 
-This guide starts the full stack (PostgreSQL, Redis, backend, preview proxy and frontend) with Docker Compose.
+This guide starts the full stack (PostgreSQL, Redis, backend, preview proxy and frontend) with Docker Compose on your own machine.
+
+> [!TIP]
+> Want it on a server instead? [Install on a VPS](../02-self-hosting/04-vps-install.md) sets up HTTPS, secrets, sandbox isolation and backups with a single command, with no `.env` editing.
 
 ## Prerequisites
 
@@ -22,7 +25,7 @@ cp backend/.env.example backend/.env
 `backend/.env` is optional for a local try-out. Without it, Compose uses the defaults from `backend/.env.example`: debug mode with an insecure development `SECRET_KEY`.
 
 > [!WARNING]
-> Before exposing Neuron Runner beyond your own machine, set a real `SECRET_KEY` and `DEBUG=False`. See [Configuration](../02-self-hosting/01-configuration.md).
+> This setup is for your own machine. Before exposing it to anyone else, use the [VPS installer](../02-self-hosting/04-vps-install.md), which generates the secrets and turns debug mode off for you, or set a real `SECRET_KEY` and `DEBUG=False` yourself (see [Configuration](../02-self-hosting/01-configuration.md)).
 
 ## 2. Build the sandbox image
 

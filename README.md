@@ -58,6 +58,18 @@ Neuron Runner is an open-source, self-hosted AI coding workspace and multi-model
 
 ---
 
+## Install on a VPS (one command)
+
+On a fresh Ubuntu/Debian server (2 GB RAM+, ports 80/443 open) this installs Docker, the app, HTTPS, sandbox network isolation, daily backups and an admin account. No `.env` editing:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/neuronrunner/neuronrunner/main/deploy/install.sh | sudo bash
+```
+
+No domain? It uses a free `<ip>.sslip.io` name. See [Install on a VPS](docs/02-self-hosting/04-vps-install.md) for options, local models (Ollama/vLLM), backups and updates.
+
+---
+
 ## Quick Start (Docker Compose)
 
 ### Prerequisites
