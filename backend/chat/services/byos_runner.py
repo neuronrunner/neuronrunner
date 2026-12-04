@@ -274,7 +274,7 @@ elif provider == 'opencode_sub':
     # OpenCode keeps its logins in its own database (~/.local/share/opencode); ask the CLI instead of
     # looking for a file. Environment API keys count too (they show up as "environment" entries).
     try:
-        auth = subprocess.run([cli, 'auth', 'list', '--format', 'json'], capture_output=True, text=True,
+        auth = subprocess.run([cli, 'auth', 'list', '--format', 'json', '--standalone'], capture_output=True, text=True,
                               env=env, timeout=60)
         logins = json.loads(auth.stdout or '[]') if auth.returncode == 0 else []
     except (subprocess.TimeoutExpired, OSError, ValueError):
@@ -313,8 +313,10 @@ elif provider == 'opencode_sub':
             finally:
                 fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
     # --auto approves tool permissions that are not explicitly denied (a non-interactive run rejects them
-    # otherwise). The prompt goes over stdin: `opencode run` reads a piped message, and argv stays short.
-    cmd = [cli, 'run', '--format', 'json', '--auto', '--thinking', '-m', model_id]
+    # otherwise). --standalone: a private server for this run only, so it reads the config written above and
+    # never reuses (or leaves behind) a background service. The prompt goes over stdin: `opencode run` reads
+    # a piped message when no message argument is given, and argv stays short.
+    cmd = [cli, 'run', '--format', 'json', '--auto', '--thinking', '--standalone', '-m', model_id]
     stdin_text = prompt
 else:
     sys.stderr.write(f'Unsupported BYOS provider: {provider}\\n')

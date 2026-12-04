@@ -298,7 +298,7 @@ class WorkspaceProviderKeySyncFromVMView(APIView):
     OPENCODE_CHECK = (
         'PATH="$HOME/.opencode/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; '
         'command -v opencode >/dev/null 2>&1 || { echo "[]"; exit 0; }; '
-        'opencode auth list --format json 2>/dev/null || echo "[]"'
+        'opencode auth list --format json --standalone 2>/dev/null || echo "[]"'
     )
 
     def post(self, request, workspace_uuid):
@@ -405,7 +405,7 @@ class WorkspaceProviderVMLoginPrepareView(APIView):
         'opencode_sub': (
             'export PATH="$HOME/.opencode/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; '
             '(command -v opencode >/dev/null 2>&1 || npm install -g @opencode/cli@2.4.4) && '
-            'opencode auth login'
+            'opencode auth login --standalone'
         ),
     }
 

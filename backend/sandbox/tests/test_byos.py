@@ -1023,7 +1023,7 @@ class OpencodeBYOSTests(TestCase):
     def test_connect_asks_the_cli_for_logins_and_stores_no_token(self):
         res, runtime = self._sync(json.dumps([{'id': 'opencode', 'name': 'OpenCode', 'connections': [{}]}]))
         self.assertEqual(res.status_code, 200, res.data)
-        self.assertIn('opencode auth list --format json', runtime.exec.call_args[0][2])
+        self.assertIn('opencode auth list --format json --standalone', runtime.exec.call_args[0][2])
         key = WorkspaceProviderKey.objects.get(workspace=self.workspace, provider='opencode_sub')
         self.assertEqual(key.encrypted_key, '')
         model = Model.objects.get(workspace=self.workspace, provider_name='opencode_sub')
@@ -1044,7 +1044,7 @@ class OpencodeBYOSTests(TestCase):
                                    {'provider': 'opencode_sub'}, format='json')
         self.assertEqual(res.status_code, 200, res.data)
         self.assertIn('npm install -g @opencode/cli@', res.data['login_command'])
-        self.assertTrue(res.data['login_command'].endswith('opencode auth login'))
+        self.assertTrue(res.data['login_command'].endswith('opencode auth login --standalone'))
         self.assertTrue(res.data['auth_paths'])
 
     def test_guest_runner_pipes_the_prompt_to_opencode_run(self):
@@ -1077,7 +1077,7 @@ echo '{{"type":"text","part":{{"text":"hi"}}}}'
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn('"text":"hi"', proc.stdout)
             calls = open(log).read()
-        self.assertIn('ARGS run --format json --auto --thinking -m opencode/gpt-5.5', calls)
+        self.assertIn('ARGS run --format json --auto --thinking --standalone -m opencode/gpt-5.5', calls)
         self.assertNotIn('--help me', calls.split('STDIN')[0])  # the prompt never becomes a flag
         self.assertIn('STDIN --help me with this', calls)
 
@@ -1103,3 +1103,20 @@ echo '{{"type":"text","part":{{"text":"hi"}}}}'
                                   capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(proc.returncode, 1)
         self.assertIn('not signed in', proc.stderr)
+
+    def test_model_sync_runs_opencode_models_standalone_in_the_vm(self):
+        from sandbox.services.byos_models import fetch_live_byos_models_with_status
+
+        runtime = Mock()
+        runtime.exec.return_value = _FakeVMProcess(stdout_lines=io.StringIO('opencode/gpt-5.5\ngithub-copilot/gpt-5.5\n'))
+        models, warning = fetch_live_byos_models_with_status('opencode_sub', runtime=runtime)
+        self.assertIsNone(warning)
+        self.assertEqual([m['external_model_id'] for m in models], ['opencode/gpt-5.5', 'github-copilot/gpt-5.5'])
+        shell = runtime.exec.call_args[0][2]
+        self.assertIn('opencode models --standalone', shell)
+        self.assertIn('$HOME/.opencode/bin', shell)
+
+        runtime.exec.return_value = _FakeVMProcess(stdout_lines=io.StringIO(''), exit_code=1)
+        models, warning = fetch_live_byos_models_with_status('opencode_sub', runtime=runtime)
+        self.assertEqual(models, [])
+        self.assertIn('0 models', warning)

@@ -423,10 +423,14 @@ def _parse_opencode_models_output(raw_output: str) -> list[dict[str, Any]]:
 
 
 def _fetch_opencode_cli_models(*, runtime=None) -> tuple[list[dict[str, Any]], str | None]:
-    """Query `opencode models` inside the user's VM (or a local CLI) without backend HTTP calls."""
+    """Query `opencode models` inside the user's VM (or a local CLI) without backend HTTP calls.
+
+    `--standalone`: without it the CLI starts (and leaves running) OpenCode's background service, which
+    needs a service manager the VM does not have; a standalone server lives only as long as the command.
+    """
     if runtime is not None:
         try:
-            stdout, exit_code = _read_vm_command_output(runtime, "opencode models", timeout=60)
+            stdout, exit_code = _read_vm_command_output(runtime, "opencode models --standalone", timeout=60)
             parsed = _parse_opencode_models_output(stdout)
             if parsed:
                 return parsed, None
@@ -441,7 +445,7 @@ def _fetch_opencode_cli_models(*, runtime=None) -> tuple[list[dict[str, Any]], s
     if not opencode_bin:
         return [], None
     try:
-        res = subprocess.run([opencode_bin, "models"], capture_output=True, text=True, timeout=60)
+        res = subprocess.run([opencode_bin, "models", "--standalone"], capture_output=True, text=True, timeout=60)
         parsed = _parse_opencode_models_output(res.stdout or "")
         if parsed:
             return parsed, None
