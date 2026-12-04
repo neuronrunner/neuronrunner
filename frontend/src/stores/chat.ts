@@ -8,7 +8,7 @@ import useSandboxProjectsStore from "./sandbox-projects";
 import { useChatBranchStore } from "@/stores/chat-branch";
 import useWorkspaceTabsStore from "./workspace-tabs";
 import frontendExtension from "@cloud";
-import { DEFAULT_PLATFORM_MODELS } from "@/lib/default-models";
+import { DEFAULT_CHAT_MODEL, DEFAULT_PLATFORM_MODELS } from "@/lib/default-models";
 import useModelStore from "./search-models";
 import useRecentModelsStore from "./recent-models";
 import {
@@ -45,11 +45,11 @@ const findKnownModelRecord = (modelIdentifier?: string) => {
   );
 };
 
-const INITIAL_DEFAULT_MODEL = "deepseek-v4.1-flash-1017";
+const INITIAL_DEFAULT_MODEL = DEFAULT_CHAT_MODEL;
 const INITIAL_DEFAULT_REASONING_SPEC = getModelReasoningSpec(
   DEFAULT_PLATFORM_MODELS.find((m) => m.name === INITIAL_DEFAULT_MODEL) ?? {
     name: INITIAL_DEFAULT_MODEL,
-    is_reasoning: true,
+    is_reasoning: false,  // the OpenCode default has no reasoning effort
   },
   DEFAULT_PLATFORM_MODELS
 );
@@ -1041,7 +1041,7 @@ const useChatStore = create<ChatState>()(
           return null;
         }
 
-        const rawModelToUse = model ?? get().selectedModel ?? "deepseek-v4.1-flash-1017";
+        const rawModelToUse = model ?? get().selectedModel ?? DEFAULT_CHAT_MODEL;
         const modelToUse = (rawModelToUse.includes(":") && rawModelToUse.split(":")[0] === rawModelToUse.split(":")[1])
           ? rawModelToUse.split(":")[0]
           : rawModelToUse;
@@ -2500,7 +2500,13 @@ const useChatStore = create<ChatState>()(
       onRehydrateStorage: () => (state) => {
         if (state) {
           let targetModel = state.selectedModel;
-          if (targetModel === "llama3.3" || !targetModel || targetModel === "deepseek-v4.1-flash") {
+          // Old defaults (platform models no workspace key covers) move to the OpenCode default.
+          if (
+            targetModel === "llama3.3" ||
+            !targetModel ||
+            targetModel === "deepseek-v4.1-flash" ||
+            targetModel === "deepseek-v4.1-flash-1017"
+          ) {
             targetModel = INITIAL_DEFAULT_MODEL;
           } else if (targetModel && targetModel.includes(":")) {
             const parts = targetModel.split(":");

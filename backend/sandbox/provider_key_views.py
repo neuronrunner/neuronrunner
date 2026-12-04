@@ -81,6 +81,10 @@ def sync_byos_models_for_provider(workspace, provider_key, user, status_out=None
         status_out['live_sync'] = bool(live_specs)
         status_out['warning'] = warning
     specs = live_specs or []
+    if provider_key.provider == 'opencode_sub':
+        # OpenCode's free models are catalog models every workspace already has; never list them twice.
+        from model.opencode_catalog import FREE_MODEL_IDS
+        specs = [spec for spec in specs if spec['external_model_id'] not in FREE_MODEL_IDS]
     ws_prefix = str(workspace.pk).split('-')[0]
     created_or_updated = []
     active_names = []

@@ -118,14 +118,18 @@ class BYOKOnlyTests(TestCase):
         url = f'/sandbox/workspaces/{self.workspace.pk}/llm-setup/'
         data = self.client.get(url).data
         self.assertTrue(data['can_manage'])
-        self.assertEqual(data['usable_model_count'], 0)
+        # With no key at all, OpenCode's free catalog models are still usable (no sign-in needed).
+        from model.opencode_catalog import FREE_MODELS, catalog_model_name
+        free = {catalog_model_name(model_id) for model_id, _name, _ctx in FREE_MODELS}
+        self.assertEqual(data['usable_model_count'], len(free))
+        self.assertEqual({m['name'] for m in data['usable_models']}, free)
         self.assertIsNone(data['auxiliary_model'])
 
         self._add_key('openai', 'sk-openai-test-123')
         data = self.client.get(url).data
         self.assertEqual(data['configured_providers'], ['openai'])
-        self.assertEqual(data['usable_model_count'], 1)
-        self.assertEqual(data['usable_models'][0]['name'], 'oa-model')
+        self.assertEqual(data['usable_model_count'], len(free) + 1)
+        self.assertIn('oa-model', {m['name'] for m in data['usable_models']})
 
         self.client.force_authenticate(self.member)
         self.assertFalse(self.client.get(url).data['can_manage'])

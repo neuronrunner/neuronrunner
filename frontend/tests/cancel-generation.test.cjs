@@ -16,7 +16,7 @@ function load(filename) {
   loaded.paths = Module._nodeModulePaths(path.dirname(filename));
   loaded.require = id => {
     if (id === "@/lib/env") return { env: { API_URL: "http://localhost:8000", GOOGLE_CLIENT_ID: "", ENABLE_STUDIO: false } };
-    if (id === '@/lib/default-models') return { DEFAULT_MODELS: [], DEFAULT_PLATFORM_MODELS: [] };
+    if (id === '@/lib/default-models') return { DEFAULT_MODELS: [], DEFAULT_PLATFORM_MODELS: [], DEFAULT_CHAT_MODEL: 'default-model' };
     if (id === '@/components/ui/toaster') return { toaster: { create() {} } };
     if (id === '@/lib/axios') return { workspaceHeaders: () => ({ 'X-Workspace-ID': 'test-workspace' }) };
     if (id === '@/i18n') return { __esModule: true, default: { t: k => k } };

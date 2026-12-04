@@ -45,7 +45,19 @@ interface AgentDefinition {
   preferredModelSuffix?: string;
 }
 
+// OpenCode first: its free models work for everyone with no key or sign-in, so it is the default agent.
 const AGENT_DEFINITIONS: AgentDefinition[] = [
+  {
+    id: "opencode_sub",
+    labelKey: "home.agentSelector.agents.opencode.name",
+    fallbackLabel: "OpenCode",
+    descKey: "home.agentSelector.agents.opencode.desc",
+    fallbackDesc: "Free models, no sign-in needed",
+    accentClasses:
+      "border-foreground/15 bg-gradient-to-br from-foreground/[0.09] to-foreground/[0.03] text-foreground shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)]",
+    // The free default (model/opencode_catalog.py): every workspace has it, no key or sign-in.
+    preferredModelSuffix: "opencode-deepseek-v4-1-flash-free",
+  },
   {
     id: "anthropic_sub",
     labelKey: "home.agentSelector.agents.claude.name",
@@ -75,15 +87,6 @@ const AGENT_DEFINITIONS: AgentDefinition[] = [
     accentClasses:
       "border-blue-500/25 bg-gradient-to-br from-blue-500/[0.14] via-indigo-500/[0.08] to-amber-500/[0.08] shadow-[inset_0_1px_0_0_rgba(96,165,250,0.18)]",
     preferredModelSuffix: "antigravity-gemini-4-argon-medium",
-  },
-  {
-    id: "opencode_sub",
-    labelKey: "home.agentSelector.agents.opencode.name",
-    fallbackLabel: "OpenCode",
-    descKey: "home.agentSelector.agents.opencode.desc",
-    fallbackDesc: "Free models, no sign-in needed",
-    accentClasses:
-      "border-foreground/15 bg-gradient-to-br from-foreground/[0.09] to-foreground/[0.03] text-foreground shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)]",
   },
   {
     id: "neuron",
@@ -327,7 +330,9 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
         void fetchModelDetails(modelName);
       }
       setOpen(false);
-      void refreshLiveModelsForAgent(agentId);
+      // OpenCode's free models are always there; syncing more of them needs the sandbox, so only its
+      // refresh button does that (selecting OpenCode must not start a VM).
+      if (agentId !== "opencode_sub") void refreshLiveModelsForAgent(agentId);
     },
     [fetchModelDetails, findModelForByosProvider, openProviderKeysSettings, refreshLiveModelsForAgent, setSelectedModel]
   );
@@ -593,7 +598,11 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
                           title="Sync live models"
                           aria-label="Sync live models"
                           disabled={isRefreshing}
-                          onClick={() => void refreshLiveModelsForAgent(agent.id as ByosProvider, true)}
+                          onClick={() =>
+                            agent.id === "opencode_sub" && !providerKeys.some((k) => k.provider === "opencode_sub")
+                              ? void setupOpencode()
+                              : void refreshLiveModelsForAgent(agent.id as ByosProvider, true)
+                          }
                           className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
                         >
                           <LuRefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
