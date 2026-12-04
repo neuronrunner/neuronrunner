@@ -13,7 +13,8 @@ class GithubGitSetupCommandTests(SimpleTestCase):
             upstream_url="https://github.com/upstream/repo.git",
         )
         self.assertIn("credential.helper", command)
-        self.assertIn("/root/.git-credentials", command)
+        self.assertIn('"$HOME/.git-credentials"', command)
+        self.assertNotIn("/root/", command)
         self.assertIn("user.name octocat", command)
         self.assertIn("user.email octocat@example.com", command)
         self.assertIn("remote add upstream https://github.com/upstream/repo.git", command)

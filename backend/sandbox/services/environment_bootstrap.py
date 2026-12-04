@@ -185,12 +185,12 @@ git_dir = root / ".git"
 git_cred_lines = cfg.get("git_credentials") or []
 if git_cred_lines:
     try:
-        cred_path = Path("/root/.git-credentials")
-        cred_tmp = Path(f"/root/.git-credentials.tmp-{os.getpid()}")
+        cred_path = Path.home() / ".git-credentials"  # /root in Docker sandboxes, /home/workspace on cloud VMs
+        cred_tmp = cred_path.with_name(f".git-credentials.tmp-{os.getpid()}")
         cred_tmp.write_text("\n".join(git_cred_lines) + "\n", encoding="utf-8")
         os.chmod(cred_tmp, 0o600)
         cred_tmp.replace(cred_path)
-        subprocess.run(["git", "config", "--global", "credential.helper", "store --file=/root/.git-credentials"], capture_output=True)
+        subprocess.run(["git", "config", "--global", "credential.helper", f"store --file={cred_path}"], capture_output=True)
         subprocess.run(["git", "config", "--global", "push.default", "current"], capture_output=True)
         git_user_name = (cfg.get("git_user_name") or "").strip()
         git_user_email = (cfg.get("git_user_email") or "").strip()

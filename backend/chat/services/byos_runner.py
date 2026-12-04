@@ -42,12 +42,17 @@ Path(cwd).mkdir(parents=True, exist_ok=True)
 env = os.environ.copy()
 for k, v in (payload.get('env_vars') or {}).items():
     env[str(k)] = str(v)
-env['PATH'] = '/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:' + env.get('PATH', '')
+_home = str(Path.home())
+env['PATH'] = (_home + '/.local/bin:' + _home + '/.npm-global/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:'
+               '/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:' + env.get('PATH', ''))
 env['DISPLAY'] = ':1'
 env['WORKSPACE_ROOT'] = cwd
-# The VM is an isolated sandbox that runs as root; Claude Code refuses
-# --dangerously-skip-permissions under root unless IS_SANDBOX is set.
-env['IS_SANDBOX'] = '1'
+if os.geteuid() == 0:
+    # Root sandboxes (local Docker): Claude Code refuses --dangerously-skip-permissions under root
+    # unless IS_SANDBOX is set. Cloud VMs run agents as an unprivileged user and need no override.
+    env['IS_SANDBOX'] = '1'
+else:
+    env.pop('IS_SANDBOX', None)
 mcp_server_path = '/var/lib/neuronrunner/byos_mcp_server.py'
 mcp_server_source = payload.get('mcp_server_source') or ''
 mcp_bridge_url = str(payload.get('mcp_bridge_url') or '').strip()
@@ -172,7 +177,7 @@ elif provider == 'antigravity_sub':
         )
         agy_bin = shutil.which('agy', path=env['PATH'])
 
-    gemini_dir = Path('/root/.gemini')
+    gemini_dir = Path.home() / '.gemini'  # the agent's own home: /home/workspace on cloud VMs, /root in Docker
     gemini_dir.mkdir(parents=True, exist_ok=True)
     trusted_file = gemini_dir / 'trustedFolders.json'
     try:
@@ -298,6 +303,11 @@ def _extract_message_text(content) -> str:
     return str(content or '').strip()
 
 
+def _agent_environment_notes() -> str:
+    from core.extensions import registry as ext_registry
+    return getattr(ext_registry.runtime, 'agent_environment_notes', '') or ''
+
+
 def build_byos_prompt(
     messages: list[dict],
     *,
@@ -305,6 +315,7 @@ def build_byos_prompt(
     attachments_context: str | None = None,
     cwd: str = '/workspace',
     has_desktop_mcp: bool = False,
+    environment_notes: str | None = None,
 ) -> str:
     """Build a clean standalone prompt for CLI agents, excluding NeuronRunner internal API tool docs."""
     turns: list[tuple[str, str]] = []
@@ -322,6 +333,8 @@ def build_byos_prompt(
     if attachments_context and attachments_context.strip():
         parts.append(attachments_context.strip())
     parts.append(f"Workspace directory: {cwd}")
+    if environment_notes and environment_notes.strip():
+        parts.append(environment_notes.strip())
     if has_desktop_mcp:
         parts.append(
             "NeuronRunner workspace tools (via `neuronrunner` MCP server):\n"
@@ -862,6 +875,7 @@ def stream_byos_cli(
         attachments_context=getattr(chat_service, 'attachments_context', None),
         cwd=cwd,
         has_desktop_mcp=has_desktop_mcp,
+        environment_notes=_agent_environment_notes(),
     )
     reasoning_effort = ''
     if hasattr(chat_service, '_resolve_reasoning_effort'):

@@ -20,7 +20,7 @@ def github_git_setup_command(
 ) -> str:
     """Build a shell command that makes GitHub pushes work from the VM.
 
-    The token is written to a root-only credentials file and the repository
+    The token is written to a credentials file only the VM user can read and the repository
     gets an ``upstream`` remote when it is a fork.
     """
     if not token:
@@ -29,9 +29,10 @@ def github_git_setup_command(
     cred_line = f"https://x-access-token:{token}@github.com\n"
     encoded_cred = base64.b64encode(cred_line.encode("utf-8")).decode("ascii")
     commands = [
-        "git config --global credential.helper 'store --file=/root/.git-credentials'",
-        f"printf '%s' {quote(encoded_cred)} | base64 -d > /root/.git-credentials",
-        "chmod 600 /root/.git-credentials",
+        # $HOME of the user running the command: /home/workspace on cloud VMs, /root in Docker sandboxes.
+        'git config --global credential.helper "store --file=$HOME/.git-credentials"',
+        f"printf '%s' {quote(encoded_cred)} | base64 -d > \"$HOME/.git-credentials\"",
+        'chmod 600 "$HOME/.git-credentials"',
         "git config --global push.default current",
     ]
     if user_name:

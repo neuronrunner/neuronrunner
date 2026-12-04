@@ -279,9 +279,13 @@ class WorkspaceProviderKeySyncFromVMView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     CANDIDATE_PATHS = {
-        'anthropic_sub': ['/root/.claude/.credentials.json', '/home/user/.claude/.credentials.json'],
-        'openai_sub': ['/root/.codex/auth.json', '/home/user/.codex/auth.json'],
+        # /home/workspace: cloud VMs run agents as the unprivileged `workspace` user.
+        'anthropic_sub': ['/home/workspace/.claude/.credentials.json', '/root/.claude/.credentials.json',
+                          '/home/user/.claude/.credentials.json'],
+        'openai_sub': ['/home/workspace/.codex/auth.json', '/root/.codex/auth.json', '/home/user/.codex/auth.json'],
         'antigravity_sub': [
+            '/home/workspace/.gemini/antigravity-cli/antigravity-oauth-token',
+            '/home/workspace/.gemini/oauth_creds.json',
             '/root/.gemini/antigravity-cli/antigravity-oauth-token',
             '/home/user/.gemini/antigravity-cli/antigravity-oauth-token',
             '/root/.gemini/oauth_creds.json',
@@ -352,14 +356,14 @@ class WorkspaceProviderVMLoginPrepareView(APIView):
         'anthropic_sub': (
             'export PATH="/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:$PATH"; '
             'unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY; '
-            'rm -f ~/.claude/.credentials.json /root/.claude/.credentials.json /home/user/.claude/.credentials.json; '
+            'rm -f ~/.claude/.credentials.json /root/.claude/.credentials.json /home/user/.claude/.credentials.json 2>/dev/null; '
             '(command -v claude >/dev/null 2>&1 || npm install -g @anthropic-ai/claude-code@2.1.332) && '
             '(claude auth login || claude login)'
         ),
         'openai_sub': (
             'export PATH="/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:$PATH"; '
             'unset OPENAI_API_KEY; '
-            'rm -f ~/.codex/auth.json /root/.codex/auth.json /home/user/.codex/auth.json; '
+            'rm -f ~/.codex/auth.json /root/.codex/auth.json /home/user/.codex/auth.json 2>/dev/null; '
             '(command -v codex >/dev/null 2>&1 || npm install -g @openai/codex@0.172.0) && '
             'codex login --device-auth'
         ),
@@ -367,7 +371,7 @@ class WorkspaceProviderVMLoginPrepareView(APIView):
             'export PATH="/root/.gemini/bin:$HOME/.gemini/bin:/root/.local/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:$PATH"; '
             'unset GOOGLE_API_KEY GEMINI_API_KEY AGY_ADC_AUTH; '
             'rm -f ~/.gemini/antigravity-cli/antigravity-oauth-token /root/.gemini/antigravity-cli/antigravity-oauth-token /home/user/.gemini/antigravity-cli/antigravity-oauth-token '
-            '~/.gemini/oauth_creds.json /root/.gemini/oauth_creds.json /home/user/.gemini/oauth_creds.json; '
+            '~/.gemini/oauth_creds.json /root/.gemini/oauth_creds.json /home/user/.gemini/oauth_creds.json 2>/dev/null; '
             '(command -v agy >/dev/null 2>&1 || curl -fsSL https://antigravity.google/cli/install.sh | bash) && '
             'agy -p "Say OK" --output-format text'
         ),

@@ -586,7 +586,9 @@ class ChatService:
 
         # A single system message, most stable parts first, keeps the prompt-cache
         # prefix intact across turns and works with single-system-message templates.
-        system_parts = [self.system_prompt, tool_guide, self.attachments_context]
+        from core.extensions import registry as ext_registry
+        environment_notes = getattr(ext_registry.runtime, 'agent_environment_notes', '') or ''
+        system_parts = [self.system_prompt, tool_guide, environment_notes, self.attachments_context]
         tool_guide = "\n\n".join(part.strip() for part in system_parts if part and part.strip())
         messages.insert(0, {"role": "system", "content": tool_guide})
         self._attach_saved_context(messages)

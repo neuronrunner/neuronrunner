@@ -18,7 +18,7 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _AGY_MODEL_LINE_RE = re.compile(r"^([a-z0-9][a-z0-9._-]+)(?:\t|\s{2,})(.+)$")
 _AGY_TIER_SUFFIX_RE = re.compile(r"\((minimal|low|medium|high|xhigh|max)\)$", re.IGNORECASE)
 
-_VM_PATH_PREFIX = 'PATH="/root/.gemini/bin:$HOME/.gemini/bin:/root/.local/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:$PATH"'
+_VM_PATH_PREFIX = 'PATH="$HOME/.gemini/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/home/linuxbrew/.linuxbrew/bin:/root/.gemini/bin:/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:$PATH"'
 
 _CODEX_CLI_FALLBACK_MODELS: list[dict[str, Any]] = [
     {
