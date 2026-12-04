@@ -384,9 +384,13 @@ def _fetch_claude_cli_models(*, runtime=None) -> tuple[list[dict[str, Any]], str
 _OPENCODE_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:@/+-]*$")
 
 
-def _opencode_display_name(model_id: str) -> str:
+def _opencode_display_name(model_id: str, ambiguous: set[str]) -> str:
+    """The model's own name. Only a name offered by more than one provider keeps the provider, so the
+    picker can tell e.g. Copilot's gpt-5.5 from ChatGPT's (OpenCode's own free models never get one)."""
     provider_id, _, name = model_id.partition("/")
-    return f"{name} ({provider_id})" if name else model_id
+    if not name:
+        return model_id
+    return f"{name} ({provider_id})" if name in ambiguous and provider_id != "opencode" else name
 
 
 def _opencode_slug_suffix(model_id: str) -> str:
@@ -400,17 +404,19 @@ def _opencode_slug_suffix(model_id: str) -> str:
 
 def _parse_opencode_models_output(raw_output: str) -> list[dict[str, Any]]:
     """`opencode models` prints one `provider/model` per line (only providers the CLI is signed in to)."""
-    out: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    ids: list[str] = []
     for line in _ANSI_RE.sub("", raw_output or "").splitlines():
         model_id = line.strip()
-        if not model_id or model_id in seen or not _OPENCODE_MODEL_RE.match(model_id):
-            continue
-        seen.add(model_id)
+        if model_id and model_id not in ids and _OPENCODE_MODEL_RE.match(model_id):
+            ids.append(model_id)
+    names = [model_id.partition("/")[2] for model_id in ids]
+    ambiguous = {name for name in names if names.count(name) > 1}
+    out: list[dict[str, Any]] = []
+    for model_id in ids:
         out.append(
             {
                 "slug_suffix": _opencode_slug_suffix(model_id),
-                "display_name": _opencode_display_name(model_id),
+                "display_name": _opencode_display_name(model_id, ambiguous),
                 "external_model_id": model_id,
                 "supports_vision": True,
                 "supports_tools": True,

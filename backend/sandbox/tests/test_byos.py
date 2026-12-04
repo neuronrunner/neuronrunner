@@ -1001,7 +1001,15 @@ class OpencodeBYOSTests(TestCase):
         self.assertEqual([m['external_model_id'] for m in models],
                          ['opencode/gpt-5.5', 'github-copilot/claude-sonnet-5.5', long_a, long_b])
         self.assertEqual(models[0]['slug_suffix'], 'byos-opencode-opencode-gpt-5-5')
-        self.assertEqual(models[1]['display_name'], 'claude-sonnet-5.5 (github-copilot)')
+        self.assertEqual(models[0]['display_name'], 'gpt-5.5')  # no "(opencode)"
+        self.assertEqual(models[1]['display_name'], 'claude-sonnet-5.5')
+
+    def test_a_model_name_offered_by_two_providers_keeps_the_provider(self):
+        from sandbox.services.byos_models import _parse_opencode_models_output
+
+        models = _parse_opencode_models_output('opencode/gpt-5.5\ngithub-copilot/gpt-5.5\nopenai/gpt-5.5\nopencode/big-pickle\n')
+        self.assertEqual([m['display_name'] for m in models],
+                         ['gpt-5.5', 'gpt-5.5 (github-copilot)', 'gpt-5.5 (openai)', 'big-pickle'])
         slugs = [m['slug_suffix'] for m in models]
         self.assertEqual(len(set(slugs)), len(slugs))
         self.assertTrue(all(len(slug) <= 48 for slug in slugs))
@@ -1034,15 +1042,34 @@ class OpencodeBYOSTests(TestCase):
     def test_connect_before_the_cli_is_installed_waits(self):
         res, _ = self._sync(installed='no')
         self.assertEqual(res.status_code, 400)
-        self.assertIn('not installed', res.data['error'])
+        self.assertEqual(res.data['code'], 'not_installed')
         self.assertFalse(WorkspaceProviderKey.objects.filter(workspace=self.workspace, provider='opencode_sub').exists())
+
+    def test_selecting_opencode_starts_the_install_in_the_background(self):
+        fake_runtime = Mock()
+        fake_runtime.exec.side_effect = [_FakeVMProcess(stdout_lines=io.StringIO('no\n')), _FakeVMProcess(stdout_lines=io.StringIO(''))]
+        fake_manager = Mock()
+        fake_manager.get_or_create.return_value = fake_runtime
+        with patch('sandbox.services.sandbox_session.get_sandbox_manager', return_value=fake_manager):
+            res = self.client.post(f'/sandbox/workspaces/{self.workspace.pk}/provider-keys/sync-from-vm/',
+                                   {'provider': 'opencode_sub', 'install': True}, format='json')
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.data['code'], 'installing')
+        install = fake_runtime.exec.call_args_list[1][0][2]
+        self.assertIn('setsid nohup npm install -g @opencode/cli@', install)
+        self.assertTrue(install.rstrip().endswith('&'))
+
+        res, runtime = self._sync(installed='installing')  # a later poll while npm runs
+        self.assertEqual(res.data['code'], 'installing')
+        self.assertEqual(runtime.exec.call_count, 1)  # never a second install
 
     def test_connect_with_no_models_is_refused(self):
         res, _ = self._sync(live=[])
         self.assertEqual(res.status_code, 400)
         self.assertIn('no models', res.data['error'])
+        self.assertEqual(res.data['code'], 'no_models')
 
-    def test_vm_login_installs_opencode_and_makes_sign_in_optional(self):
+    def test_sign_in_button_opens_opencode_auth_login(self):
         fake_manager = Mock()
         fake_manager.get_or_create.return_value = Mock()
         with patch('sandbox.services.sandbox_session.get_sandbox_manager', return_value=fake_manager):
@@ -1050,8 +1077,7 @@ class OpencodeBYOSTests(TestCase):
                                    {'provider': 'opencode_sub'}, format='json')
         self.assertEqual(res.status_code, 200, res.data)
         self.assertIn('npm install -g @opencode/cli@', res.data['login_command'])
-        self.assertIn('opencode models --standalone', res.data['login_command'])
-        self.assertIn('opencode auth login', res.data['login_command'])  # offered, not run
+        self.assertTrue(res.data['login_command'].endswith('opencode auth login --standalone'))
         self.assertTrue(res.data['auth_paths'])
 
     def test_guest_runner_pipes_the_prompt_to_opencode_run(self):

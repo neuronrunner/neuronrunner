@@ -17,6 +17,15 @@
       "chatMobilePlaceholder": "Ask or delegate a task..."
     },
     "agentSelector": {
+      "opencode": {
+        "settingUp": "Setting up...",
+        "useFree": "Use for free",
+        "signIn": "Sign in or add an API key",
+        "dialogSubtitle": "Pick a provider in the terminal and sign in, or paste an API key. Free models work without this. Click Done when you finish.",
+        "doneButton": "Done",
+        "setupTimeout": "OpenCode setup is taking too long. Try again.",
+        "setupFailed": "Could not set up OpenCode"
+      },
       "ariaLabel": "Select cloud agent",
       "title": "Cloud Agent",
       "back": "Back",

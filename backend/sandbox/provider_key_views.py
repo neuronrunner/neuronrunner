@@ -295,9 +295,16 @@ class WorkspaceProviderKeySyncFromVMView(APIView):
         # database. Connecting means the CLI is installed and lists models. The path is only shown in the dialog.
         'opencode_sub': ['/home/workspace/.local/share/opencode/opencode.db'],
     }
-    OPENCODE_INSTALLED = (
-        'PATH="$HOME/.opencode/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; '
-        'command -v opencode >/dev/null 2>&1 && echo yes || echo no'
+    OPENCODE_PATH = 'PATH="$HOME/.opencode/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; '
+    OPENCODE_INSTALLED = OPENCODE_PATH + (
+        'if command -v opencode >/dev/null 2>&1; then echo yes; '
+        # [@] keeps pgrep from matching this very shell, whose command line contains the pattern.
+        'elif pgrep -f "npm install -g [@]opencode/cli" >/dev/null 2>&1; then echo installing; else echo no; fi'
+    )
+    # Started in the background so the request returns at once; the client polls until it is done.
+    OPENCODE_INSTALL = OPENCODE_PATH + (
+        'mkdir -p "$HOME/.neuronrunner"; '
+        'setsid nohup npm install -g @opencode/cli@2.4.4 > "$HOME/.neuronrunner/opencode-install.log" 2>&1 < /dev/null &'
     )
 
     def post(self, request, workspace_uuid):
@@ -326,11 +333,22 @@ class WorkspaceProviderKeySyncFromVMView(APIView):
                 proc.wait(30)
             except Exception as exc:
                 return Response({'error': f'Failed to inspect container session status: {exc}'}, status=400)
-            if (output or '').strip() != 'yes':
-                return Response({'error': "OpenCode is not installed in the workspace yet. Finish the setup in the workspace terminal first."}, status=400)
+            state = (output or '').strip()
+            if state != 'yes':
+                # Selecting OpenCode sets it up without a dialog: the first call starts the install
+                # (install=true), later calls report progress until the CLI is there.
+                if state == 'no' and str(request.data.get('install') or '').lower() in ('1', 'true', 'yes'):
+                    try:
+                        runtime.exec('sh', '-lc', self.OPENCODE_INSTALL, timeout=30).wait(30)
+                    except Exception as exc:
+                        return Response({'error': f'Could not start the OpenCode install: {exc}'}, status=400)
+                    state = 'installing'
+                if state == 'installing':
+                    return Response({'error': 'Installing OpenCode in the workspace...', 'code': 'installing'}, status=400)
+                return Response({'error': "OpenCode is not installed in the workspace yet.", 'code': 'not_installed'}, status=400)
             models, warning = byos_models.fetch_live_byos_models_with_status(provider, runtime=runtime)
             if not models:
-                return Response({'error': f"OpenCode lists no models yet{f' ({warning})' if warning else ''}."}, status=400)
+                return Response({'error': f"OpenCode lists no models yet{f' ({warning})' if warning else ''}.", 'code': 'no_models'}, status=400)
             key = save_workspace_provider_credential(workspace, provider, user=request.user, runtime=runtime)
             response = Response(metadata(key))
             response['Cache-Control'] = 'no-store'
@@ -403,15 +421,13 @@ class WorkspaceProviderVMLoginPrepareView(APIView):
             '(command -v agy >/dev/null 2>&1 || curl -fsSL https://antigravity.google/cli/install.sh | bash) && '
             'agy -p "Say OK" --output-format text'
         ),
-        # OpenCode works without signing in (free models); the dialog connects as soon as it is installed and
-        # lists models. Signing in to more providers (OpenCode Go, ChatGPT, GitHub Copilot, API keys) is optional
-        # and stays in OpenCode's database inside the VM.
+        # Only opened from the sign-in / API key button: OpenCode's free models need no sign-in, so selecting
+        # OpenCode sets it up without this terminal. Here its own picker adds a provider (OpenCode Go, ChatGPT,
+        # GitHub Copilot, an API key); the login stays in OpenCode's database inside the VM.
         'opencode_sub': (
             'export PATH="$HOME/.opencode/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"; '
             '(command -v opencode >/dev/null 2>&1 || npm install -g @opencode/cli@2.4.4) && '
-            'opencode models --standalone && '
-            'echo && echo "OpenCode is ready. Free models work without signing in." && '
-            'echo "To add your own providers (ChatGPT, GitHub Copilot, API keys) run: opencode auth login"'
+            'opencode auth login --standalone'
         ),
     }
 

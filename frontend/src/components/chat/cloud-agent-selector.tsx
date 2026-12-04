@@ -373,6 +373,45 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
     setVmDialogProvider(provider);
   };
 
+  // OpenCode's free models need no sign-in, so choosing it sets it up in the sandbox without a login dialog:
+  // the first call starts the install, later calls wait for it and sync the models. Signing in to more
+  // providers is the separate key button (the login terminal).
+  const setupOpencode = async () => {
+    if (!workspaceUuid || !canManageKeys) {
+      openVmConnect("opencode_sub");  // reports why it cannot connect
+      return;
+    }
+    setRefreshingAgent("opencode_sub");
+    const deadline = Date.now() + 5 * 60 * 1000;
+    try {
+      while (Date.now() < deadline) {
+        try {
+          await authedAxios.post(`${API_BASE}/sandbox/workspaces/${workspaceUuid}/provider-keys/sync-from-vm/`, {
+            provider: "opencode_sub",
+            install: true,
+          });
+          setRefreshingAgent(null);
+          await finishVmConnect("opencode_sub");
+          return;
+        } catch (err) {
+          const code = (err as { response?: { data?: { code?: string } } })?.response?.data?.code;
+          if (!code || !["installing", "not_installed", "no_models"].includes(code)) throw err;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 3000));
+      }
+      throw new Error(
+        t("home.agentSelector.opencode.setupTimeout", { defaultValue: "OpenCode setup is taking too long. Try again." })
+      );
+    } catch (err) {
+      toaster.create({
+        title: extractErrorMessage(err, t("home.agentSelector.opencode.setupFailed", { defaultValue: "Could not set up OpenCode" })),
+        type: "error",
+      });
+    } finally {
+      setRefreshingAgent((current) => (current === "opencode_sub" ? null : current));
+    }
+  };
+
   const handleAgentClick = (agent: AgentDefinition) => {
     if (agent.id === "neuron") {
       if (isAgentConnected("neuron")) {
@@ -384,6 +423,10 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
     }
     if (isAgentConnected(agent.id)) {
       activateAgentModel(agent.id);
+      return;
+    }
+    if (agent.id === "opencode_sub") {
+      if (refreshingAgent !== "opencode_sub") void setupOpencode();
       return;
     }
     openVmConnect(agent.id);
@@ -513,9 +556,16 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
                               : t("home.agentSelector.connectedBadge", { defaultValue: "Connected" })}
                           </span>
                         )
+                      ) : agent.id === "opencode_sub" && isRefreshing ? (
+                        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border/80 bg-background/85 px-2.5 py-1 font-mono text-[10px] font-medium text-muted-foreground shadow-sm">
+                          <LuLoader className="h-3 w-3 animate-spin" />
+                          {t("home.agentSelector.opencode.settingUp", { defaultValue: "Setting up..." })}
+                        </span>
                       ) : (
                         <span className="shrink-0 rounded-full border border-border/80 bg-background/85 px-2.5 py-1 font-mono text-[10px] font-medium text-foreground/85 shadow-sm transition-all group-hover:border-foreground/30 group-hover:bg-background group-hover:text-foreground">
-                          {agent.id === "neuron"
+                          {agent.id === "opencode_sub"
+                            ? t("home.agentSelector.opencode.useFree", { defaultValue: "Use for free" })
+                            : agent.id === "neuron"
                             ? t("home.agentSelector.addApiKeyBadge", { defaultValue: "Add API Key" })
                             : t("home.agentSelector.oauthConnectBadge", { defaultValue: "Connect in sandbox" })}
                         </span>
@@ -550,8 +600,16 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
                         </button>
                         <button
                           type="button"
-                          title={t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })}
-                          aria-label={t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })}
+                          title={
+                            agent.id === "opencode_sub"
+                              ? t("home.agentSelector.opencode.signIn", { defaultValue: "Sign in or add an API key" })
+                              : t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })
+                          }
+                          aria-label={
+                            agent.id === "opencode_sub"
+                              ? t("home.agentSelector.opencode.signIn", { defaultValue: "Sign in or add an API key" })
+                              : t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })
+                          }
                           onClick={() => openVmConnect(agent.id as ByosProvider)}
                           className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                         >

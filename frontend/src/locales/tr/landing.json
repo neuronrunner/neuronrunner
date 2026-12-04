@@ -17,6 +17,15 @@
       "chatMobilePlaceholder": "Sorun veya görev verin..."
     },
     "agentSelector": {
+      "opencode": {
+        "settingUp": "Kuruluyor...",
+        "useFree": "Ücretsiz kullan",
+        "signIn": "Giriş yap veya API anahtarı ekle",
+        "dialogSubtitle": "Terminalde bir sağlayıcı seçip giriş yap ya da bir API anahtarı yapıştır. Ücretsiz modeller bunsuz da çalışır. Bitirince Tamam'a bas.",
+        "doneButton": "Tamam",
+        "setupTimeout": "OpenCode kurulumu çok uzun sürdü. Tekrar dene.",
+        "setupFailed": "OpenCode kurulamadı"
+      },
       "ariaLabel": "Bulut ajanı seç",
       "title": "Bulut Ajanı",
       "back": "Geri",
