@@ -619,7 +619,7 @@ cmd_backup() {
       tar -czf /out/workspaces.tar.gz -C /src .; then
     warn "Could not archive workspaces"; rm -rf "$work"; return 1
   fi
-  if ! (umask 077; tar -cf "$out.part" -C "$work" database.sql env workspaces.tar.gz) || ! mv "$out.part" "$out"; then
+  if ! (umask 077; tar -czf "$out.part" -C "$work" database.sql env workspaces.tar.gz) || ! mv "$out.part" "$out"; then
     warn "Could not write $out (disk full?)"; rm -rf "$work" "$out.part"; return 1
   fi
   rm -rf "$work"
