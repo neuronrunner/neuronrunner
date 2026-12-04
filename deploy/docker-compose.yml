@@ -116,7 +116,7 @@ services:
       timeout: 5s
       retries: 6
     networks:
-      - default
+      default: {}
       # The proxy reaches sandbox containers by their IP on this network. It has
       # a fixed address so the firewall can allow only it to talk to sandboxes.
       sandboxes:
