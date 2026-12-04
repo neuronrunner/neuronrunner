@@ -177,7 +177,7 @@ elif provider == 'antigravity_sub':
         )
         agy_bin = shutil.which('agy', path=env['PATH'])
 
-    gemini_dir = Path('/root/.gemini')
+    gemini_dir = Path.home() / '.gemini'  # the agent's own home: /home/workspace on cloud VMs, /root in Docker
     gemini_dir.mkdir(parents=True, exist_ok=True)
     trusted_file = gemini_dir / 'trustedFolders.json'
     try:
