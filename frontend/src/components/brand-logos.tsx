@@ -196,13 +196,13 @@ export function AntigravityBrandLogo({ className = "h-5 w-5" }: { className?: st
   );
 }
 
-/** Neutral OpenCode mark (a terminal frame with a prompt); swap in the official logo when it is available. */
+/** Official OpenCode mark (anomalyco/opencode packages/identity/mark.svg), without its square background:
+ * the frame follows the text colour and the inner block is the mark's muted grey, as in its dark and light versions. */
 export function OpencodeBrandLogo({ className = "h-5 w-5" }: { className?: string }) {
   return (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-      <rect x="3" y="3" width="18" height="18" rx="3" stroke="currentColor" strokeWidth="2" />
-      <path d="M7.5 9l3 3-3 3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M12.5 15h4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="96 96 320 320" fill="none" className={className} aria-hidden="true">
+      <path d="M320 224V352H192V224H320Z" fill="currentColor" fillOpacity="0.35" />
+      <path fillRule="evenodd" clipRule="evenodd" d="M384 416H128V96H384V416ZM320 160H192V352H320V160Z" fill="currentColor" />
     </svg>
   );
 }
