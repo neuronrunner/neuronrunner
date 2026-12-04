@@ -74,6 +74,9 @@ class TerminalConsumer(AsyncWebsocketConsumer):
         params = parse_qs(self.scope.get("query_string", b"").decode())
         # Self-hosted named runtime picked in the UI; empty selects the default runtime.
         self.runtime_name = (params.get("vm_uuid") or params.get("runtime") or [""])[0]
+        # Automatic reconnects send resume=0: they may attach to a running runtime but never start a stopped one,
+        # or a terminal that lost its VM to the idle stop would wake it again forever.
+        self.resume = (params.get("resume") or ["1"])[0] != "0"
         if "token" in params or "ticket" in params:
             await self.close(code=4001)
             return
@@ -194,7 +197,7 @@ class TerminalConsumer(AsyncWebsocketConsumer):
         origin = dict(self.scope.get("headers", [])).get(b"origin", b"").decode()
         try:
             self.direct_terminal = await asyncio.to_thread(
-                opener, self.project, self.runtime_name, self.auth_payload, origin
+                opener, self.project, self.runtime_name, self.auth_payload, origin, resume=self.resume
             )
         except Exception as exc:
             logger.exception("Direct terminal setup failed for %s", self.sandbox_uuid)

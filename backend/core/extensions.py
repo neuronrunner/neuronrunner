@@ -85,9 +85,10 @@ class RuntimeHooks:
     sync_secrets_to_runtimes: Callable[..., int | None] | None = None
     resolve_secret_target: Callable[..., Any] = lambda workspace, target_id: None
     create_direct_terminal: Callable[..., Any] | None = None
-    # (project, runtime_name, auth_payload, origin) -> connection | None. Blocking; the terminal consumer
+    # (project, runtime_name, auth_payload, origin, *, resume) -> connection | None. Blocking; the terminal consumer
     # runs it in a thread. A connection exposes ``descriptor()``, ``consume(challenge)`` and ``claims``.
     # Returning None falls back to the local Docker terminal; raising ValueError reports its message.
+    # resume=False (an automatic reconnect) must not start a stopped runtime.
     open_direct_terminal: Callable[..., Any] | None = None
     # (project, action, path, new_path, data) -> result dict | None. Called before a workspace file operation wakes
     # the runtime; a result is returned to the caller instead, None continues as usual.

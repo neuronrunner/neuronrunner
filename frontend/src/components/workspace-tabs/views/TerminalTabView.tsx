@@ -255,7 +255,7 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
 
     const apiUrl = env.API_URL || "http://localhost:8000";
     const wsBase = apiUrl.replace(/^http/, "ws");
-    const wsUrl = `${wsBase}/ws/sandbox/terminal/${sandboxUuid}/?tab_id=${encodeURIComponent(tab.id)}&cols=${term.cols}&rows=${term.rows}${vmUuid ? `&vm_uuid=${encodeURIComponent(vmUuid)}` : ""}`;
+    const wsUrl = `${wsBase}/ws/sandbox/terminal/${sandboxUuid}/?tab_id=${encodeURIComponent(tab.id)}&cols=${term.cols}&rows=${term.rows}${vmUuid ? `&vm_uuid=${encodeURIComponent(vmUuid)}` : ""}${automatic ? "&resume=0" : ""}`;
 
     try {
       const { data } = await authedAxios.post(`${apiUrl}/sandbox/sandboxes/${sandboxUuid}/terminal-ticket/`, {}, {
