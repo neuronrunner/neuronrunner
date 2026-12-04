@@ -384,13 +384,42 @@ def _fetch_claude_cli_models(*, runtime=None) -> tuple[list[dict[str, Any]], str
 _OPENCODE_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:@/+-]*$")
 
 
+_OPENCODE_WORDS = {
+    "deepseek": "DeepSeek", "gpt": "GPT", "glm": "GLM", "qwen": "Qwen", "kimi": "Kimi", "grok": "Grok",
+    "minimax": "MiniMax", "llama": "Llama", "vl": "VL", "ai": "AI", "oss": "OSS", "moe": "MoE", "r1": "R1",
+}
+
+
+def _opencode_pretty_name(name: str) -> str:
+    """`nemotron-3.5-super-vl-free` -> `Nemotron 3.5 Super VL`: words capitalised, brand spellings kept,
+    version tokens (3.5, v4.1, 40b) as they are, and the `-free` suffix dropped (the Free badge says it)."""
+    base = re.sub(r"[-_:]free$", "", name, flags=re.IGNORECASE)
+    words = []
+    for word in re.split(r"[-_\s]+", base):
+        if not word:
+            continue
+        lower = word.lower()
+        if lower in _OPENCODE_WORDS:
+            words.append(_OPENCODE_WORDS[lower])
+        elif re.fullmatch(r"v?\d[\w.]*", lower):
+            words.append(word.upper() if re.fullmatch(r"\d+[bk]", lower) else "V" + word[1:] if lower.startswith("v") else word)
+        else:
+            words.append(word[:1].upper() + word[1:])
+    return " ".join(words) or name
+
+
+def _opencode_is_free(model_id: str) -> bool:
+    return bool(re.search(r"[-_:]free$", model_id, flags=re.IGNORECASE))
+
+
 def _opencode_display_name(model_id: str, ambiguous: set[str]) -> str:
-    """The model's own name. Only a name offered by more than one provider keeps the provider, so the
-    picker can tell e.g. Copilot's gpt-5.5 from ChatGPT's (OpenCode's own free models never get one)."""
+    """A readable name. Only a name offered by more than one provider keeps the provider, so the picker
+    can tell e.g. Copilot's gpt-5.5 from ChatGPT's (OpenCode's own models never get one)."""
     provider_id, _, name = model_id.partition("/")
     if not name:
         return model_id
-    return f"{name} ({provider_id})" if name in ambiguous and provider_id != "opencode" else name
+    pretty = _opencode_pretty_name(name)
+    return f"{pretty} ({provider_id})" if name in ambiguous and provider_id != "opencode" else pretty
 
 
 def _opencode_slug_suffix(model_id: str) -> str:
@@ -417,6 +446,7 @@ def _parse_opencode_models_output(raw_output: str) -> list[dict[str, Any]]:
             {
                 "slug_suffix": _opencode_slug_suffix(model_id),
                 "display_name": _opencode_display_name(model_id, ambiguous),
+                "is_free_tier": _opencode_is_free(model_id),
                 "external_model_id": model_id,
                 "supports_vision": True,
                 "supports_tools": True,

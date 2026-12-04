@@ -945,11 +945,12 @@ const PromptInput: React.FC<PromptInputProps> = ({
         );
     }, [allAvailableModels, modelSearchQuery]);
 
-    const renderModelBadges = (item: { isFreeTier?: boolean; isByok?: boolean; isByos?: boolean }) => (
+    const renderModelBadges = (item: { isFreeTier?: boolean; isByok?: boolean; isByos?: boolean; providerName?: string }) => (
         <>
             {item.isFreeTier && (
                 <span className="rounded-full px-1.5 py-0.5 text-[9px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 leading-none shrink-0">
-                    Included
+                    {/* OpenCode's free models cost nothing at all; platform free-tier models come out of the plan quota. */}
+                    {item.providerName === "opencode_sub" ? "Free" : "Included"}
                 </span>
             )}
             {!item.isByos && item.isByok && (

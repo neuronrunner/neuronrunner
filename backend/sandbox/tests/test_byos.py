@@ -1001,15 +1001,26 @@ class OpencodeBYOSTests(TestCase):
         self.assertEqual([m['external_model_id'] for m in models],
                          ['opencode/gpt-5.5', 'github-copilot/claude-sonnet-5.5', long_a, long_b])
         self.assertEqual(models[0]['slug_suffix'], 'byos-opencode-opencode-gpt-5-5')
-        self.assertEqual(models[0]['display_name'], 'gpt-5.5')  # no "(opencode)"
-        self.assertEqual(models[1]['display_name'], 'claude-sonnet-5.5')
+        self.assertEqual(models[0]['display_name'], 'GPT 5.5')  # no "(opencode)"
+        self.assertEqual(models[1]['display_name'], 'Claude Sonnet 5.5')
+        self.assertFalse(models[0]['is_free_tier'])
 
     def test_a_model_name_offered_by_two_providers_keeps_the_provider(self):
         from sandbox.services.byos_models import _parse_opencode_models_output
 
         models = _parse_opencode_models_output('opencode/gpt-5.5\ngithub-copilot/gpt-5.5\nopenai/gpt-5.5\nopencode/big-pickle\n')
         self.assertEqual([m['display_name'] for m in models],
-                         ['gpt-5.5', 'gpt-5.5 (github-copilot)', 'gpt-5.5 (openai)', 'big-pickle'])
+                         ['GPT 5.5', 'GPT 5.5 (github-copilot)', 'GPT 5.5 (openai)', 'Big Pickle'])
+
+    def test_free_models_get_readable_names_and_the_free_flag(self):
+        from sandbox.services.byos_models import _parse_opencode_models_output
+
+        models = _parse_opencode_models_output(
+            'opencode/tidepool-alpha-free\nopencode/nemotron-3.5-super-vl-free\nopencode/flint-40b-free\n'
+            'opencode/deepseek-v4.1-flash-free\nopenai/gpt-5.5\n')
+        self.assertEqual([m['display_name'] for m in models],
+                         ['Tidepool Alpha', 'Nemotron 3.5 Super VL', 'Flint 40B', 'DeepSeek V4.1 Flash', 'GPT 5.5'])
+        self.assertEqual([m['is_free_tier'] for m in models], [True, True, True, True, False])
         slugs = [m['slug_suffix'] for m in models]
         self.assertEqual(len(set(slugs)), len(slugs))
         self.assertTrue(all(len(slug) <= 48 for slug in slugs))

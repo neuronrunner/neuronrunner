@@ -106,6 +106,7 @@ def sync_byos_models_for_provider(workspace, provider_key, user, status_out=None
                 'status_message': 'Ready',
                 'is_external': True,
                 'is_public': False,
+                'is_free_tier': bool(spec.get('is_free_tier')),
                 'is_reasoning': spec['is_reasoning'],
                 'supports_vision': spec['supports_vision'],
                 'provider_name': provider_key.provider,
