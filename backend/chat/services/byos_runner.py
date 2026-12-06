@@ -43,7 +43,7 @@ env = os.environ.copy()
 for k, v in (payload.get('env_vars') or {}).items():
     env[str(k)] = str(v)
 _home = str(Path.home())
-env['PATH'] = (_home + '/.local/bin:' + _home + '/.npm-global/bin:' + _home + '/.opencode/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:'
+env['PATH'] = (_home + '/.gemini/bin:/root/.gemini/bin:' + _home + '/.local/bin:' + _home + '/.npm-global/bin:' + _home + '/.opencode/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:'
                '/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:' + env.get('PATH', ''))
 env['DISPLAY'] = ':1'
 env['WORKSPACE_ROOT'] = cwd
@@ -74,21 +74,22 @@ has_mcp = Path(mcp_server_path).is_file() and bool(mcp_bridge_url and mcp_bridge
 temp_mcp_cfg_path = None
 stdin_text = None
 
-def ensure_cli(binary, pkg, version):
+def ensure_cli(binary, pkg, version='latest'):
     found = shutil.which(binary, path=env['PATH'])
     if found:
         return found
-    res = subprocess.run(['npm', 'install', '-g', f'{pkg}@{version}'], capture_output=True, text=True, env=env)
+    pkg_spec = f'{pkg}@{version}' if version else pkg
+    res = subprocess.run(['npm', 'install', '-g', pkg_spec], capture_output=True, text=True, env=env)
     if res.returncode == 0:
         found = shutil.which(binary, path=env['PATH']) or found
         if found:
             return found
     if res.returncode != 0:
-        sys.stderr.write((res.stderr or res.stdout or f'Failed to install {pkg}@{version}') + '\\n')
+        sys.stderr.write((res.stderr or res.stdout or f'Failed to install {pkg_spec}') + '\\n')
         sys.exit(res.returncode or 1)
     found = shutil.which(binary, path=env['PATH'])
     if not found:
-        sys.stderr.write(f'{binary} binary not found after installing {pkg}@{version}\\n')
+        sys.stderr.write(f'{binary} binary not found after installing {pkg_spec}\\n')
         sys.exit(1)
     return found
 
@@ -237,7 +238,7 @@ elif provider == 'antigravity_sub':
             '--dangerously-skip-permissions',
         ]
     else:
-        cli = ensure_cli('gemini', '@google/gemini-cli')
+        cli = ensure_cli('gemini', '@google/gemini-cli', 'latest')
         if has_mcp:
             import fcntl
             settings_file = gemini_dir / 'settings.json'
