@@ -169,7 +169,7 @@ elif provider == 'openai_sub':
     cmd.append(prompt)
 elif provider == 'antigravity_sub':
     agy_bin = shutil.which('agy', path=env['PATH'])
-    if not agy_bin and any(tok in model_id for tok in ('argon', 'hydrogen', 'orchestrator', 'claude', 'gpt-oss', '3.8')):
+    if not agy_bin and any(tok in model_id for tok in ('argon', 'carbon', 'neon', 'hydrogen', 'gemini-4', 'orchestrator', 'claude', 'gpt-oss', '3.8')):
         subprocess.run(
             ['bash', '-lc', 'curl -fsSL https://antigravity.google/cli/install.sh | bash'],
             capture_output=True,
