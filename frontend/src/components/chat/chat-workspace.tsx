@@ -928,7 +928,16 @@ const ChatWorkspace = () => {
           id="chat-scroll-container"
           className="flex-1 overflow-y-auto overflow-x-hidden"
           ref={scrollContainerRef}
-          style={{ willChange: "scroll-position", WebkitOverflowScrolling: "touch", overflowAnchor: "none" }}
+          // Reserve the scrollbar width on both edges so the content width never changes when
+          // the scrollbar appears or disappears (the latest-turn spacer keeps the content right at
+          // the viewport height, so it can toggle for a frame and shift the centered messages
+          // sideways). both-edges keeps the column centered under the composer.
+          style={{
+            willChange: "scroll-position",
+            WebkitOverflowScrolling: "touch",
+            overflowAnchor: "none",
+            scrollbarGutter: "stable both-edges",
+          }}
         >
           <div
             ref={contentContainerRef}
