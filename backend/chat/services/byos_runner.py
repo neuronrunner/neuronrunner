@@ -117,12 +117,13 @@ if provider == 'anthropic_sub':
         sys.stderr.write("Claude Code credentials not found in this VM. Click 'Connect in VM' to sign in.\\n")
         sys.exit(1)
     cmd = [
-        cli, '-p', prompt,
+        cli, '-p',
         '--model', model_id,
         '--output-format', 'stream-json',
         '--verbose',
         '--dangerously-skip-permissions',
     ]
+    stdin_text = prompt
     if has_mcp:
         temp_mcp_cfg_path = f'/tmp/nr-byos-mcp-{os.getpid()}.json'
         Path(temp_mcp_cfg_path).write_text(
@@ -167,7 +168,8 @@ elif provider == 'openai_sub':
         ])
     if reasoning_effort and reasoning_effort != 'none' and re.fullmatch(r'[a-z]+', reasoning_effort):
         cmd.extend(['-c', f'model_reasoning_effort={reasoning_effort}'])
-    cmd.append(prompt)
+    cmd.append('-')
+    stdin_text = prompt
 elif provider == 'antigravity_sub':
     agy_bin = shutil.which('agy', path=env['PATH'])
     if not agy_bin and any(tok in model_id for tok in ('argon', 'carbon', 'neon', 'hydrogen', 'gemini-4', 'orchestrator', 'claude', 'gpt-oss', '3.8')):
@@ -232,11 +234,13 @@ elif provider == 'antigravity_sub':
             except (subprocess.TimeoutExpired, OSError) as exc:
                 sys.stderr.write(f'Warning: agy mcp add failed: {exc}\\n')
         cmd = [
-            agy_bin, '-p', prompt,
+            agy_bin,
             '--model', model_id,
+            '--input-format', 'stream-json',
             '--output-format', 'stream-json',
             '--dangerously-skip-permissions',
         ]
+        stdin_text = json.dumps({'event': 'user', 'message': {'content': prompt}}) + '\\n'
     else:
         cli = ensure_cli('gemini', '@google/gemini-cli', 'latest')
         if has_mcp:
@@ -265,11 +269,12 @@ elif provider == 'antigravity_sub':
                 finally:
                     fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
         cmd = [
-            cli, '-p', prompt,
+            cli,
             '-m', model_id,
             '--output-format', 'stream-json',
             '--yolo',
         ]
+        stdin_text = prompt
 elif provider == 'opencode_sub':
     # No sign-in check: OpenCode's free models need none, and a model that does reports its own error.
     cli = ensure_cli('opencode', '@opencode/cli', '2.4.4')
