@@ -4,6 +4,16 @@ All notable changes to NeuronRunner are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- One-command VPS installer (`deploy/install.sh`) and the `neuronrunner` CLI (`setup`, `status`, `logs`, `update`, `domain`, `smtp`, `adduser`, `backup`, `restore`, `doctor`, `uninstall`).
+- Production Compose stack (`deploy/docker-compose.yml`) with Caddy for automatic HTTPS; only ports 80/443 are published.
+- Sandbox network isolation (dedicated Docker network + firewall rules): sandboxes can reach the internet, not the host, private networks or cloud metadata.
+- Frontend runtime configuration (`/config.js`, written from `API_URL` at container start), so one image serves any domain.
+- `create_selfhost_user` management command for creating users without e-mail delivery.
+- GitHub Actions workflow publishing multi-arch backend, frontend and sandbox images to GHCR.
+
 ## [0.1.0] - 2026-11-23
 
 ### Added
