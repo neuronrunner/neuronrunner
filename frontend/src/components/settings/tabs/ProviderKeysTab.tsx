@@ -78,7 +78,7 @@ const providerIds = [
   { id: "custom", nameKey: "providerKeys.providers.custom" as const },
 ];
 
-const BYOS_PROVIDER_IDS = new Set(["anthropic_sub", "openai_sub", "antigravity_sub"]);
+const BYOS_PROVIDER_IDS = new Set(["anthropic_sub", "openai_sub", "antigravity_sub", "opencode_sub"]);
 
 const isByosProviderId = (prov: string) => BYOS_PROVIDER_IDS.has(prov);
 

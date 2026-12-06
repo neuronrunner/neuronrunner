@@ -43,7 +43,7 @@ env = os.environ.copy()
 for k, v in (payload.get('env_vars') or {}).items():
     env[str(k)] = str(v)
 _home = str(Path.home())
-env['PATH'] = (_home + '/.gemini/bin:/root/.gemini/bin:' + _home + '/.local/bin:' + _home + '/.npm-global/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:'
+env['PATH'] = (_home + '/.gemini/bin:/root/.gemini/bin:' + _home + '/.local/bin:' + _home + '/.npm-global/bin:' + _home + '/.opencode/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:'
                '/root/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:' + env.get('PATH', ''))
 env['DISPLAY'] = ':1'
 env['WORKSPACE_ROOT'] = cwd
@@ -72,6 +72,7 @@ if mcp_bridge_url and mcp_bridge_token:
     mcp_env['NR_MCP_BRIDGE_TOKEN'] = mcp_bridge_token
 has_mcp = Path(mcp_server_path).is_file() and bool(mcp_bridge_url and mcp_bridge_token)
 temp_mcp_cfg_path = None
+stdin_text = None
 
 def ensure_cli(binary, pkg, version='latest'):
     found = shutil.which(binary, path=env['PATH'])
@@ -169,7 +170,7 @@ elif provider == 'openai_sub':
     cmd.append(prompt)
 elif provider == 'antigravity_sub':
     agy_bin = shutil.which('agy', path=env['PATH'])
-    if not agy_bin and any(tok in model_id for tok in ('argon', 'hydrogen', 'orchestrator', 'claude', 'gpt-oss', '3.8')):
+    if not agy_bin and any(tok in model_id for tok in ('argon', 'carbon', 'neon', 'hydrogen', 'gemini-4', 'orchestrator', 'claude', 'gpt-oss', '3.8')):
         subprocess.run(
             ['bash', '-lc', 'curl -fsSL https://antigravity.google/cli/install.sh | bash'],
             capture_output=True,
@@ -269,12 +270,59 @@ elif provider == 'antigravity_sub':
             '--output-format', 'stream-json',
             '--yolo',
         ]
+elif provider == 'opencode_sub':
+    # No sign-in check: OpenCode's free models need none, and a model that does reports its own error.
+    cli = ensure_cli('opencode', '@opencode/cli', '2.4.4')
+    if has_mcp:
+        import fcntl
+        config_dir = Path(env.get('XDG_CONFIG_HOME') or (_home + '/.config')) / 'opencode'
+        config_dir.mkdir(parents=True, exist_ok=True)
+        config_file = config_dir / 'opencode.json'
+        with open(config_dir / 'opencode.json.lock', 'w', encoding='utf-8') as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                try:
+                    config_data = json.loads(config_file.read_text(encoding='utf-8')) if config_file.is_file() else {}
+                except Exception:
+                    config_data = {}
+                if not isinstance(config_data, dict):
+                    config_data = {}
+                mcp_cfg = config_data.get('mcp')
+                if not isinstance(mcp_cfg, dict):
+                    mcp_cfg = {}
+                servers = mcp_cfg.get('servers')
+                if not isinstance(servers, dict):
+                    servers = {}
+                servers['neuronrunner'] = {
+                    'type': 'local',
+                    'command': ['python3', mcp_server_path],
+                    'environment': mcp_env,
+                }
+                mcp_cfg['servers'] = servers
+                config_data['mcp'] = mcp_cfg
+                config_file.write_text(json.dumps(config_data, indent=2), encoding='utf-8')
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+    # --auto approves tool permissions that are not explicitly denied (a non-interactive run rejects them
+    # otherwise). --standalone: a private server for this run only, so it reads the config written above and
+    # never reuses (or leaves behind) a background service. The prompt goes over stdin: `opencode run` reads
+    # a piped message when no message argument is given, and argv stays short.
+    cmd = [cli, 'run', '--format', 'json', '--auto', '--thinking', '--standalone', '-m', model_id]
+    stdin_text = prompt
 else:
     sys.stderr.write(f'Unsupported BYOS provider: {provider}\\n')
     sys.exit(1)
 
 try:
-    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, bufsize=1)
+    if stdin_text is None:
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, bufsize=1)
+    else:
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, bufsize=1, text=True)
+        try:
+            proc.stdin.write(stdin_text)
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
     sys.exit(proc.wait())
 finally:
     if temp_mcp_cfg_path:
@@ -750,8 +798,67 @@ def _normalize_antigravity_event(event: dict) -> list[dict]:
     return out
 
 
+def _opencode_usage_event(tokens) -> dict | None:
+    """`step_finish` tokens: {input, output, reasoning, cache: {read, write}} (OpenCode's own names)."""
+    if not isinstance(tokens, dict):
+        return None
+    cache = tokens.get('cache') if isinstance(tokens.get('cache'), dict) else {}
+    try:
+        input_tokens = int(tokens.get('input') or 0) + int(cache.get('write') or 0)
+        output_tokens = int(tokens.get('output') or 0) + int(tokens.get('reasoning') or 0)
+        cached_tokens = int(cache.get('read') or 0)
+    except (TypeError, ValueError):
+        return None
+    if input_tokens or output_tokens or cached_tokens:
+        return {'kind': 'usage', 'input_tokens': input_tokens, 'output_tokens': output_tokens,
+                'cached_tokens': cached_tokens}
+    return None
+
+
+def _normalize_opencode_event(event: dict) -> list[dict]:
+    """One line of `opencode run --format json`: {"type", "timestamp", "sessionID", "part" | "error"}.
+
+    Text and reasoning parts are deltas. A tool part is printed once, when it finished (status
+    completed or error), so it becomes a call and its result together.
+    """
+    out: list[dict] = []
+    etype = event.get('type')
+    part = event.get('part') if isinstance(event.get('part'), dict) else {}
+
+    if etype == 'text' and part.get('text'):
+        out.append({'kind': 'text', 'text': str(part['text'])})
+    elif etype == 'reasoning' and part.get('text'):
+        out.append({'kind': 'thinking', 'text': str(part['text'])})
+    elif etype == 'tool_use':
+        state = part.get('state') if isinstance(part.get('state'), dict) else {}
+        name = _normalize_byos_tool_name(part.get('tool') or 'tool')
+        call_id = str(part.get('id') or part.get('partID') or '')
+        tool_input = state.get('input') if isinstance(state.get('input'), dict) else {}
+        out.append({
+            'kind': 'tool_call',
+            'id': call_id,
+            'name': name,
+            'arguments': json.dumps(tool_input, ensure_ascii=False),
+            'title': state.get('title') or format_tool_name(name),
+        })
+        if state.get('status') == 'error':
+            result = _parse_byos_tool_result(str(state.get('error') or 'Tool failed.'), True)
+        else:
+            result = _parse_byos_tool_result(str(state.get('output') or ''), False)
+        out.append({'kind': 'tool_result', 'id': call_id, 'name': name, 'result': result})
+    elif etype == 'step_finish':
+        usage_evt = _opencode_usage_event(part.get('tokens'))
+        if usage_evt:
+            out.append(usage_evt)
+    elif etype == 'error':
+        err = event.get('error')
+        msg = (err.get('message') or err.get('type')) if isinstance(err, dict) else err
+        out.append({'kind': 'error', 'message': str(msg or 'OpenCode CLI failed.')})
+    return out
+
+
 def normalize_byos_line(provider: str, line: str) -> list[dict]:
-    """Parse one stdout line from Claude Code or Codex CLI into normalized internal events."""
+    """Parse one stdout line from a BYOS CLI (Claude Code, Codex, Antigravity, OpenCode) into internal events."""
     raw = (line or '').strip()
     if not raw:
         return []
@@ -767,6 +874,8 @@ def normalize_byos_line(provider: str, line: str) -> list[dict]:
         return _normalize_openai_event(event)
     if provider == 'antigravity_sub':
         return _normalize_antigravity_event(event)
+    if provider == 'opencode_sub':
+        return _normalize_opencode_event(event)
     return []
 
 

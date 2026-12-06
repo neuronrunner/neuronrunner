@@ -437,7 +437,11 @@ def _create_request(model_obj, conversation, user, parent, params: dict, stream:
     workspace = conversation.workspace or personal_workspace(user)
     ensure_model_usable(model_obj, workspace)
     provider = provider_for_model(model_obj, workspace_id=workspace.pk) if model_obj.is_external else None
-    uses_byok = bool(provider and workspace.provider_keys.filter(provider=provider).exists())
+    from sandbox.services.provider_keys import KEYLESS_BYOS_PROVIDERS
+    # A keyless sandbox CLI (OpenCode's free models) never runs on platform credits either.
+    uses_byok = bool(provider and (
+        provider in KEYLESS_BYOS_PROVIDERS or workspace.provider_keys.filter(provider=provider).exists()
+    ))
     if model_obj.is_external and model_obj.model_type == 'text' and not uses_byok:
         from model.services_pricing import ensure_model_pricing
         ensure_model_pricing(model_obj)

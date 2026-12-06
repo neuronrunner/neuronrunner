@@ -1,5 +1,9 @@
 import { Model } from "@/types/model";
 
+/** Default chat model: OpenCode's free DeepSeek V4.1 Flash, usable by every workspace with no key or sign-in
+ * (backend model/opencode_catalog.py creates it; the name must match catalog_model_name()). */
+export const DEFAULT_CHAT_MODEL = "nr-byos-opencode-opencode-deepseek-v4-1-flash-free";
+
 export const DEFAULT_PLATFORM_MODELS: Model[] = [
   // Free Tier Models (accessible on free tier & all paid plans)
   {

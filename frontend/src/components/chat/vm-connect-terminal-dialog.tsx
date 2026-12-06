@@ -17,7 +17,7 @@ import {
   LuShieldCheck,
   LuTerminal,
 } from "react-icons/lu";
-import { AntigravityBrandLogo, ClaudeBrandLogo, OpenAICodexBrandLogo } from "@/components/brand-logos";
+import { AntigravityBrandLogo, ClaudeBrandLogo, OpenAICodexBrandLogo, OpencodeBrandLogo } from "@/components/brand-logos";
 import {
   Dialog,
   DialogContent,
@@ -31,7 +31,7 @@ import { authedAxios } from "@/lib/axios";
 import { env } from "@/lib/env";
 import useAuthStore from "@/stores/auth";
 
-export type ByosProvider = "anthropic_sub" | "openai_sub" | "antigravity_sub";
+export type ByosProvider = "anthropic_sub" | "openai_sub" | "antigravity_sub" | "opencode_sub";
 
 interface VmLoginPrepareResponse {
   provider: ByosProvider;
@@ -57,7 +57,7 @@ const API_BASE = env.API_URL || "";
 
 // Strip ANSI escape sequences before extracting login URLs / device codes from PTY output.
 const ANSI_ESCAPE_RE = /(?:\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
-const AUTH_URL_RE = /https:\/\/(?:claude\.ai|claude\.com|console\.anthropic\.com|platform\.claude\.com|auth\.openai\.com|accounts\.google\.com)\/[^\s"'<>)\]]+/g;
+const AUTH_URL_RE = /https:\/\/(?:claude\.ai|claude\.com|console\.anthropic\.com|platform\.claude\.com|auth\.openai\.com|accounts\.google\.com|github\.com\/login\/device|opencode\.ai)\/[^\s"'<>)\]]+/g;
 const DEVICE_CODE_RE = /\b([A-Z0-9]{4,5}-[A-Z0-9]{4,5})\b/;
 
 function getProviderMeta(provider: ByosProvider, t: TFunction<"landing">) {
@@ -73,6 +73,13 @@ function getProviderMeta(provider: ByosProvider, t: TFunction<"landing">) {
       name: t("home.agentSelector.agents.codex.name", { defaultValue: "OpenAI Codex" }),
       desc: t("home.agentSelector.agents.codex.desc", { defaultValue: "ChatGPT Plus / Pro subscription" }),
       logo: <OpenAICodexBrandLogo className="h-4 w-4" />,
+    };
+  }
+  if (provider === "opencode_sub") {
+    return {
+      name: t("home.agentSelector.agents.opencode.name", { defaultValue: "OpenCode" }),
+      desc: t("home.agentSelector.agents.opencode.desc", { defaultValue: "Free models, no sign-in needed" }),
+      logo: <OpencodeBrandLogo className="h-4 w-4" />,
     };
   }
   return {
@@ -680,9 +687,11 @@ export default function VmConnectTerminalDialog({
     };
   }, [attemptNonce, cleanupConnection, createVmOnStart, isLight, open, provider, token, workspaceUuid]);
 
-  // Poll sync-from-vm while the CLI login terminal is active so completion happens automatically.
+  // Poll sync-from-vm while the CLI login terminal is active so completion happens automatically. Not for
+  // OpenCode: it is connected before any sign-in (free models), so polling would close this right away;
+  // the user finishes its login and clicks Done, which syncs the newly available models.
   useEffect(() => {
-    if (!open || status !== "ready" || !provider || !workspaceUuid) return;
+    if (!open || status !== "ready" || !provider || !workspaceUuid || provider === "opencode_sub") return;
     const timer = window.setInterval(() => {
       void syncFromVm(true);
     }, 3000);
@@ -708,7 +717,12 @@ export default function VmConnectTerminalDialog({
                 })}
               </DialogTitle>
               <DialogDescription className="text-xs">
-                {t("home.agentSelector.oauth.vmDialogSubtitle", {
+                {provider === "opencode_sub"
+                  ? t("home.agentSelector.opencode.dialogSubtitle", {
+                      defaultValue:
+                        "Pick a provider in the terminal and sign in, or paste an API key. Free models work without this. Click Done when you finish.",
+                    })
+                  : t("home.agentSelector.oauth.vmDialogSubtitle", {
                   defaultValue:
                     "Sign in directly using the official CLI inside your isolated Cloud sandbox. Click the generated login link to authorize.",
                 })}
@@ -839,7 +853,7 @@ export default function VmConnectTerminalDialog({
           )}
         </div>
 
-        {status !== "needs_vm" && (
+        {status !== "needs_vm" && provider !== "opencode_sub" && (
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -918,7 +932,9 @@ export default function VmConnectTerminalDialog({
             className="gap-1.5 text-xs"
           >
             {isSyncing ? <LuLoader className="h-3.5 w-3.5 animate-spin" /> : <LuRefreshCw className="h-3.5 w-3.5" />}
-            {t("home.agentSelector.oauth.verifyButton", { defaultValue: "Verify & Connect" })}
+            {provider === "opencode_sub"
+              ? t("home.agentSelector.opencode.doneButton", { defaultValue: "Done" })
+              : t("home.agentSelector.oauth.verifyButton", { defaultValue: "Verify & Connect" })}
           </Button>
         </div>
       </DialogContent>

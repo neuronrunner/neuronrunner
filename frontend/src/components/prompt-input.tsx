@@ -609,7 +609,8 @@ const PromptInput: React.FC<PromptInputProps> = ({
             display.replace(/\s+\((minimal|low|medium|high|xhigh|max)\)$/i, "").trim();
 
         const inferScope = (m: { name: string; providerName?: string }): string => {
-            if (["anthropic_sub", "openai_sub", "antigravity_sub"].includes(m.providerName || "")) return m.providerName!;
+            if (["anthropic_sub", "openai_sub", "antigravity_sub", "opencode_sub"].includes(m.providerName || "")) return m.providerName!;
+            if (/-byos-opencode-/i.test(m.name)) return "opencode_sub";
             if (/-byos-claude-/i.test(m.name)) return "anthropic_sub";
             if (/-byos-(gpt|codex)-/i.test(m.name)) return "openai_sub";
             if (/-byos-antigravity-/i.test(m.name)) return "antigravity_sub";
@@ -628,8 +629,9 @@ const PromptInput: React.FC<PromptInputProps> = ({
             const rawDisplayName = typeof item === "object" ? item.display_name : undefined;
             const cleanDisplayName = cleanDisplayNameStr(name, rawDisplayName);
             const itemProvider = typeof item === "object" ? item.provider_name : undefined;
-            const providerScope = ["anthropic_sub", "openai_sub", "antigravity_sub"].includes(itemProvider || "")
+            const providerScope = ["anthropic_sub", "openai_sub", "antigravity_sub", "opencode_sub"].includes(itemProvider || "")
                 ? itemProvider
+                : /-byos-opencode-/i.test(name) ? "opencode_sub"
                 : /-byos-claude-/i.test(name) ? "anthropic_sub"
                 : /-byos-(gpt|codex)-/i.test(name) ? "openai_sub"
                 : /-byos-antigravity-/i.test(name) ? "antigravity_sub"
@@ -688,7 +690,8 @@ const PromptInput: React.FC<PromptInputProps> = ({
                             item.is_byos ||
                             item.provider_name === "anthropic_sub" ||
                             item.provider_name === "openai_sub" ||
-                            item.provider_name === "antigravity_sub"
+                            item.provider_name === "antigravity_sub" ||
+                            item.provider_name === "opencode_sub"
                         );
                         if (item.provider_name) existing.providerName = item.provider_name;
                     }
@@ -714,7 +717,8 @@ const PromptInput: React.FC<PromptInputProps> = ({
                       item.is_byos ||
                       item.provider_name === "anthropic_sub" ||
                       item.provider_name === "openai_sub" ||
-                      item.provider_name === "antigravity_sub"
+                      item.provider_name === "antigravity_sub" ||
+                      item.provider_name === "opencode_sub"
                   )
                 : false;
 
@@ -755,14 +759,14 @@ const PromptInput: React.FC<PromptInputProps> = ({
         const hasLiveByosResults = (searchResults || []).some(
             (m: any) =>
                 m.is_byos ||
-                ["anthropic_sub", "openai_sub", "antigravity_sub"].includes(m.provider_name || "")
+                ["anthropic_sub", "openai_sub", "antigravity_sub", "opencode_sub"].includes(m.provider_name || "")
         );
         (searchResults || []).forEach(add);
         (recentModels || []).forEach((rm: any) => {
             const rmName = getModelName(rm);
             const rmIsByos = Boolean(
                 rm?.is_byos ||
-                    ["anthropic_sub", "openai_sub", "antigravity_sub"].includes(rm?.provider_name || "") ||
+                    ["anthropic_sub", "openai_sub", "antigravity_sub", "opencode_sub"].includes(rm?.provider_name || "") ||
                     rmName.includes("-byos-")
             );
             if (rmIsByos && hasLiveByosResults) {
@@ -793,6 +797,7 @@ const PromptInput: React.FC<PromptInputProps> = ({
             if (p === "anthropic_sub" || normalizedCurrent.includes("-byos-claude-")) return "anthropic_sub";
             if (p === "openai_sub" || normalizedCurrent.includes("-byos-gpt-") || normalizedCurrent.includes("-byos-codex-")) return "openai_sub";
             if (p === "antigravity_sub" || normalizedCurrent.includes("-byos-antigravity-")) return "antigravity_sub";
+            if (p === "opencode_sub" || normalizedCurrent.includes("-byos-opencode-")) return "opencode_sub";
             return "neuron";
         })();
 
@@ -800,6 +805,7 @@ const PromptInput: React.FC<PromptInputProps> = ({
             if (m.providerName === "anthropic_sub" || m.name.includes("-byos-claude-")) return "anthropic_sub";
             if (m.providerName === "openai_sub" || m.name.includes("-byos-gpt-") || m.name.includes("-byos-codex-")) return "openai_sub";
             if (m.providerName === "antigravity_sub" || m.name.includes("-byos-antigravity-")) return "antigravity_sub";
+            if (m.providerName === "opencode_sub" || m.name.includes("-byos-opencode-")) return "opencode_sub";
             return m.isByos ? "byos_other" : "neuron";
         };
 
@@ -939,11 +945,12 @@ const PromptInput: React.FC<PromptInputProps> = ({
         );
     }, [allAvailableModels, modelSearchQuery]);
 
-    const renderModelBadges = (item: { isFreeTier?: boolean; isByok?: boolean; isByos?: boolean }) => (
+    const renderModelBadges = (item: { isFreeTier?: boolean; isByok?: boolean; isByos?: boolean; providerName?: string }) => (
         <>
             {item.isFreeTier && (
                 <span className="rounded-full px-1.5 py-0.5 text-[9px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 leading-none shrink-0">
-                    Included
+                    {/* OpenCode's free models cost nothing at all; platform free-tier models come out of the plan quota. */}
+                    {item.providerName === "opencode_sub" ? "Free" : "Included"}
                 </span>
             )}
             {!item.isByos && item.isByok && (

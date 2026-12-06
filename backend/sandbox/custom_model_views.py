@@ -277,6 +277,7 @@ class TestCustomModelView(APIView):
                 'anthropic_sub': 'Claude Code (BYOS)',
                 'openai_sub': 'OpenAI Codex (BYOS)',
                 'antigravity_sub': 'Antigravity (BYOS)',
+                'opencode_sub': 'OpenCode (BYOS)',
             }.get(provider, provider)
             return Response({
                 'success': True,

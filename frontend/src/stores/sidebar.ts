@@ -55,6 +55,8 @@ interface SidebarStore {
     setWidth: (width: number) => void;
 }
 
+const inflightConversationFetches = new Map<string, { controller: AbortController; id: number }>();
+
 const useSidebarStore = create<SidebarStore>()(
     persist(
     (set, get) => ({
@@ -203,12 +205,17 @@ const useSidebarStore = create<SidebarStore>()(
 
         if (append) {
             if (isLoading || isLoadingMore || !hasMore) return;
-        } else if (prevController) {
-            prevController.abort();
+        } else {
+            // Only a refetch of the same project replaces a request; other projects load side by side.
+            const prev = inflightConversationFetches.get(targetProjectId ?? "");
+            if (prev) prev.controller.abort();
+            else if (prevController && !targetProjectId) prevController.abort();
         }
 
         const controller = new AbortController();
         const newRequestId = prevRequestId + 1;
+        const inflightKey = targetProjectId ?? "";
+        inflightConversationFetches.set(inflightKey, { controller, id: newRequestId });
         set({
             abortController: controller,
             isLoading: append ? isLoading : true,
@@ -242,21 +249,27 @@ const useSidebarStore = create<SidebarStore>()(
                 ? response.data.next_offset
                 : (append ? offset + items.length : items.length);
 
-            if (get().requestId === newRequestId) {
+            const isLatest = get().requestId === newRequestId;
+            const ownsProject = inflightConversationFetches.get(inflightKey)?.id === newRequestId;
+            if (ownsProject) inflightConversationFetches.delete(inflightKey);
+            if (ownsProject || isLatest) {
                 set((state) => ({
-                    conversations: append ? [...(state.conversations || []), ...items] : items,
-                    ...(targetProjectId ? { projectConversations: {
+                    ...(isLatest ? {
+                        conversations: append ? [...(state.conversations || []), ...items] : items,
+                        isLoading: false,
+                        isLoadingMore: false,
+                        abortController: null,
+                        hasMore: hasNext,
+                        offset: nextOffset,
+                    } : {}),
+                    ...(targetProjectId && ownsProject ? { projectConversations: {
                         ...state.projectConversations,
                         [targetProjectId]: append ? [...(state.projectConversations[targetProjectId] || []), ...items] : items,
                     } } : {}),
-                    isLoading: false,
-                    isLoadingMore: false,
-                    abortController: null,
-                    hasMore: hasNext,
-                    offset: nextOffset,
                 }));
             }
         } catch (error) {
+            if (inflightConversationFetches.get(inflightKey)?.id === newRequestId) inflightConversationFetches.delete(inflightKey);
             if (controller.signal.aborted) {
                 console.log("Fetch aborted");
                 if (get().requestId === newRequestId) {

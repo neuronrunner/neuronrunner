@@ -10,7 +10,7 @@ import {
   LuLoader,
   LuRefreshCw,
 } from "react-icons/lu";
-import { AntigravityBrandLogo, ClaudeBrandLogo, OpenAICodexBrandLogo } from "@/components/brand-logos";
+import { AntigravityBrandLogo, ClaudeBrandLogo, OpenAICodexBrandLogo, OpencodeBrandLogo } from "@/components/brand-logos";
 import VmConnectTerminalDialog, { type ByosProvider } from "@/components/chat/vm-connect-terminal-dialog";
 import NeuronLogo from "@/components/neuron-logo";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -22,7 +22,7 @@ import useModelStore from "@/stores/search-models";
 import useWorkspacesStore from "@/stores/workspaces";
 
 const API_BASE = env.API_URL || "";
-const BYOS_PROVIDER_IDS = new Set<string>(["anthropic_sub", "openai_sub", "antigravity_sub"]);
+const BYOS_PROVIDER_IDS = new Set<string>(["anthropic_sub", "openai_sub", "antigravity_sub", "opencode_sub"]);
 
 export type AgentId = "neuron" | ByosProvider;
 export type { ByosProvider };
@@ -45,7 +45,19 @@ interface AgentDefinition {
   preferredModelSuffix?: string;
 }
 
+// OpenCode first: its free models work for everyone with no key or sign-in, so it is the default agent.
 const AGENT_DEFINITIONS: AgentDefinition[] = [
+  {
+    id: "opencode_sub",
+    labelKey: "home.agentSelector.agents.opencode.name",
+    fallbackLabel: "OpenCode",
+    descKey: "home.agentSelector.agents.opencode.desc",
+    fallbackDesc: "Free models, no sign-in needed",
+    accentClasses:
+      "border-foreground/15 bg-gradient-to-br from-foreground/[0.09] to-foreground/[0.03] text-foreground shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)]",
+    // The free default (model/opencode_catalog.py): every workspace has it, no key or sign-in.
+    preferredModelSuffix: "opencode-deepseek-v4-1-flash-free",
+  },
   {
     id: "anthropic_sub",
     labelKey: "home.agentSelector.agents.claude.name",
@@ -104,6 +116,9 @@ function AgentBrandLogo({ id, size = 20 }: { id: AgentId; size?: number }) {
   if (id === "openai_sub") {
     return <OpenAICodexBrandLogo className={size <= 16 ? "h-3.5 w-3.5" : "h-[19px] w-[19px]"} />;
   }
+  if (id === "opencode_sub") {
+    return <OpencodeBrandLogo className={size <= 16 ? "h-3.5 w-3.5" : "h-[19px] w-[19px]"} />;
+  }
   return <AntigravityBrandLogo className={size <= 16 ? "h-3.5 w-3.5" : "h-[19px] w-[19px]"} />;
 }
 
@@ -150,6 +165,9 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
     }
     if (providerName === "antigravity_sub" || selectedModel.includes("-byos-antigravity-")) {
       return "antigravity_sub";
+    }
+    if (providerName === "opencode_sub" || selectedModel.includes("-byos-opencode-")) {
+      return "opencode_sub";
     }
     if (activeModelObj && !activeModelObj.is_byos && !BYOS_PROVIDER_IDS.has(providerName || "")) {
       return "neuron";
@@ -312,7 +330,9 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
         void fetchModelDetails(modelName);
       }
       setOpen(false);
-      void refreshLiveModelsForAgent(agentId);
+      // OpenCode's free models are always there; syncing more of them needs the sandbox, so only its
+      // refresh button does that (selecting OpenCode must not start a VM).
+      if (agentId !== "opencode_sub") void refreshLiveModelsForAgent(agentId);
     },
     [fetchModelDetails, findModelForByosProvider, openProviderKeysSettings, refreshLiveModelsForAgent, setSelectedModel]
   );
@@ -358,6 +378,45 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
     setVmDialogProvider(provider);
   };
 
+  // OpenCode's free models need no sign-in, so choosing it sets it up in the sandbox without a login dialog:
+  // the first call starts the install, later calls wait for it and sync the models. Signing in to more
+  // providers is the separate key button (the login terminal).
+  const setupOpencode = async () => {
+    if (!workspaceUuid || !canManageKeys) {
+      openVmConnect("opencode_sub");  // reports why it cannot connect
+      return;
+    }
+    setRefreshingAgent("opencode_sub");
+    const deadline = Date.now() + 5 * 60 * 1000;
+    try {
+      while (Date.now() < deadline) {
+        try {
+          await authedAxios.post(`${API_BASE}/sandbox/workspaces/${workspaceUuid}/provider-keys/sync-from-vm/`, {
+            provider: "opencode_sub",
+            install: true,
+          });
+          setRefreshingAgent(null);
+          await finishVmConnect("opencode_sub");
+          return;
+        } catch (err) {
+          const code = (err as { response?: { data?: { code?: string } } })?.response?.data?.code;
+          if (!code || !["installing", "not_installed", "no_models"].includes(code)) throw err;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 3000));
+      }
+      throw new Error(
+        t("home.agentSelector.opencode.setupTimeout", { defaultValue: "OpenCode setup is taking too long. Try again." })
+      );
+    } catch (err) {
+      toaster.create({
+        title: extractErrorMessage(err, t("home.agentSelector.opencode.setupFailed", { defaultValue: "Could not set up OpenCode" })),
+        type: "error",
+      });
+    } finally {
+      setRefreshingAgent((current) => (current === "opencode_sub" ? null : current));
+    }
+  };
+
   const handleAgentClick = (agent: AgentDefinition) => {
     if (agent.id === "neuron") {
       if (isAgentConnected("neuron")) {
@@ -369,6 +428,10 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
     }
     if (isAgentConnected(agent.id)) {
       activateAgentModel(agent.id);
+      return;
+    }
+    if (agent.id === "opencode_sub") {
+      if (refreshingAgent !== "opencode_sub") void setupOpencode();
       return;
     }
     openVmConnect(agent.id);
@@ -498,9 +561,16 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
                               : t("home.agentSelector.connectedBadge", { defaultValue: "Connected" })}
                           </span>
                         )
+                      ) : agent.id === "opencode_sub" && isRefreshing ? (
+                        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border/80 bg-background/85 px-2.5 py-1 font-mono text-[10px] font-medium text-muted-foreground shadow-sm">
+                          <LuLoader className="h-3 w-3 animate-spin" />
+                          {t("home.agentSelector.opencode.settingUp", { defaultValue: "Setting up..." })}
+                        </span>
                       ) : (
                         <span className="shrink-0 rounded-full border border-border/80 bg-background/85 px-2.5 py-1 font-mono text-[10px] font-medium text-foreground/85 shadow-sm transition-all group-hover:border-foreground/30 group-hover:bg-background group-hover:text-foreground">
-                          {agent.id === "neuron"
+                          {agent.id === "opencode_sub"
+                            ? t("home.agentSelector.opencode.useFree", { defaultValue: "Use for free" })
+                            : agent.id === "neuron"
                             ? t("home.agentSelector.addApiKeyBadge", { defaultValue: "Add API Key" })
                             : t("home.agentSelector.oauthConnectBadge", { defaultValue: "Connect in sandbox" })}
                         </span>
@@ -528,15 +598,27 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
                           title="Sync live models"
                           aria-label="Sync live models"
                           disabled={isRefreshing}
-                          onClick={() => void refreshLiveModelsForAgent(agent.id as ByosProvider, true)}
+                          onClick={() =>
+                            agent.id === "opencode_sub" && !providerKeys.some((k) => k.provider === "opencode_sub")
+                              ? void setupOpencode()
+                              : void refreshLiveModelsForAgent(agent.id as ByosProvider, true)
+                          }
                           className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
                         >
                           <LuRefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
                         </button>
                         <button
                           type="button"
-                          title={t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })}
-                          aria-label={t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })}
+                          title={
+                            agent.id === "opencode_sub"
+                              ? t("home.agentSelector.opencode.signIn", { defaultValue: "Sign in or add an API key" })
+                              : t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })
+                          }
+                          aria-label={
+                            agent.id === "opencode_sub"
+                              ? t("home.agentSelector.opencode.signIn", { defaultValue: "Sign in or add an API key" })
+                              : t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })
+                          }
                           onClick={() => openVmConnect(agent.id as ByosProvider)}
                           className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                         >

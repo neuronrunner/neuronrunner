@@ -40,6 +40,10 @@
         "antigravity": {
           "name": "Antigravity",
           "desc": "Google Antigravity / Gemini OAuth"
+        },
+        "opencode": {
+          "name": "OpenCode",
+          "desc": "मुफ़्त मॉडल, साइन-इन की ज़रूरत नहीं"
         }
       },
       "oauth": {

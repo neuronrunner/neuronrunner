@@ -18,7 +18,9 @@ PROVIDER_URLS = {
     'google': 'https://generativelanguage.googleapis.com/v1beta/openai',
 }
 
-BYOS_PROVIDERS = ('anthropic_sub', 'openai_sub', 'antigravity_sub')
+BYOS_PROVIDERS = ('anthropic_sub', 'openai_sub', 'antigravity_sub', 'opencode_sub')
+# Sandbox CLIs that work with no key or sign-in at all (OpenCode's free models): usable by every workspace.
+KEYLESS_BYOS_PROVIDERS = ('opencode_sub',)
 
 
 def cipher():
@@ -62,6 +64,8 @@ def model_uses_workspace_key(model, workspace, providers: set[str] | None = None
     provider = provider_for_model(model, workspace_id=workspace_id)
     if not provider:
         return False
+    if provider in KEYLESS_BYOS_PROVIDERS:
+        return True
     if providers is None:
         providers = configured_providers(workspace)
     return provider in providers
@@ -190,6 +194,8 @@ def credentials_for_request(model, request):
     else:
         provider = key.provider
 
+    if not key and provider in KEYLESS_BYOS_PROVIDERS:
+        return '', f'byos://{provider}'
     if not key:
         raise ValueError('Workspace provider key was removed. Add a key to continue.')
     if provider in BYOS_PROVIDERS:

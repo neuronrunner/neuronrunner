@@ -195,3 +195,14 @@ export function AntigravityBrandLogo({ className = "h-5 w-5" }: { className?: st
     </svg>
   );
 }
+
+/** Official OpenCode mark (anomalyco/opencode packages/identity/mark.svg), without its square background:
+ * the frame follows the text colour and the inner block is the mark's muted grey, as in its dark and light versions. */
+export function OpencodeBrandLogo({ className = "h-5 w-5" }: { className?: string }) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="96 96 320 320" fill="none" className={className} aria-hidden="true">
+      <path d="M320 224V352H192V224H320Z" fill="currentColor" fillOpacity="0.35" />
+      <path fillRule="evenodd" clipRule="evenodd" d="M384 416H128V96H384V416ZM320 160H192V352H320V160Z" fill="currentColor" />
+    </svg>
+  );
+}
