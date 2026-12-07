@@ -19,7 +19,7 @@ from .utils import sse_event
 logger = logging.getLogger(__name__)
 
 _GUEST_BYOS_RUNNER = """
-import base64, json, os, re, shutil, subprocess, sys
+import base64, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
 raw_arg = sys.argv[1]
@@ -308,6 +308,33 @@ elif provider == 'opencode_sub':
                 config_file.write_text(json.dumps(config_data, indent=2), encoding='utf-8')
             finally:
                 fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+    # With no web search provider chosen yet, OpenCode's websearch tool opens a "Web Search" form to ask the
+    # user. A non-interactive run cancels that form and then fails the whole run with "Cancelled a request
+    # for input this run cannot answer: Web Search", even after the model has answered. OpenCode has no
+    # config key or env var for this choice; it lives in its KV table, so pick "random" (any registered
+    # provider, the form's own "Allow" answer) unless the user already chose one. The DB only exists after
+    # OpenCode's first start, so a fresh sandbox runs one cheap command to create it.
+    def _seed_opencode_websearch():
+        import sqlite3
+        data_home = Path(env.get('XDG_DATA_HOME') or (_home + '/.local/share'))
+        db_path = data_home / 'opencode' / 'opencode.db'
+        if not db_path.is_file():
+            subprocess.run([cli, 'session', 'list', '--standalone'], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
+        if not db_path.is_file():
+            return
+        now_ms = int(time.time() * 1000)
+        conn = sqlite3.connect(str(db_path), timeout=10)
+        try:
+            conn.execute("INSERT OR IGNORE INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?)",
+                         ('websearch:provider', json.dumps('random'), now_ms, now_ms))
+            conn.commit()
+        finally:
+            conn.close()
+    try:
+        _seed_opencode_websearch()
+    except Exception as exc:
+        sys.stderr.write(f'Could not preselect the OpenCode web search provider: {exc}' + chr(10))
     # --auto approves tool permissions that are not explicitly denied (a non-interactive run rejects them
     # otherwise). --standalone: a private server for this run only, so it reads the config written above and
     # never reuses (or leaves behind) a background service. The prompt goes over stdin: `opencode run` reads
