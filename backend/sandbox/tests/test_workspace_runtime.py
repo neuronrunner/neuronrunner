@@ -215,3 +215,47 @@ class WorkspaceRuntimeTests(TestCase):
             response = self.client.post("/tools/execute/", {"name": "file_read", "arguments": {"path": "readme.txt"}, "conversation_id": str(conversation.pk)}, format="json")
             self.assertEqual(response.status_code, 404)
             factory.assert_not_called()
+
+    @override_settings(SANDBOX_PROVIDER="sprites")
+    def test_slow_remote_creation_does_not_block_other_workspace(self):
+        import threading
+
+        other_user = get_user_model().objects.create_user(username="other-ws-user", email="other-ws@example.com", password="test123")
+        other_project = SandboxBootstrapService.ensure_personal_filesystem(other_user)
+        manager = SandboxSessionManager()
+
+        entered_a = threading.Event()
+        release_a = threading.Event()
+        runtime_a = self.fake_runtime("sprite-nrvm-ws-a")
+        runtime_b = self.fake_runtime("sprite-nrvm-ws-b")
+        errors = []
+
+        def fake_create(project, region=None):
+            if project.workspace_id == self.workspace.pk:
+                entered_a.set()
+                release_a.wait(timeout=5)
+                return runtime_a
+            return runtime_b
+
+        with patch.object(manager, "_create_sandbox", side_effect=fake_create), \
+                patch.object(manager, "_sync_shared_runtime_id"), \
+                patch.object(manager, "_record_activity"), \
+                patch("sandbox.services.sandbox_session._runtime_lock") as runtime_lock_mock:
+            def run_a():
+                try:
+                    self.assertIs(manager.get_or_create(self.project), runtime_a)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            t = threading.Thread(target=run_a)
+            t.start()
+            try:
+                self.assertTrue(entered_a.wait(timeout=3), "workspace A did not enter _create_sandbox")
+                # Workspace B must complete immediately without waiting for workspace A.
+                self.assertIs(manager.get_or_create(other_project), runtime_b)
+                # Remote runtime creation must not hold _runtime_lock (Workspace FOR UPDATE).
+                runtime_lock_mock.assert_not_called()
+            finally:
+                release_a.set()
+                t.join(timeout=5)
+        self.assertEqual(errors, [])

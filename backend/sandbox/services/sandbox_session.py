@@ -180,6 +180,15 @@ class SandboxSessionManager:
         self._sessions: dict[str, SandboxHandle] = {}
         self._session_commands: dict[str, list] = {}
         self._lock = threading.Lock()
+        self._session_locks: dict[str, threading.Lock] = {}
+
+    def _get_session_lock(self, session_key: str) -> threading.Lock:
+        with self._lock:
+            lock = self._session_locks.get(session_key)
+            if lock is None:
+                lock = threading.Lock()
+                self._session_locks[session_key] = lock
+            return lock
 
     def _record_activity(self, handle: SandboxHandle) -> dict:
         now = time.time()
@@ -220,8 +229,10 @@ class SandboxSessionManager:
                 "remaining_seconds": idle_timeout,
                 "is_alive": True,
             }
-        with self._lock, _runtime_lock(project):
-            handle = self._sessions.get(_session_key(project))
+        session_key = _session_key(project)
+        with self._get_session_lock(session_key), _runtime_lock(project):
+            with self._lock:
+                handle = self._sessions.get(session_key)
             if handle and handle.object_id == project.sandbox_object_id:
                 handle.project = project
                 return self._record_activity(handle)
@@ -247,14 +258,15 @@ class SandboxSessionManager:
             self._session_commands.setdefault(proj_key, []).append(cmd[:200])
 
     def close_session_immediately(self, project: "Sandbox") -> None:
-        with self._lock, _runtime_lock(project):
+        with self._get_session_lock(_session_key(project)), _runtime_lock(project):
             self._release_workspace(project)
 
     def _release_workspace(self, project):
         from core.extensions import registry as ext_registry
         from sandbox.services.runtime_provider import connect_runtime, is_remote_runtime_id
 
-        handle = self._sessions.get(_session_key(project))
+        with self._lock:
+            handle = self._sessions.get(_session_key(project))
         if handle and handle.object_id == project.sandbox_object_id:
             self._terminate_session(handle)
         else:
@@ -283,8 +295,10 @@ class SandboxSessionManager:
             clear_sandbox_status(str(project_uuid))
         kept_id = project.sandbox_object_id if is_remote_runtime_id(project.sandbox_object_id) else ""
         projects.update(sandbox_object_id=kept_id, terminal_url="", terminal_token="", sandbox_last_active_at=None)
-        self._sessions.pop(_session_key(project), None)
-        self._session_commands.pop(_session_key(project), None)
+        session_key = _session_key(project)
+        with self._lock:
+            self._sessions.pop(session_key, None)
+            self._session_commands.pop(session_key, None)
         project.sandbox_object_id = kept_id
         project.terminal_url = ""
         project.terminal_token = ""
@@ -309,7 +323,7 @@ class SandboxSessionManager:
                 continue
             checked.add(key)
             try:
-                with self._lock, _runtime_lock(project):
+                with self._get_session_lock(key), _runtime_lock(project):
                     last_active = (
                         _workspace_projects(project)
                         .order_by("-sandbox_last_active_at")
@@ -347,6 +361,81 @@ class SandboxSessionManager:
         project.terminal_token = ""
         return runtime
 
+    def _sync_shared_runtime_id(self, project: "Sandbox") -> None:
+        project.refresh_from_db()
+        shared = _workspace_projects(project).exclude(sandbox_object_id="").order_by("created_at").first()
+        if shared and shared.uuid != project.uuid and project.sandbox_object_id != shared.sandbox_object_id:
+            project.sandbox_object_id = shared.sandbox_object_id
+            Sandbox.objects.filter(pk=project.pk).update(
+                sandbox_object_id=shared.sandbox_object_id,
+            )
+
+    def _get_cached_live_sandbox(self, project: "Sandbox", session_key: str) -> Any | None:
+        from core.extensions import registry as ext_registry
+
+        with self._lock:
+            handle = self._sessions.get(session_key)
+        if handle is None:
+            return None
+        if handle.object_id != project.sandbox_object_id and project.sandbox_object_id:
+            with self._lock:
+                if self._sessions.get(session_key) is handle:
+                    self._sessions.pop(session_key, None)
+            return None
+        try:
+            if handle.sandbox.poll() is None:
+                handle.project = project
+                self._record_activity(handle)
+                ext_registry.runtime.touch_active_runtime(handle.object_id)
+                return handle.sandbox
+        except Exception:
+            pass
+        with self._lock:
+            if self._sessions.get(session_key) is handle:
+                self._sessions.pop(session_key, None)
+        return None
+
+    def _get_or_create_remote(self, project: "Sandbox", session_key: str, region: str | None = None) -> Any:
+        """Resolve a remote runtime without holding a global lock or DB transaction across provisioning."""
+        from core.extensions import registry as ext_registry
+        from sandbox.services.runtime_provider import connect_runtime, is_remote_runtime_id
+
+        cached = self._get_cached_live_sandbox(project, session_key)
+        if cached is not None:
+            return cached
+
+        with self._get_session_lock(session_key):
+            self._sync_shared_runtime_id(project)
+            cached = self._get_cached_live_sandbox(project, session_key)
+            if cached is not None:
+                return cached
+
+            sandbox = None
+            if project.sandbox_object_id and is_remote_runtime_id(project.sandbox_object_id):
+                try:
+                    candidate = connect_runtime(project.sandbox_object_id, start=False)
+                    if candidate.poll() is None:
+                        sandbox = candidate
+                except Exception:
+                    sandbox = None
+
+            if sandbox is None:
+                sandbox = self._create_sandbox(project, region=region)
+
+            now = time.time()
+            handle = SandboxHandle(
+                sandbox=sandbox,
+                project=project,
+                gpu=project.sandbox_gpu or "CPU",
+                created_at=now,
+                last_active=now,
+            )
+            with self._lock:
+                self._sessions[session_key] = handle
+            self._record_activity(handle)
+            ext_registry.runtime.touch_active_runtime(handle.object_id)
+            return sandbox
+
     def get_or_create(self, project: "Sandbox", region: str | None = None, runtime: str | None = None) -> Any:
         """Get the active sandbox runtime for the workspace, or start it.
 
@@ -355,29 +444,20 @@ class SandboxSessionManager:
         workspace's default runtime.
         """
         from core.extensions import registry as ext_registry
-        from sandbox.services.runtime_provider import connect_runtime, is_remote_runtime_id
+        from sandbox.services.runtime_provider import connect_runtime, is_remote_runtime_id, uses_remote_runtime
 
         runtime_name = coerce_runtime_name(runtime) if runtime is not None else selected_runtime()
         if runtime_name:
             return self._get_or_create_named(project, runtime_name)
 
-        with self._lock, _runtime_lock(project):
-            session_key = _session_key(project)
-            handle = self._sessions.get(session_key)
-            if handle is not None:
-                if handle.object_id != project.sandbox_object_id and project.sandbox_object_id:
-                    self._sessions.pop(session_key, None)
-                    handle = None
-                else:
-                    try:
-                        if handle.sandbox.poll() is None:
-                            handle.project = project
-                            self._record_activity(handle)
-                            ext_registry.runtime.touch_active_runtime(handle.object_id)
-                            return handle.sandbox
-                    except Exception:
-                        pass
-                    self._sessions.pop(session_key, None)
+        session_key = _session_key(project)
+        if uses_remote_runtime():
+            return self._get_or_create_remote(project, session_key, region=region)
+
+        with self._get_session_lock(session_key), _runtime_lock(project):
+            cached = self._get_cached_live_sandbox(project, session_key)
+            if cached is not None:
+                return cached
 
             sandbox = None
             if project.sandbox_object_id and is_remote_runtime_id(project.sandbox_object_id):
@@ -398,7 +478,8 @@ class SandboxSessionManager:
                 created_at=now,
                 last_active=now,
             )
-            self._sessions[session_key] = handle
+            with self._lock:
+                self._sessions[session_key] = handle
             self._record_activity(handle)
             ext_registry.runtime.touch_active_runtime(handle.object_id)
             return sandbox
