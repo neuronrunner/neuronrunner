@@ -242,6 +242,10 @@ def _setup_conversation(request) -> tuple:
             .first()
         )
         if project:
+            # A chat belongs to one project: switching projects moves it instead of
+            # listing it under every project it was ever used in.
+            Sandbox.conversations.through.objects.filter(conversation=conversation).exclude(sandbox=project).delete()
+            Sandbox.objects.filter(conversation=conversation).exclude(pk=project.pk).update(conversation=None)
             project.conversations.add(conversation)
             # Keep the legacy single-conversation field populated for older clients.
             if not project.conversation_id:

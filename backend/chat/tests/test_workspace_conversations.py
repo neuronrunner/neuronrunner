@@ -64,6 +64,29 @@ class WorkspaceConversationTests(TestCase):
         self.assertIsNone(parent)
         self.assertTrue(self.workspace.conversations.filter(uuid=conversation.uuid).exists())
 
+    def test_switching_project_moves_the_conversation(self):
+        self.workspace.conversation = None
+        self.workspace.save(update_fields=['conversation'])
+        first = SimpleNamespace(user=self.user, data={"project_uuid": str(self.workspace.uuid)})
+        conversation, _ = _setup_conversation(first)
+        self.workspace.refresh_from_db()
+        self.assertEqual(self.workspace.conversation_id, conversation.uuid)
+
+        second = SimpleNamespace(
+            user=self.user,
+            data={"project_uuid": str(self.other_workspace.uuid), "conversation_id": str(conversation.uuid)},
+        )
+        moved, _ = _setup_conversation(second)
+
+        self.assertEqual(moved.uuid, conversation.uuid)
+        self.assertEqual(list(conversation.workspaces.all()), [self.other_workspace])
+        self.workspace.refresh_from_db()
+        self.assertIsNone(self.workspace.conversation_id)
+        listed = self.client.get('/conversations/', {'project_uuid': str(self.workspace.uuid)})
+        self.assertNotIn(str(conversation.uuid), [c['uuid'] for c in listed.json()['conversations']])
+        listed = self.client.get('/conversations/', {'project_uuid': str(self.other_workspace.uuid)})
+        self.assertIn(str(conversation.uuid), [c['uuid'] for c in listed.json()['conversations']])
+
     def general_history(self, **params):
         return self.client.get('/conversations/', {
             'project_uuid': str(self.workspace.uuid),
