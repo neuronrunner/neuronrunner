@@ -36,8 +36,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /install /usr/local
 RUN python -c "import nltk; nltk.download('stopwords', download_dir='/usr/local/share/nltk_data', raise_on_error=True)"
 
-COPY . /app
+RUN groupadd --system --gid 10001 appuser \
+    && useradd --system --uid 10001 --gid appuser --create-home --shell /usr/sbin/nologin appuser
 
+COPY --chown=appuser:appuser . /app
+
+RUN mkdir -p /app/workspaces /app/media /app/staticfiles \
+    && chown -R appuser:appuser /app/workspaces /app/media /app/staticfiles
+
+USER appuser
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

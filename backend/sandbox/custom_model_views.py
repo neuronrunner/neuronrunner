@@ -145,24 +145,36 @@ class WorkspaceCustomModelsView(APIView):
         supports_tools = data['supports_tools']
         custom_base_url = data.get('custom_base_url', '').strip()
 
-        # Generate unique slug for model.name
+        # Generate globally unique slug for model.name tied to workspace UUID (not per-owner slug)
         slug = re.sub(r'[^a-zA-Z0-9._-]', '-', display_name.lower())
         slug = re.sub(r'-+', '-', slug).strip('-') or 'model'
-        name_prefix = f"ws-{workspace.slug}"[:25]
-        model_name = f"{name_prefix}-{slug}"[:60]
+        ws_id = str(workspace.pk).replace('-', '')[:12]
+        base_name = f"ws-{ws_id}-{slug}"[:60]
+        model_name = base_name
+        if Model.objects.filter(name=model_name).exclude(workspace=workspace).exists():
+            full_ws_id = str(workspace.pk).replace('-', '')
+            model_name = f"ws-{full_ws_id[:16]}-{slug}"[:60]
+            suffix = 1
+            while Model.objects.filter(name=model_name).exclude(workspace=workspace).exists():
+                suffix_str = f"-{suffix}"
+                model_name = f"{base_name[:60 - len(suffix_str)]}{suffix_str}"
+                suffix += 1
 
-        # Determine external_url
+        # Determine external_url and enforce SSRF validation (including fallback to provider_key_obj.base_url)
         if provider == 'custom':
-            external_url = custom_base_url or (provider_key_obj.base_url if provider_key_obj else '')
+            external_url = (custom_base_url or (provider_key_obj.base_url if provider_key_obj else '')).strip()
             if not external_url:
                 return Response({'error': 'Custom endpoint Base URL is required.'}, status=status.HTTP_400_BAD_REQUEST)
+            safe, err = is_safe_external_url(external_url)
+            if not safe:
+                return Response({'error': f'Invalid custom endpoint URL: {err}'}, status=status.HTTP_400_BAD_REQUEST)
         else:
             external_url = PROVIDER_URLS.get(provider, '')
 
         model_obj, _ = Model.objects.update_or_create(
+            workspace=workspace,
             name=model_name,
             defaults={
-                'workspace': workspace,
                 'author': request.user,
                 'provider_key': provider_key_obj,
                 'display_name': display_name,

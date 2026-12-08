@@ -257,8 +257,9 @@ class TerminalSecurityTests(TransactionTestCase):
     def test_request_status_authenticates_in_first_message_and_rejects_refresh(self):
         from sandbox.consumers import RequestStatusConsumer
         app = URLRouter([re_path(r"^ws/chat/request/(?P<request_uuid>[a-zA-Z0-9_-]+)/$", RequestStatusConsumer.as_asgi())])
+        refresh_token = str(RefreshToken.for_user(self.user))
         async def run():
-            for token, valid in ((str(self.access), True), (str(RefreshToken.for_user(self.user)), False)):
+            for token, valid in ((str(self.access), True), (refresh_token, False)):
                 socket = WebsocketCommunicator(app, "/ws/chat/request/test/")
                 self.assertTrue((await socket.connect())[0])
                 await socket.send_json_to({"type": "auth", "token": token})

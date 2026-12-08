@@ -289,6 +289,7 @@ class GithubConnectionTests(TestCase):
             cb_res = self.client.get("/auth/github/callback/", {"code": "ok-code", "state": state})
         self.assertEqual(cb_res.status_code, 200)
 
+        session_cookie = self.client.cookies.get("nr_github_oauth_session")
         first = self.client.get("/auth/github/result/", {"nonce": nonce})
         self.assertEqual(first.status_code, 200)
         payload = first.json()
@@ -297,7 +298,12 @@ class GithubConnectionTests(TestCase):
         self.assertEqual(payload["user"]["username"], "gh-fallback-user")
 
         second = self.client.get("/auth/github/result/", {"nonce": nonce})
-        self.assertEqual(second.status_code, 404)
+        self.assertEqual(second.status_code, 403)
+
+        if session_cookie:
+            self.client.cookies["nr_github_oauth_session"] = session_cookie.value
+            replayed = self.client.get("/auth/github/result/", {"nonce": nonce})
+            self.assertEqual(replayed.status_code, 404)
 
 
 

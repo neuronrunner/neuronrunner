@@ -1,3 +1,4 @@
+import hmac
 import logging
 import os
 import re
@@ -16,6 +17,7 @@ from django.utils import timezone
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 from social_core.exceptions import AuthForbidden, AuthTokenError, MissingBackend
 from social_django.utils import load_backend, load_strategy
@@ -36,6 +38,8 @@ RESET_TOKEN_CACHE_PREFIX = 'used_reset_token:'
 OTP_ATTEMPT_CACHE_PREFIX = 'otp_attempts:'
 MAX_OTP_ATTEMPTS = 5
 OTP_ATTEMPT_TIMEOUT = 300  # 5 minutes
+GITHUB_OAUTH_SESSION_COOKIE = 'nr_github_oauth_session'
+GITHUB_OAUTH_STATE_MAX_AGE = 600
 
 
 def _record_user_auth_metadata(user, *, method=None, request=None, is_new=False):
@@ -391,6 +395,18 @@ class RegisterView(APIView):
         if User.objects.filter(username=data['username']).exists():
             return Response({"error": "Username already exists"}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Validate password strength before creating user
+        candidate_user = User(
+            username=data['username'],
+            email=data['email'],
+            first_name=data.get('first_name', ''),
+            last_name=data.get('last_name', ''),
+        )
+        try:
+            validate_password(data['password'], user=candidate_user)
+        except ValidationError as exc:
+            return Response({"error": exc.messages[0]}, status=status.HTTP_400_BAD_REQUEST)
+
         # Create user
         user = serializer.save()
         _record_signup_ip(request)
@@ -420,13 +436,22 @@ class LogoutView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
+        refresh_token = request.data.get('refresh')
+        if not refresh_token:
+            return Response({"detail": "Successfully logged out"}, status=status.HTTP_200_OK)
+
         try:
-            refresh_token = request.data.get('refresh')
-            if refresh_token:
-                token = RefreshToken(refresh_token)
-                token.blacklist()
-        except Exception as e:
-            logger.error(f"Error blacklisting token: {str(e)}")
+            token = RefreshToken(refresh_token)
+            token_user_id = token.get('user_id')
+            if token_user_id is not None and str(token_user_id) != str(request.user.uuid):
+                return Response(
+                    {"error": "Refresh token does not belong to the authenticated user"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            token.blacklist()
+        except TokenError:
+            # Token is already expired, malformed, or blacklisted.
+            return Response({"detail": "Successfully logged out"}, status=status.HTTP_200_OK)
 
         return Response({"detail": "Successfully logged out"}, status=status.HTTP_200_OK)
 
@@ -531,10 +556,16 @@ class GithubOAuthStartView(APIView):
         req_origin = (request.GET.get('origin') or '').strip()
         target_origin = req_origin if _is_allowed_frontend_origin(req_origin) else dj_settings.FRONTEND_BASE_URL
         token = request.GET.get('token') or ''
+        oauth_session = secrets.token_urlsafe(32)
         nonce = (request.GET.get('nonce') or '').strip()
-        state_payload = {'origin': target_origin, 'token': token}
-        if _valid_oauth_nonce(nonce):
-            state_payload['nonce'] = nonce
+        if not _valid_oauth_nonce(nonce):
+            nonce = secrets.token_urlsafe(24)
+        state_payload = {
+            'origin': target_origin,
+            'token': token,
+            'session': oauth_session,
+            'nonce': nonce,
+        }
         state = 'ghlogin:' + signing.dumps(state_payload, salt='github_oauth_login')
 
         redirect_uri = getattr(dj_settings, 'GITHUB_REDIRECT_URI', None) or os.getenv('GITHUB_REDIRECT_URI', '').strip() or request.build_absolute_uri(reverse('github_oauth_callback'))
@@ -549,6 +580,14 @@ class GithubOAuthStartView(APIView):
         auth_url = f"https://github.com/login/oauth/authorize?{urlencode(params)}"
         response = redirect(auth_url)
         response["Cross-Origin-Opener-Policy"] = "unsafe-none"
+        response.set_cookie(
+            GITHUB_OAUTH_SESSION_COOKIE,
+            oauth_session,
+            max_age=GITHUB_OAUTH_STATE_MAX_AGE,
+            httponly=True,
+            secure=not dj_settings.DEBUG or request.is_secure(),
+            samesite="Lax",
+        )
         return response
 
 
@@ -561,12 +600,23 @@ class GithubOAuthResultView(APIView):
         nonce = (request.GET.get('nonce') or '').strip()
         if not _valid_oauth_nonce(nonce):
             return Response({'error': 'Invalid nonce'}, status=status.HTTP_400_BAD_REQUEST)
+
+        cookie_session = (request.COOKIES.get(GITHUB_OAUTH_SESSION_COOKIE) or '').strip()
+        if not cookie_session:
+            return Response({'error': 'Missing OAuth session'}, status=status.HTTP_403_FORBIDDEN)
+
         cache_key = f"github-oauth-result:{nonce}"
-        payload = get_cache(cache_key)
-        if not payload:
+        cached = get_cache(cache_key)
+        if not cached:
             return Response({'status': 'pending'}, status=status.HTTP_404_NOT_FOUND)
+
+        if not isinstance(cached, dict) or not cached.get('session') or not hmac.compare_digest(cookie_session, str(cached['session'])):
+            return Response({'error': 'Invalid OAuth session'}, status=status.HTTP_403_FORBIDDEN)
+
         delete_cache(cache_key)
-        return Response(payload, status=status.HTTP_200_OK)
+        response = Response(cached['payload'], status=status.HTTP_200_OK)
+        response.delete_cookie(GITHUB_OAUTH_SESSION_COOKIE, samesite="Lax")
+        return response
 
 
 class GithubOAuthCallbackView(APIView):
@@ -574,7 +624,7 @@ class GithubOAuthCallbackView(APIView):
     permission_classes = [permissions.AllowAny]
     throttle_scope = 'oauth_callback'
 
-    def _render_popup_response(self, request, payload, status_code=200, target_origin=None, nonce=None):
+    def _render_popup_response(self, request, payload, status_code=200, target_origin=None, nonce=None, oauth_session=None):
         import json
         from django.http import HttpResponse
 
@@ -583,8 +633,12 @@ class GithubOAuthCallbackView(APIView):
         target_origin_json = json.dumps(resolved_origin)
 
         payload_with_source = {**payload, "source": "github-oauth"}
-        if _valid_oauth_nonce(nonce):
-            set_cache(f"github-oauth-result:{nonce}", payload_with_source, timeout=120)
+        if _valid_oauth_nonce(nonce) and oauth_session:
+            set_cache(
+                f"github-oauth-result:{nonce}",
+                {"session": oauth_session, "payload": payload_with_source},
+                timeout=120,
+            )
         payload_str = json.dumps(payload_with_source).replace("<", "\\u003c")
         status_message = "Authentication failed. Closing..." if payload.get("error") else "Authentication complete. Redirecting..."
 
@@ -625,24 +679,54 @@ class GithubOAuthCallbackView(APIView):
         if request.GET.get('state', '').startswith(PREFIX):
             return complete_github_connection(request)
 
+        state = request.GET.get('state') or ''
+        if not state.startswith('ghlogin:'):
+            return self._render_popup_response(request, {"error": "Invalid or expired OAuth state"}, status_code=400)
+
+        try:
+            state_payload = signing.loads(
+                state[len('ghlogin:'):],
+                salt='github_oauth_login',
+                max_age=GITHUB_OAUTH_STATE_MAX_AGE,
+            )
+            if not isinstance(state_payload, dict):
+                raise signing.BadSignature("Invalid state payload")
+        except signing.BadSignature:
+            return self._render_popup_response(request, {"error": "Invalid or expired OAuth state"}, status_code=400)
+
+        target_origin = state_payload.get('origin')
+        nonce = state_payload.get('nonce')
+        state_session = (state_payload.get('session') or '').strip()
+        cookie_session = (request.COOKIES.get(GITHUB_OAUTH_SESSION_COOKIE) or '').strip()
+        if not cookie_session or not state_session or not hmac.compare_digest(cookie_session, state_session):
+            return self._render_popup_response(
+                request,
+                {"error": "Invalid or expired OAuth session"},
+                status_code=400,
+                target_origin=target_origin,
+            )
+
         oauth_error = request.GET.get('error_description') or request.GET.get('error')
         if oauth_error:
-            return self._render_popup_response(request, {"error": oauth_error}, status_code=400)
+            return self._render_popup_response(
+                request,
+                {"error": oauth_error},
+                status_code=400,
+                target_origin=target_origin,
+                nonce=nonce,
+                oauth_session=state_session,
+            )
 
         code = request.GET.get('code')
-        state = request.GET.get('state') or ''
-        target_origin = None
-        nonce = None
-        if state.startswith('ghlogin:'):
-            try:
-                state_payload = signing.loads(state[len('ghlogin:'):], salt='github_oauth_login', max_age=600)
-                target_origin = state_payload.get('origin')
-                nonce = state_payload.get('nonce')
-            except signing.BadSignature:
-                return self._render_popup_response(request, {"error": "Invalid or expired OAuth state"}, status_code=400)
-
         if not code:
-            return self._render_popup_response(request, {"error": "No code provided"}, status_code=400, target_origin=target_origin, nonce=nonce)
+            return self._render_popup_response(
+                request,
+                {"error": "No code provided"},
+                status_code=400,
+                target_origin=target_origin,
+                nonce=nonce,
+                oauth_session=state_session,
+            )
 
         client_id = dj_settings.SOCIAL_AUTH_GITHUB_KEY
         client_secret = dj_settings.SOCIAL_AUTH_GITHUB_SECRET
@@ -659,7 +743,14 @@ class GithubOAuthCallbackView(APIView):
         }
         res = requests.post(token_url, headers=headers, data=data)
         if res.status_code != 200:
-            return self._render_popup_response(request, {"error": "Failed to exchange authorization code"}, status_code=400, target_origin=target_origin, nonce=nonce)
+            return self._render_popup_response(
+                request,
+                {"error": "Failed to exchange authorization code"},
+                status_code=400,
+                target_origin=target_origin,
+                nonce=nonce,
+                oauth_session=state_session,
+            )
 
         res_data = res.json()
         access_token = res_data.get("access_token")
@@ -670,6 +761,7 @@ class GithubOAuthCallbackView(APIView):
                 status_code=400,
                 target_origin=target_origin,
                 nonce=nonce,
+                oauth_session=state_session,
             )
 
         # 2. Fetch user profile from GitHub
@@ -680,30 +772,42 @@ class GithubOAuthCallbackView(APIView):
         }
         user_res = requests.get(user_url, headers=user_headers)
         if user_res.status_code != 200:
-            return self._render_popup_response(request, {"error": "Failed to fetch user profile from GitHub"}, status_code=400, target_origin=target_origin, nonce=nonce)
+            return self._render_popup_response(
+                request,
+                {"error": "Failed to fetch user profile from GitHub"},
+                status_code=400,
+                target_origin=target_origin,
+                nonce=nonce,
+                oauth_session=state_session,
+            )
 
         github_user = user_res.json()
         github_uid = str(github_user.get("id"))
         github_username = github_user.get("login")
         github_email = github_user.get("email")
+        is_verified_email = False
 
-        # Fetch verified email from GitHub API if not public in profile
-        if not github_email:
-            try:
-                emails_res = requests.get("https://api.github.com/user/emails", headers=user_headers, timeout=10)
-                if emails_res.status_code == 200:
-                    emails_data = emails_res.json()
+        # Always verify email ownership via GitHub /user/emails before auto-linking accounts
+        try:
+            emails_res = requests.get("https://api.github.com/user/emails", headers=user_headers, timeout=10)
+            if emails_res.status_code == 200:
+                emails_data = emails_res.json()
+                if isinstance(emails_data, list):
+                    verified_primary = None
+                    verified_fallback = None
                     for em in emails_data:
-                        if em.get("primary") and em.get("verified"):
-                            github_email = em.get("email")
+                        if not isinstance(em, dict) or not em.get("verified") or not em.get("email"):
+                            continue
+                        if em.get("primary"):
+                            verified_primary = em.get("email")
                             break
-                    if not github_email:
-                        for em in emails_data:
-                            if em.get("verified"):
-                                github_email = em.get("email")
-                                break
-            except Exception:
-                pass
+                        if not verified_fallback:
+                            verified_fallback = em.get("email")
+                    if verified_primary or verified_fallback:
+                        github_email = verified_primary or verified_fallback
+                        is_verified_email = True
+        except Exception:
+            pass
 
         is_synthetic_email = False
         if not github_email:
@@ -712,17 +816,18 @@ class GithubOAuthCallbackView(APIView):
 
         # 3. Associate or login
         user = None
-        if state:
+        link_token = (state_payload.get('token') or '').strip()
+        if link_token:
             # Decode JWT token to get the linking user
             try:
                 from rest_framework_simplejwt.tokens import AccessToken
-                decoded = AccessToken(state)
+                decoded = AccessToken(link_token)
                 user_id = decoded.get('user_id')
                 from django.contrib.auth import get_user_model
                 User = get_user_model()
-                user = User.objects.get(pk=user_id)
+                user = User.objects.filter(pk=user_id, is_active=True).first()
             except Exception:
-                logger.exception("Failed to decode token state in GitHub OAuth callback")
+                logger.exception("Failed to decode link token in GitHub OAuth callback")
 
         is_new_github_user = False
         if not user:
@@ -735,9 +840,21 @@ class GithubOAuthCallbackView(APIView):
                 # Get or create user
                 from django.contrib.auth import get_user_model
                 User = get_user_model()
-                # Only match by verified email, NEVER match by username to prevent Account Takeover
+                # Only auto-link by email when GitHub explicitly verified the email address.
                 if not is_synthetic_email:
-                    user = User.objects.filter(email__iexact=github_email).first()
+                    existing_user = User.objects.filter(email__iexact=github_email, is_active=True).first()
+                    if existing_user:
+                        if is_verified_email:
+                            user = existing_user
+                        else:
+                            return self._render_popup_response(
+                                request,
+                                {"error": "An account with this email already exists. Verify your email on GitHub or sign in with your existing method."},
+                                status_code=400,
+                                target_origin=target_origin,
+                                nonce=nonce,
+                                oauth_session=state_session,
+                            )
                 if not user:
                     # Create new user with unique username
                     candidate_username = github_username
@@ -774,7 +891,14 @@ class GithubOAuthCallbackView(APIView):
 
         # 5. Render script payload to postMessage back to frontend
         auth_payload = build_auth_payload(user)
-        return self._render_popup_response(request, auth_payload, status_code=200, target_origin=target_origin, nonce=nonce)
+        return self._render_popup_response(
+            request,
+            auth_payload,
+            status_code=200,
+            target_origin=target_origin,
+            nonce=nonce,
+            oauth_session=state_session,
+        )
 
 
 class TokenRefreshView(APIView):
@@ -787,7 +911,6 @@ class TokenRefreshView(APIView):
         if not refresh_token:
             return Response({'error': 'Refresh token is required'}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            from rest_framework_simplejwt.tokens import RefreshToken
             token = RefreshToken(refresh_token)
             user_id = token.get('user_id')
             User = get_user_model()

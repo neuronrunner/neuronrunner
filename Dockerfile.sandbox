@@ -22,8 +22,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     && rm -rf /var/lib/apt/lists/*
 
-RUN mkdir -p /workspace /var/lib/neuronrunner
+RUN groupadd --system --gid 10001 sandbox \
+    && useradd --system --uid 10001 --gid sandbox --create-home --shell /bin/bash sandbox \
+    && mkdir -p /workspace /var/lib/neuronrunner \
+    && chown -R sandbox:sandbox /workspace /var/lib/neuronrunner /home/sandbox
 
+ENV HOME=/home/sandbox
+USER sandbox
 WORKDIR /workspace
 
 CMD ["sleep", "infinity"]

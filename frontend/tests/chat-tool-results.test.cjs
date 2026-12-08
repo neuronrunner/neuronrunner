@@ -31,6 +31,7 @@ function load(filename) {
     if (id === './recent-models') return { __esModule: true, default: { getState: () => ({ recentModels: [] }) } };
     if (id === '@/stores/chat-branch') return { useChatBranchStore: { getState: () => ({ pending: null, setPending() {} }) } };
     if (id === '@/lib/reasoning') return load(path.resolve(__dirname, '../src/lib/reasoning.ts'));
+    if (id === '@/lib/media-url') return load(path.resolve(__dirname, '../src/lib/media-url.ts'));
     if (id === '@cloud') return load(path.resolve(__dirname, '../src/extensions/noop/index.ts'));
     if (id.startsWith('@/components/chat/')) return load(path.resolve(__dirname, '../src/components/chat/', id.split('/').at(-1) + '.ts'));
     return Module.prototype.require.call(loaded, id);

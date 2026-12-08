@@ -47,7 +47,11 @@ export async function connectGitlabAccount(signal?: AbortSignal): Promise<void> 
       { signal },
     );
     const url = new URL(data.authorization_url);
-    if (!url.pathname.endsWith("/oauth/authorize")) {
+    const isLocalDevHttp =
+      url.protocol === "http:" &&
+      (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]");
+    const hasValidProtocol = url.protocol === "https:" || isLocalDevHttp;
+    if (!hasValidProtocol || url.username || url.password || !url.pathname.endsWith("/oauth/authorize")) {
       throw new Error("GitLab authorization could not be started.");
     }
     const backendOrigin = new URL(API_BASE || window.location.origin, window.location.origin).origin;
@@ -77,7 +81,7 @@ export async function connectGitlabAccount(signal?: AbortSignal): Promise<void> 
         onAbort();
         return;
       }
-      popup.location.href = data.authorization_url;
+      popup.location.href = url.href;
       const started = Date.now();
       timer = setInterval(() => {
         if (popup.closed) {

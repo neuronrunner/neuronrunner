@@ -65,12 +65,13 @@ class UserSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         validated_data.pop('otp', None)  # Remove otp if present
+        validated_data.pop('email', None)  # Email changes require a verified flow
         # Handle password update
         if 'password' in validated_data:
             instance.set_password(validated_data.pop('password'))
 
         # Update other fields dynamically
-        for field in ['email', 'username', 'first_name', 'last_name', 'bio', 'profile_picture']:
+        for field in ['username', 'first_name', 'last_name', 'bio', 'profile_picture']:
             if field in validated_data:
                 setattr(instance, field, validated_data[field])
 

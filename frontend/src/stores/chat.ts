@@ -23,6 +23,7 @@ import { toaster } from "@/components/ui/toaster";
 import { terminalOutputText } from "@/components/chat/terminal-output";
 import { hasToolResult, toolResultStatus, serializeToolResult, formatToolName } from "@/components/chat/tool-status";
 import { normalizeToolCalls } from "@/components/chat/normalize-tool-calls";
+import { normalizeMediaUrl } from "@/lib/media-url";
 import i18n from "@/i18n";
 
 const fileToDataUrl = (file: File): Promise<string> =>
@@ -1450,19 +1451,7 @@ const useChatStore = create<ChatState>()(
                   const parsed = typeof toolCall.result === 'string' ? JSON.parse(toolCall.result) : toolCall.result;
                   if (parsed && typeof parsed === 'object') {
                     const rawUrl = parsed.content_url || parsed.image_url || parsed.url || (parsed.b64_image ? `data:image/png;base64,${parsed.b64_image}` : undefined) || (typeof parsed.image === 'string' ? parsed.image : undefined);
-                    let cUrl = '';
-                    if (rawUrl) {
-                      const t = String(rawUrl).trim();
-                      if (t.startsWith('data:') || t.startsWith('blob:') || t.startsWith('http://') || t.startsWith('https://')) {
-                        cUrl = t;
-                      } else if (t.startsWith('//')) {
-                        cUrl = `https:${t}`;
-                      } else if (t.includes('.') && !t.startsWith('/')) {
-                        cUrl = `https://${t}`;
-                      } else {
-                        cUrl = t;
-                      }
-                    }
+                    const cUrl = rawUrl ? normalizeMediaUrl(String(rawUrl)) : '';
                     if (cUrl && !updatedContentBlocks.some(b => b.content_url === cUrl)) {
                       updatedContentBlocks = [
                         ...updatedContentBlocks,

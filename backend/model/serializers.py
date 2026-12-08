@@ -2,6 +2,7 @@ from chat.models import Request
 from rest_framework import serializers
 from sandbox.services.provider_keys import BYOS_PROVIDERS
 from utils.cache import get_warm_models_count
+from utils.ssrf import is_safe_external_url
 
 from .models import (
     DiscussionPost,
@@ -22,6 +23,13 @@ class LLMConfigSerializer(serializers.ModelSerializer):
             'system_prompt', 'chat_template', 'supports_tools', 'quantization',
             'external_url', 'external_model_id',
         ]
+
+    def validate_external_url(self, value):
+        if value:
+            safe, err = is_safe_external_url(value)
+            if not safe:
+                raise serializers.ValidationError(f"Disallowed external URL: {err}")
+        return value
 
 
 class ModelDownloadTaskSerializer(serializers.ModelSerializer):
@@ -143,6 +151,8 @@ class ModelSerializer(DynamicFieldsModelSerializer):
         read_only_fields = [
             'input_price', 'output_price', 'cache_read_price',
             'wholesale_input_price', 'wholesale_output_price', 'wholesale_cache_read_price',
+            'workspace', 'is_public', 'is_free_tier', 'is_external', 'external_url',
+            'provider_name', 'status', 'storage_path', 'runner',
             'uuid', 'slug', 'display_name', 'type', 'created_at', 'author', 'runs', 'likes_count', 'is_liked', 'current_status', 'gpu_display', 'category', 'thumbnail_url', 'is_byok', 'is_byos', 'reasoning_mode', 'reasoning_tiers', 'default_reasoning_effort',
         ]
 
@@ -181,6 +191,13 @@ class ModelSerializer(DynamicFieldsModelSerializer):
     def validate_description(self, value):
         if len(value) < 64:
             raise serializers.ValidationError('Description must be at least 64 characters long.')
+        return value
+
+    def validate_external_url(self, value):
+        if value:
+            safe, err = is_safe_external_url(value)
+            if not safe:
+                raise serializers.ValidationError(f"Disallowed external URL: {err}")
         return value
 
     def get_runs(self, obj):

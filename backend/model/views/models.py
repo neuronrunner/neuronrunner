@@ -168,18 +168,18 @@ class ModelViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='like')
     def like_model(self, request, model_name=None):
         """Like a model."""
-        model = get_object_or_404(Model, name=model_name)
         if not request.user.is_authenticated:
             return Response({'error': 'Authentication required'}, status=status.HTTP_401_UNAUTHORIZED)
+        model = get_object_or_404(self.get_queryset(), name=model_name)
         model.liked_by.add(request.user)
         return Response({'success': True, 'is_liked': True, 'likes_count': model.liked_by.count()})
 
     @action(detail=True, methods=['post'], url_path='unlike')
     def unlike_model(self, request, model_name=None):
         """Unlike a model."""
-        model = get_object_or_404(Model, name=model_name)
         if not request.user.is_authenticated:
             return Response({'error': 'Authentication required'}, status=status.HTTP_401_UNAUTHORIZED)
+        model = get_object_or_404(self.get_queryset(), name=model_name)
         model.liked_by.remove(request.user)
         return Response({'success': True, 'is_liked': False, 'likes_count': model.liked_by.count()})
 

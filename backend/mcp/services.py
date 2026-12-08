@@ -2,6 +2,7 @@
 MCP client service – connect, discover tools, execute calls.
 """
 import asyncio
+import inspect
 import json
 import logging
 import threading
@@ -33,7 +34,7 @@ def _get_http_client() -> httpx.AsyncClient:
             if _http_client is None or _http_client.is_closed:
                 limits = httpx.Limits(max_keepalive_connections=20, max_connections=100)
                 timeout = httpx.Timeout(30.0, connect=10.0)
-                _http_client = httpx.AsyncClient(limits=limits, timeout=timeout)
+                _http_client = httpx.AsyncClient(limits=limits, timeout=timeout, follow_redirects=False)
     return _http_client
 
 
@@ -129,11 +130,16 @@ async def _http_transport(url: str, transport: str, headers: dict | None):
     from .url_security import validate_mcp_url
 
     await asyncio.to_thread(validate_mcp_url, url)
+
+    async def validate_outbound_request(request):
+        await asyncio.to_thread(validate_mcp_url, str(request.url))
+
     if transport == 'streamable-http':
         import httpx2
         from mcp.client.streamable_http import streamable_http_client
         from mcp.shared._httpx_utils import MCP_DEFAULT_SSE_READ_TIMEOUT, create_mcp_http_client
         async with create_mcp_http_client(headers=headers or {}) as client:
+            client.follow_redirects = False
             if isinstance(client, httpx2.AsyncClient):
                 # Force IPv4 transport and a 5s connect timeout so dual-stack hosts with
                 # blackholed IPv6 (e.g. mcp.exa.ai) do not stall the 30s default timeout.
@@ -148,6 +154,9 @@ async def _http_transport(url: str, transport: str, headers: dict | None):
                 if response.request.method == 'POST' and response.status_code in (401, 403, 429):
                     rejected_response = response
 
+            # Validate every outbound request URL (including any server-driven URLs)
+            # and disable automatic redirects to prevent SSRF via redirect hops.
+            client.event_hooks.setdefault('request', []).append(validate_outbound_request)
             # SDK 2.x converts these HTTP failures into a generic JSON-RPC error.
             # Retain the status so OAuth refresh and error reporting still work.
             client.event_hooks.setdefault('response', []).append(capture_rejection)
@@ -161,8 +170,26 @@ async def _http_transport(url: str, transport: str, headers: dict | None):
                 raise
     elif transport == 'sse':
         from mcp.client.sse import sse_client
-        async with sse_client(url, headers=headers or {}) as streams:
-            yield streams
+        from mcp.shared._httpx_utils import create_mcp_http_client
+
+        sse_params = inspect.signature(sse_client).parameters
+
+        def safe_sse_client_factory(headers=None, timeout=None, auth=None):
+            client = create_mcp_http_client(headers=headers, timeout=timeout, auth=auth)
+            client.follow_redirects = False
+            client.event_hooks.setdefault('request', []).append(validate_outbound_request)
+            return client
+
+        if 'httpx_client_factory' in sse_params:
+            async with sse_client(url, headers=headers or {}, httpx_client_factory=safe_sse_client_factory) as streams:
+                yield streams
+        elif 'http_client' in sse_params:
+            async with safe_sse_client_factory(headers=headers or {}) as client:
+                async with sse_client(url, http_client=client) as streams:
+                    yield streams
+        else:
+            async with sse_client(url, headers=headers or {}) as streams:
+                yield streams
     else:
         raise ValueError(f'Unsupported HTTP transport: {transport}')
 
