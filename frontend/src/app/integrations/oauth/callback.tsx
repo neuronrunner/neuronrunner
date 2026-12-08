@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import axios from "axios";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { LuCheck, LuLoader, LuPlug } from "react-icons/lu";
@@ -31,7 +32,19 @@ export default function MCPOAuthCallback() {
       try {
         if (!state) throw new Error(t("oauth.errors.missingState"));
         const stored = sessionStorage.getItem(mcpOAuthStorageKey(state));
-        if (!stored) throw new Error(t("oauth.errors.wrongTab"));
+        if (!stored) {
+          // Mobile clients open the provider in a system browser without shared sessionStorage or a web JWT.
+          const { data } = await axios.create().post<{ connected: boolean }>(`${API_BASE}/mcp/oauth/complete-mobile/`, {
+            state,
+            code: params.get("code"),
+            iss: params.get("iss"),
+            error: params.get("error"),
+          });
+          if (!data.connected) throw new Error(t("oauth.errors.unverified"));
+          setStatus("connected");
+          window.setTimeout(() => window.close(), 300);
+          return;
+        }
         sessionStorage.removeItem(mcpOAuthStorageKey(state));
         const pending = JSON.parse(stored) as { completion_secret: string; serverId: string };
         const { data } = await authedAxios.post<ConnectorServer>(`${API_BASE}/mcp/oauth/complete/`, {
@@ -43,7 +56,8 @@ export default function MCPOAuthCallback() {
         notify({ source: "mcp-oauth", state, server: data });
         window.setTimeout(() => window.close(), 300);
       } catch (cause) {
-        const message = connectorError(cause);
+        const errorCode = axios.isAxiosError<{ error_code?: string }>(cause) ? cause.response?.data?.error_code : undefined;
+        const message = errorCode === "mcp_oauth_wrong_tab" ? t("oauth.errors.wrongTab") : connectorError(cause);
         setError(message); setStatus("error");
         notify({ source: "mcp-oauth", state, error: message });
       }

@@ -6,6 +6,7 @@ urlpatterns = [
     path('', views.mcp_servers, name='mcp_servers'),
     path('oauth/client-metadata.json', oauth_views.metadata, name='mcp_oauth_metadata'),
     path('oauth/complete/', oauth_views.complete, name='mcp_oauth_complete'),
+    path('oauth/complete-mobile/', oauth_views.complete_mobile, name='mcp_oauth_complete_mobile'),
     path('<uuid:server_id>/oauth/start/', oauth_views.start, name='mcp_oauth_start'),
     path('<uuid:server_id>/oauth/status/', oauth_views.connection_status, name='mcp_oauth_status'),
     path('tools/', views.list_all_tools, name='list_all_tools'),
