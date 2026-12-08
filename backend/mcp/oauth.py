@@ -241,6 +241,9 @@ def _token_request(config, data):
 def start_oauth(server, request):
     if server.transport != 'http' or server.auth_type != 'oauth':
         raise OAuthError('Choose OAuth authentication for a remote MCP server first.')
+    flow = request.data.get('flow') or 'web'
+    if flow not in ('web', 'mobile'):
+        raise OAuthError('Invalid OAuth flow.')
     origin = app_origin(request)
     config = discover_oauth(server.url)
     config['redirect_uri'] = origin + CALLBACK_PATH
@@ -251,6 +254,7 @@ def start_oauth(server, request):
     state, completion_secret, verifier = (secrets.token_urlsafe(48) for _ in range(3))
     config['verifier'] = verifier
     config['origin'] = origin
+    config['flow'] = flow
     MCPOAuthAttempt.objects.filter(server__user=server.user, expires_at__lt=timezone.now()).delete()
     attempt = MCPOAuthAttempt.objects.create(
         server=server, state_hash=hashlib.sha256(state.encode()).hexdigest(),
@@ -273,23 +277,7 @@ def start_oauth(server, request):
             'attempt_id': str(attempt.pk), 'redirect_uri': config['redirect_uri']}
 
 
-def complete_oauth(request):
-    state, proof = request.data.get('state', ''), request.data.get('completion_secret', '')
-    if not isinstance(state, str) or not isinstance(proof, str) or not state or len(state) > 256 or len(proof) > 256:
-        raise OAuthError('This authorization response is invalid. Connect again.')
-    with transaction.atomic():
-        attempt = MCPOAuthAttempt.objects.select_for_update(of=('self',)).select_related('server').filter(
-            state_hash=hashlib.sha256(state.encode()).hexdigest(), server__user=request.user,
-        ).first()
-        if (not attempt or attempt.consumed or attempt.expires_at <= timezone.now()
-                or not secrets.compare_digest(attempt.completion_hash, hashlib.sha256(proof.encode()).hexdigest())):
-            raise OAuthError('This authorization expired or has already been used. Connect again.')
-        config = decrypt_env_json(attempt.config_encrypted)
-        if request.headers.get('Origin') and request.headers['Origin'] != config['origin']:
-            raise OAuthError('The authorization response came from a different application.')
-        # Consume before exchange: parallel callbacks and failed exchanges cannot replay a code.
-        attempt.consumed = True
-        attempt.save(update_fields=['consumed'])
+def _exchange_attempt(attempt, config, request):
     if request.data.get('error'):
         raise OAuthError('Authorization was cancelled or declined. Connect your account again.', 'mcp_oauth_cancelled')
     code = request.data.get('code')
@@ -316,6 +304,53 @@ def complete_oauth(request):
         server.enabled = False  # tools/list verification must succeed before activation
         server.save(update_fields=['_oauth_json_encrypted', 'enabled', 'updated_at'])
     return server
+
+
+def complete_oauth(request):
+    state, proof = request.data.get('state', ''), request.data.get('completion_secret', '')
+    if not isinstance(state, str) or not isinstance(proof, str) or not state or len(state) > 256 or len(proof) > 256:
+        raise OAuthError('This authorization response is invalid. Connect again.')
+    with transaction.atomic():
+        attempt = MCPOAuthAttempt.objects.select_for_update(of=('self',)).select_related('server').filter(
+            state_hash=hashlib.sha256(state.encode()).hexdigest(), server__user=request.user,
+        ).first()
+        if (not attempt or attempt.consumed or attempt.expires_at <= timezone.now()
+                or not secrets.compare_digest(attempt.completion_hash, hashlib.sha256(proof.encode()).hexdigest())):
+            raise OAuthError('This authorization expired or has already been used. Connect again.')
+        config = decrypt_env_json(attempt.config_encrypted)
+        if request.headers.get('Origin') and request.headers['Origin'] != config['origin']:
+            raise OAuthError('The authorization response came from a different application.')
+        # Consume before exchange: parallel callbacks and failed exchanges cannot replay a code.
+        attempt.consumed = True
+        attempt.save(update_fields=['consumed'])
+    return _exchange_attempt(attempt, config, request)
+
+
+def complete_mobile_oauth(request):
+    """Complete a mobile-initiated OAuth attempt from the web callback page.
+
+    Mobile clients open the provider in a system browser that does not share
+    sessionStorage or a web JWT with the app. Only attempts explicitly started
+    with flow='mobile' can complete here; web attempts are rejected without
+    being consumed.
+    """
+    state = request.data.get('state', '')
+    if not isinstance(state, str) or not state or len(state) > 256:
+        raise OAuthError('This authorization response is invalid. Connect again.')
+    with transaction.atomic():
+        attempt = MCPOAuthAttempt.objects.select_for_update(of=('self',)).select_related('server').filter(
+            state_hash=hashlib.sha256(state.encode()).hexdigest(),
+        ).first()
+        if not attempt or attempt.consumed or attempt.expires_at <= timezone.now():
+            raise OAuthError('This authorization expired or has already been used. Connect again.')
+        config = decrypt_env_json(attempt.config_encrypted)
+        if config.get('flow') != 'mobile':
+            raise OAuthError('This authorization was not started in this browser tab. Start again from Integrations.', 'mcp_oauth_wrong_tab')
+        if request.headers.get('Origin') and request.headers['Origin'] != config['origin']:
+            raise OAuthError('The authorization response came from a different application.')
+        attempt.consumed = True
+        attempt.save(update_fields=['consumed'])
+    return _exchange_attempt(attempt, config, request)
 
 
 def server_headers(server, *, force_refresh=False):

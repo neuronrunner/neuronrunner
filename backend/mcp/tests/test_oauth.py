@@ -371,6 +371,62 @@ class MCPOAuthTests(TestCase):
             self.assertEqual(delete_result.status_code, 200)
         self.assertFalse(MCPServer.objects.filter(pk=self.server.pk).exists())
 
+    def test_mobile_flow_completes_without_session_and_returns_minimal_payload(self):
+        pending = self.start(flow='mobile')
+        anon = APIClient()
+        with patch('mcp.services.discover_tools', return_value=[{'name': 'search', 'input_schema': {'type': 'object'}}]) as discover:
+            result = anon.post('/mcp/oauth/complete-mobile/', {
+                'state': pending['state'], 'code': 'authorization-code', 'iss': ISSUER,
+            }, format='json', HTTP_ORIGIN='http://localhost:3000')
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(result.data, {'connected': True})
+        self.assertNotIn('private-', result.content.decode())
+        self.assertEqual(discover.call_args.kwargs['user_uuid'], str(self.user.pk))
+        self.server.refresh_from_db()
+        self.assertTrue(self.server.enabled)
+        status = self.client.get(f'/mcp/{self.server.pk}/oauth/status/', {'attempt': pending['attempt_id']})
+        self.assertEqual(status.data['status'], 'connected')
+        self.assertTrue(status.data['server']['oauth_connected'])
+
+    def test_mobile_complete_rejects_web_attempts_without_consuming(self):
+        pending = self.start()
+        anon = APIClient()
+        result = anon.post('/mcp/oauth/complete-mobile/', {
+            'state': pending['state'], 'code': 'authorization-code', 'iss': ISSUER,
+        }, format='json', HTTP_ORIGIN='http://localhost:3000')
+        self.assertEqual(result.status_code, 400)
+        self.assertEqual(result.data['error_code'], 'mcp_oauth_wrong_tab')
+        # The web attempt must remain intact for the authenticated browser tab.
+        web_result, _ = self.complete(pending)
+        self.assertEqual(web_result.status_code, 200, web_result.data)
+
+    def test_mobile_complete_rejects_replay_cancelled_and_bad_origin(self):
+        pending = self.start(flow='mobile')
+        anon = APIClient()
+        bad_origin = anon.post('/mcp/oauth/complete-mobile/', {
+            'state': pending['state'], 'code': 'authorization-code', 'iss': ISSUER,
+        }, format='json', HTTP_ORIGIN='https://evil.example')
+        self.assertEqual(bad_origin.status_code, 400)
+        with patch('mcp.services.discover_tools', return_value=[{'name': 'search', 'input_schema': {}}]):
+            ok = anon.post('/mcp/oauth/complete-mobile/', {
+                'state': pending['state'], 'code': 'authorization-code', 'iss': ISSUER,
+            }, format='json', HTTP_ORIGIN='http://localhost:3000')
+            self.assertEqual(ok.status_code, 200)
+            replay = anon.post('/mcp/oauth/complete-mobile/', {
+                'state': pending['state'], 'code': 'authorization-code', 'iss': ISSUER,
+            }, format='json', HTTP_ORIGIN='http://localhost:3000')
+            self.assertEqual(replay.status_code, 400)
+        cancelled_pending = self.start(flow='mobile')
+        cancelled = anon.post('/mcp/oauth/complete-mobile/', {
+            'state': cancelled_pending['state'], 'error': 'access_denied',
+        }, format='json', HTTP_ORIGIN='http://localhost:3000')
+        self.assertEqual(cancelled.status_code, 400)
+        self.assertEqual(cancelled.data['error_code'], 'mcp_oauth_cancelled')
+
+    def test_invalid_oauth_flow_is_rejected(self):
+        result = self.client.post(f'/mcp/{self.server.pk}/oauth/start/', {'flow': 'invalid'}, format='json', HTTP_ORIGIN='http://localhost:3000')
+        self.assertEqual(result.status_code, 400)
+
 
 class OAuthNetworkTests(SimpleTestCase):
     def test_unsafe_schemes_and_credentials_are_blocked_before_network(self):

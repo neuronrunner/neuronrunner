@@ -49,6 +49,7 @@ export function ConnectorDialog({ connector, server, onClose, onCustom, onSaved,
   );
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
+  const [oauthSettingsOpen, setOauthSettingsOpen] = useState(false);
   const oauthAbort = useRef<AbortController | null>(null);
   useEffect(() => () => { oauthAbort.current?.abort(); }, []);
   const [httpTransport, setHttpTransport] = useState(server?.http_transport || remote?.type || "streamable-http");
@@ -118,6 +119,9 @@ export function ConnectorDialog({ connector, server, onClose, onCustom, onSaved,
       setSaved(next); onSaved(next); setToolCount(test.data.tool_count); setVerified(true);
     } catch (cause) {
       popup?.close();
+      if ((cause as { response?: { data?: { error_code?: string } } })?.response?.data?.error_code === "mcp_oauth_client_required") {
+        setOauthSettingsOpen(true);
+      }
       setError(cause instanceof SyntaxError ? t("dialog.errors.invalidAdvancedJson") : connectorError(cause));
     } finally { oauthAbort.current = null; setBusy(false); }
   };
@@ -175,7 +179,7 @@ export function ConnectorDialog({ connector, server, onClose, onCustom, onSaved,
         </div>
         {isOAuth && <div className="space-y-3 rounded-lg border border-border bg-muted p-4">
           <p className="text-xs leading-5 text-muted-foreground">{t("dialog.oauth.description")}</p>
-          <details className="text-xs"><summary className="cursor-pointer text-muted-foreground">{t("dialog.oauth.settings")}</summary><div className="mt-3 space-y-3">
+          <details open={oauthSettingsOpen} onToggle={(event) => setOauthSettingsOpen(event.currentTarget.open)} className="text-xs"><summary className="cursor-pointer text-muted-foreground">{t("dialog.oauth.settings")}</summary><div className="mt-3 space-y-3">
             <p className="text-[11px] leading-5 text-muted-foreground">{t("dialog.oauth.settingsHint")}</p>
             <label className="block space-y-1.5">{t("dialog.oauth.clientId")}<input value={clientId} onChange={(event) => setClientId(event.target.value)} autoComplete="off" className={fieldClass} /></label>
             <label className="block space-y-1.5">{t("dialog.oauth.clientSecret")}<input type="password" value={clientSecret} onChange={(event) => setClientSecret(event.target.value)} autoComplete="off" className={fieldClass} /></label>

@@ -137,7 +137,7 @@ class MCPServerSerializer(serializers.ModelSerializer):
                 headers_json=server_headers(server),
                 server_uuid=str(server.pk),
                 timeout=server.timeout,
-                user_uuid=str(self.context['request'].user.pk),
+                user_uuid=str(server.user_id),
                 workspace_uuid=str(server.workspace_id) if server.workspace_id else None,
             )
             self._store_tools(server, tools)
