@@ -147,20 +147,20 @@ function PlateContent({ id }: { id: (typeof LAYERS)[number]["id"] }) {
           </span>
         </div>
 
-        <div className="rounded-xl border border-border/70 bg-[#050508] p-2.5 font-mono text-[9px] text-zinc-200">
-          <div className="mb-1.5 flex items-center justify-between border-b border-white/10 pb-1.5 text-[9px] text-zinc-400">
-            <span className="flex items-center gap-1 text-zinc-200">
-              <LuTerminal className="h-3 w-3 text-zinc-400" /> {t("architecture.plates.terminalLabel")}
+        <div className="rounded-xl border border-border/70 bg-white p-2.5 font-mono text-[9px] text-zinc-700 dark:bg-[#050508] dark:text-zinc-200">
+          <div className="mb-1.5 flex items-center justify-between border-b border-border/60 pb-1.5 text-[9px] text-zinc-500 dark:border-white/10 dark:text-zinc-400">
+            <span className="flex items-center gap-1 text-zinc-700 dark:text-zinc-200">
+              <LuTerminal className="h-3 w-3 text-zinc-500 dark:text-zinc-400" /> {t("architecture.plates.terminalLabel")}
             </span>
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
           </div>
           <div className="truncate">
-            <span className="text-emerald-400">root@neuronrunner</span>
-            <span className="text-zinc-400">:</span>
-            <span className="text-cyan-400">/workspace/neuronrunner</span>
-            <span className="text-zinc-200"># npm test</span>
+            <span className="text-emerald-600 dark:text-emerald-400">root@neuronrunner</span>
+            <span className="text-zinc-500 dark:text-zinc-400">:</span>
+            <span className="text-cyan-600 dark:text-cyan-400">/workspace/neuronrunner</span>
+            <span className="text-zinc-800 dark:text-zinc-200"># npm test</span>
           </div>
-          <div className="mt-1 truncate text-emerald-400">{t("architecture.plates.testsPassed")}</div>
+          <div className="mt-1 truncate text-emerald-600 dark:text-emerald-400">{t("architecture.plates.testsPassed")}</div>
         </div>
 
         <div className="grid grid-cols-2 gap-1.5 font-mono text-[9px] text-muted-foreground">

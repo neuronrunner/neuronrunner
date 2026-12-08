@@ -743,48 +743,48 @@ function TerminalView() {
       </div>
 
       {/* Terminal Viewport */}
-      <div className={cn(MONO, "flex-1 overflow-hidden bg-[#050508] p-3 text-[10.5px] leading-[1.65] text-zinc-300")}>
+      <div className={cn(MONO, "flex-1 overflow-hidden bg-white p-3 text-[10.5px] leading-[1.65] text-zinc-700 dark:bg-[#050508] dark:text-zinc-300")}>
         <div>
-          <span className="text-emerald-400">root@neuronrunner</span>
-          <span className="text-zinc-400">:</span>
-          <span className="text-cyan-400">/workspace/neuronrunner</span>
-          <span className="text-zinc-200"># </span>
-          <span className="text-white">npm run test</span>
+          <span className="text-emerald-600 dark:text-emerald-400">root@neuronrunner</span>
+          <span className="text-zinc-500 dark:text-zinc-400">:</span>
+          <span className="text-cyan-600 dark:text-cyan-400">/workspace/neuronrunner</span>
+          <span className="text-zinc-700 dark:text-zinc-200"># </span>
+          <span className="text-zinc-900 dark:text-white">npm run test</span>
         </div>
-        <div className="mt-1 text-zinc-400">
-          <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-semibold text-emerald-400">{t("preview.terminal.passBadge")}</span>{" "}
+        <div className="mt-1 text-zinc-500 dark:text-zinc-400">
+          <span className="rounded bg-emerald-500/15 px-1 py-0.5 text-[9px] font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400">{t("preview.terminal.passBadge")}</span>{" "}
           tests/execution-lifecycle.test.cjs
         </div>
-        <div className="text-zinc-400">
-          <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-semibold text-emerald-400">{t("preview.terminal.passBadge")}</span>{" "}
+        <div className="text-zinc-500 dark:text-zinc-400">
+          <span className="rounded bg-emerald-500/15 px-1 py-0.5 text-[9px] font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400">{t("preview.terminal.passBadge")}</span>{" "}
           tests/sandbox-projects-selection.test.cjs
         </div>
-        <div className="text-emerald-400">{t("preview.terminal.testsPassed")}</div>
+        <div className="text-emerald-600 dark:text-emerald-400">{t("preview.terminal.testsPassed")}</div>
 
         <div className="mt-2">
-          <span className="text-emerald-400">root@neuronrunner</span>
-          <span className="text-zinc-400">:</span>
-          <span className="text-cyan-400">/workspace/neuronrunner</span>
-          <span className="text-zinc-200"># </span>
-          <span className="text-white">npm run dev</span>
+          <span className="text-emerald-600 dark:text-emerald-400">root@neuronrunner</span>
+          <span className="text-zinc-500 dark:text-zinc-400">:</span>
+          <span className="text-cyan-600 dark:text-cyan-400">/workspace/neuronrunner</span>
+          <span className="text-zinc-700 dark:text-zinc-200"># </span>
+          <span className="text-zinc-900 dark:text-white">npm run dev</span>
         </div>
-        <div className="mt-0.5 text-emerald-400">
-          &nbsp;&nbsp;VITE v8.3.4 <span className="text-zinc-400">ready in</span> <span className="text-white">312 ms</span>
+        <div className="mt-0.5 text-emerald-600 dark:text-emerald-400">
+          &nbsp;&nbsp;VITE v8.3.4 <span className="text-zinc-500 dark:text-zinc-400">ready in</span> <span className="text-zinc-900 dark:text-white">312 ms</span>
         </div>
-        <div className="text-zinc-300">
-          &nbsp;&nbsp;<span className="text-emerald-400">➜</span>&nbsp;&nbsp;<span className="font-semibold text-white">Local:</span>&nbsp;&nbsp;&nbsp;
-          <span className="text-cyan-400 underline">http://localhost:5173/</span>
+        <div className="text-zinc-700 dark:text-zinc-300">
+          &nbsp;&nbsp;<span className="text-emerald-600 dark:text-emerald-400">➜</span>&nbsp;&nbsp;<span className="font-semibold text-zinc-900 dark:text-white">Local:</span>&nbsp;&nbsp;&nbsp;
+          <span className="text-cyan-600 underline dark:text-cyan-400">http://localhost:5173/</span>
         </div>
-        <div className="text-zinc-400">
-          &nbsp;&nbsp;<span className="text-emerald-400/70">➜</span>&nbsp;&nbsp;Network: http://10.0.4.12:5173/
+        <div className="text-zinc-500 dark:text-zinc-400">
+          &nbsp;&nbsp;<span className="text-emerald-600/70 dark:text-emerald-400/70">➜</span>&nbsp;&nbsp;Network: http://10.0.4.12:5173/
         </div>
 
         <div className="mt-2 flex items-center flex-wrap">
-          <span className="text-emerald-400">root@neuronrunner</span>
-          <span className="text-zinc-400">:</span>
-          <span className="text-cyan-400">/workspace/neuronrunner</span>
-          <span className="text-zinc-200"># </span>
-          <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-zinc-200" />
+          <span className="text-emerald-600 dark:text-emerald-400">root@neuronrunner</span>
+          <span className="text-zinc-500 dark:text-zinc-400">:</span>
+          <span className="text-cyan-600 dark:text-cyan-400">/workspace/neuronrunner</span>
+          <span className="text-zinc-700 dark:text-zinc-200"># </span>
+          <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-zinc-900 dark:bg-zinc-200" />
         </div>
       </div>
     </div>
