@@ -82,3 +82,33 @@ class RequestTimeoutTests(TestCase):
         with patch.object(heartbeat.stop, "wait", return_value=False), patch.object(heartbeat, "pulse", return_value=False) as pulse:
             heartbeat._run()
         pulse.assert_called_once()
+
+    def test_heartbeat_keeps_the_runtime_of_a_running_agent_awake(self):
+        heartbeat = RequestHeartbeat(self.request())
+        with patch.object(heartbeat.stop, "wait", side_effect=[False, False, True]), \
+                patch.object(heartbeat, "pulse", return_value=True), \
+                patch.object(heartbeat, "touch_runtime") as touch:
+            heartbeat._run()
+        self.assertEqual(touch.call_count, 2)
+
+    def test_touch_runtime_extends_the_conversation_runtime(self):
+        from chat.models import Conversation
+        from sandbox.models import Sandbox
+
+        user = __import__("django.contrib.auth", fromlist=["get_user_model"]).get_user_model().objects.create_user(
+            username="heartbeat-user"
+        )
+        conversation = Conversation.objects.create(user=user)
+        project = Sandbox.objects.create(user=user, display_name="p", slug="p", sandbox_object_id="vm-object-1")
+        project.conversations.add(conversation)
+        request = self.request()
+        Request.objects.filter(pk=request.pk).update(conversation=conversation)
+        request.refresh_from_db()
+        manager = Mock()
+        manager.update_activity.return_value = {"object_id": "vm-object-1"}
+        touch = Mock()
+        with patch("sandbox.services.sandbox_session.get_sandbox_manager", return_value=manager), \
+                patch("core.extensions.registry.runtime.touch_active_runtime", touch):
+            RequestHeartbeat(request).touch_runtime()
+        manager.update_activity.assert_called_once_with(str(project.uuid), runtime="")
+        touch.assert_called_once_with("vm-object-1")

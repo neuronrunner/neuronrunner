@@ -345,6 +345,23 @@ else:
     sys.stderr.write(f'Unsupported BYOS provider: {provider}\\n')
     sys.exit(1)
 
+# The workspace OOM guard notes every process it kills here; report the notes written during this run.
+_oom_notice = Path(_home) / '.neuronrunner' / 'oom-killed.log'
+try:
+    _oom_offset = _oom_notice.stat().st_size
+except OSError:
+    _oom_offset = 0
+
+def _report_oom_kills():
+    try:
+        with open(_oom_notice, 'rb') as fh:
+            fh.seek(_oom_offset)
+            notes = fh.read(4000).decode('utf-8', errors='replace').strip()
+    except OSError:
+        return
+    if notes:
+        sys.stderr.write('NR_OOM_KILLED: ' + notes + chr(10))
+
 try:
     if stdin_text is None:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, bufsize=1)
@@ -355,7 +372,11 @@ try:
             proc.stdin.close()
         except BrokenPipeError:
             pass
-    sys.exit(proc.wait())
+    rc = proc.wait()
+    if rc != 0:
+        _report_oom_kills()
+    # A CLI ended by a signal reports it the way a shell does (SIGKILL -> 137), not as sys.exit(-9) == 247.
+    sys.exit(128 - rc if rc < 0 else rc)
 finally:
     if temp_mcp_cfg_path:
         try:
@@ -363,6 +384,44 @@ finally:
         except OSError:
             pass
 """
+
+
+# One agent turn may run for hours (long builds, test suites); the runtime stays awake meanwhile because
+# the request heartbeat keeps touching it.
+BYOS_TURN_TIMEOUT_SECONDS = 6 * 60 * 60
+
+_OOM_NOTICE_PREFIX = 'NR_OOM_KILLED: '
+
+
+def byos_exit_error(exit_code: int, stderr_text: str = '') -> str:
+    """Explain why the sandbox agent CLI ended with ``exit_code`` (never 0)."""
+    oom_notes: list[str] = []
+    other_lines: list[str] = []
+    for line in (stderr_text or '').splitlines():
+        if line.startswith(_OOM_NOTICE_PREFIX):
+            oom_notes.append(line[len(_OOM_NOTICE_PREFIX):].strip())
+        elif line.strip():
+            other_lines.append(line)
+    if oom_notes:
+        reason = 'The sandbox ran out of memory and the agent was stopped: ' + ' '.join(oom_notes)
+    elif exit_code in (137, -9):
+        reason = (
+            'The agent was killed (SIGKILL), most likely because the sandbox ran out of memory '
+            'or was stopped.'
+        )
+    elif exit_code == 124:
+        hours = BYOS_TURN_TIMEOUT_SECONDS / 3600
+        reason = f'The agent did not finish within the {hours:g} hour limit for one turn.'
+    elif exit_code == -1:
+        reason = 'The connection to the sandbox was lost while the agent was running.'
+    elif exit_code in (143, -15):
+        reason = 'The agent was terminated (SIGTERM).'
+    else:
+        reason = f'The agent CLI exited with code {exit_code}.'
+    detail = '\n'.join(other_lines[-20:]).strip()
+    if detail:
+        reason = f'{reason}\n{detail[-2000:]}'
+    return f'BYOS CLI failed: {reason}'
 
 
 def is_byos_model(model) -> bool:
@@ -1035,7 +1094,7 @@ def stream_byos_cli(
     }
     runner_arg = _encode_runner_arg(runtime, payload, str(chat_service.current_request.uuid))
 
-    proc = runtime.exec('python3', '-u', '-c', _GUEST_BYOS_RUNNER, runner_arg, timeout=1800)
+    proc = runtime.exec('python3', '-u', '-c', _GUEST_BYOS_RUNNER, runner_arg, timeout=BYOS_TURN_TIMEOUT_SECONDS)
 
     line_queue: Queue = Queue()
     errors: list[str] = []
@@ -1215,9 +1274,10 @@ def stream_byos_cli(
 
         exit_code = proc.wait(30)
         stderr_thread.join(timeout=1)
-        if exit_code not in (0, None) and not full_response:
-            err_detail = ''.join(errors).strip() or f'CLI exited with code {exit_code}.'
-            raise RuntimeError(f'BYOS CLI failed: {err_detail}')
+        if exit_code not in (0, None):
+            # Any non-zero exit means the agent did not finish its turn, even when it had already written
+            # some text: report it as failed (the partial reply stays on the request) instead of complete.
+            raise RuntimeError(byos_exit_error(exit_code, ''.join(errors)))
 
     except Exception:
         with suppress(Exception):

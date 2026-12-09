@@ -404,6 +404,36 @@ class BYOSSystemTests(TestCase):
             ],
         )
 
+    def test_stream_byos_cli_fails_a_killed_agent_even_after_partial_text(self):
+        self._connect_vm_provider('openai_sub')
+        byos_model = Model.objects.filter(workspace=self.workspace, provider_name='openai_sub').first()
+        conversation = Conversation.objects.create(user=self.owner, workspace=self.workspace)
+        user_msg = Message.objects.create(conversation=conversation, role='user', content='Build it')
+        req = _create_request(byos_model, conversation, self.owner, user_msg, {}, stream=True)
+        line = json.dumps({'type': 'item.completed', 'item': {'id': 'm1', 'type': 'agent_message', 'text': 'Starting the build'}})
+        fake_runtime = Mock()
+        fake_runtime.exec.return_value = _FakeVMProcess(
+            stdout_lines=[line + '\n'],
+            stderr_text='NR_OOM_KILLED: killed pid 42 (900 MB): node claude\n',
+            exit_code=137,
+        )
+        fake_manager = Mock()
+        fake_manager.get_or_create.return_value = fake_runtime
+        chat_svc = SimpleNamespace(
+            model_tag=byos_model, model=byos_model, conversation=conversation, current_request=req,
+            messages=[{'role': 'user', 'content': 'Build it'}], system_prompt='', attachments_context='',
+            _resolve_reasoning_effort=lambda: '', _billed_input_tokens=0, _billed_output_tokens=0,
+            _raise_if_canceled=Mock(), _append_stream_phase=ChatService._append_stream_phase,
+            _update_partial_state=Mock(), _persist_token_snapshot=lambda **_: None,
+        )
+        with patch('sandbox.services.sandbox_session.get_sandbox_manager', return_value=fake_manager):
+            gen = stream_byos_cli(chat_svc, [], 1, [], [])
+            with self.assertRaises(RuntimeError) as ctx:
+                while True:
+                    next(gen)
+        self.assertIn('ran out of memory', str(ctx.exception))
+        self.assertIn('killed pid 42', str(ctx.exception))
+
     def test_stream_byos_cli_translates_jsonl_to_sse(self):
         self._connect_vm_provider('openai_sub')
         byos_model = Model.objects.filter(workspace=self.workspace, provider_name='openai_sub').first()
@@ -1124,6 +1154,48 @@ echo '{{"type":"text","part":{{"text":"hi"}}}}'
         self.assertIn('ARGS run --format json --auto --thinking --standalone -m opencode/gpt-5.5', calls)
         self.assertNotIn('--help me', calls.split('STDIN')[0])  # the prompt never becomes a flag
         self.assertIn('STDIN --help me with this', calls)
+
+    def test_byos_exit_error_names_the_cause(self):
+        from chat.services.byos_runner import byos_exit_error
+
+        self.assertIn('out of memory', byos_exit_error(137))
+        self.assertIn('hour limit', byos_exit_error(124))
+        self.assertIn('connection to the sandbox was lost', byos_exit_error(-1))
+        self.assertIn('code 2', byos_exit_error(2, 'boom'))
+        self.assertIn('boom', byos_exit_error(2, 'boom'))
+
+    def test_guest_runner_reports_a_killed_cli_and_the_oom_guard_note(self):
+        import base64
+        import subprocess
+        import sys
+        import tempfile
+        from chat.services.byos_runner import _GUEST_BYOS_RUNNER
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = os.path.join(tmp, 'bin')
+            os.makedirs(bin_dir)
+            notice = os.path.join(tmp, '.neuronrunner', 'oom-killed.log')
+            os.makedirs(os.path.dirname(notice))
+            with open(notice, 'w') as fh:
+                fh.write('old note from an earlier run\n')
+            fake = os.path.join(bin_dir, 'opencode')
+            with open(fake, 'w') as fh:
+                fh.write(
+                    '#!/bin/sh\n[ "$1" = auth ] && { echo "[]"; exit 0; }\n[ "$1" = session ] && exit 0\n'
+                    'cat >/dev/null\necho \'{"type":"text","part":{"text":"partial"}}\'\n'
+                    f'echo "killed pid $$ (900 MB): opencode" >> {notice}\nkill -9 $$\n'
+                )
+            os.chmod(fake, 0o755)
+            payload = {'provider': 'opencode_sub', 'model_id': 'opencode/gpt-5.5-free', 'prompt': 'hi',
+                       'cwd': os.path.join(tmp, 'work')}
+            env = {**os.environ, 'HOME': tmp, 'PATH': bin_dir + ':' + os.environ.get('PATH', '')}
+            proc = subprocess.run([sys.executable, '-c', _GUEST_BYOS_RUNNER,
+                                   base64.b64encode(json.dumps(payload).encode()).decode()],
+                                  capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(proc.returncode, 137, proc.stderr)
+        self.assertIn('NR_OOM_KILLED: ', proc.stderr)
+        self.assertIn('(900 MB): opencode', proc.stderr)
+        self.assertNotIn('old note', proc.stderr)
 
     def test_guest_runner_runs_without_any_sign_in(self):
         import base64

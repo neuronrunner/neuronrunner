@@ -1,4 +1,3 @@
-from rest_framework.exceptions import APIException
 """
 Predict endpoint - entry point for text chat (streaming and non-streaming).
 """
@@ -14,6 +13,7 @@ from django.utils import timezone
 from model.models import Model
 from model.reasoning import ALLOWED_REASONING_LEVELS, resolve_reasoning_level
 from rest_framework import status
+from rest_framework.exceptions import APIException
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -27,6 +27,36 @@ from chat.services.utils import async_streaming_response
 from .helpers import coerce_float
 
 logger = logging.getLogger(__name__)
+
+
+class ConversationBusy(APIException):
+    """Another request of this conversation is still running."""
+
+    status_code = status.HTTP_409_CONFLICT
+    default_code = 'conversation_busy'
+    default_detail = (
+        "The agent is still working on this chat. Wait for it to finish or stop it before sending a new message."
+    )
+
+
+def _ensure_conversation_idle(conversation) -> None:
+    """Refuse a second run while one is still live in the same conversation.
+
+    Two runs at once would drive two agents in the same checkout, and the new message would be parented
+    on whatever was saved before the first run finished, so it could not see that run's work. A request
+    whose worker stopped sending heartbeats is failed here (lazy timeout) instead of blocking the chat.
+    """
+    from .serializers import maybe_mark_request_timed_out
+
+    active = (
+        Request.objects
+        .filter(conversation=conversation, status__in=('pending', 'processing'))
+        .exclude(error_message=GENERATION_CANCELED_ERROR)
+        .order_by('-created_at')
+    )
+    for request_obj in active:
+        if not maybe_mark_request_timed_out(request_obj):
+            raise ConversationBusy()
 
 
 @api_view(['POST'])
@@ -213,7 +243,9 @@ def _setup_conversation(request) -> tuple:
             )
         except (ValueError, AttributeError):
             logger.warning(f"Ignoring invalid conversation_id '{conversation_id}'")
-    if not conversation:
+    if conversation:
+        _ensure_conversation_idle(conversation)
+    else:
         conversation = Conversation.objects.create(user=request.user)
 
     from core.extensions import registry as ext_registry, resolve_workspace_hook
