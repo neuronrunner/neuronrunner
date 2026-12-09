@@ -154,15 +154,24 @@ class GithubOAuthSecurityTests(TestCase):
         CORS_ALLOWED_ORIGINS=["https://app.neuronrunner.com"],
     )
     def test_callback_never_uses_wildcard_target_origin(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        start_res = self.client.get("/auth/github/login/")
+        self.assertEqual(start_res.status_code, 302)
+        state = parse_qs(urlsplit(start_res.url).query)["state"][0]
+
         mock_token = Mock(status_code=200)
         mock_token.json.return_value = {"access_token": "gh_secret_token", "scope": "repo"}
 
         mock_profile = Mock(status_code=200, headers={"X-OAuth-Scopes": "repo"})
         mock_profile.json.return_value = {"id": 999999, "login": "oauthuser", "email": "oauth@example.com"}
 
+        mock_emails = Mock(status_code=200)
+        mock_emails.json.return_value = [{"email": "oauth@example.com", "primary": True, "verified": True}]
+
         with patch("requests.post", return_value=mock_token), \
-             patch("requests.get", return_value=mock_profile):
-            response = self.client.get("/auth/github/callback/?code=fakecode")
+             patch("requests.get", side_effect=[mock_profile, mock_emails]):
+            response = self.client.get("/auth/github/callback/", {"code": "fakecode", "state": state})
 
         self.assertEqual(response.status_code, 200)
         content = response.content.decode("utf-8")
@@ -179,12 +188,18 @@ class GithubOAuthSecurityTests(TestCase):
         CORS_ALLOWED_ORIGINS=["https://app.neuronrunner.com"],
     )
     def test_github_oauth_prevents_account_takeover_by_username_collision(self):
+        from urllib.parse import parse_qs, urlsplit
+
         # Victim exists with username "victor" and victim's email
         victim = User.objects.create_user(
             username="victor",
             email="victor@company.com",
             password="VictimSecretPassword123!",
         )
+
+        start_res = self.client.get("/auth/github/login/")
+        self.assertEqual(start_res.status_code, 302)
+        state = parse_qs(urlsplit(start_res.url).query)["state"][0]
 
         mock_token = Mock(status_code=200)
         mock_token.json.return_value = {"access_token": "gh_attacker_token", "scope": "repo"}
@@ -193,9 +208,12 @@ class GithubOAuthSecurityTests(TestCase):
         mock_profile = Mock(status_code=200, headers={"X-OAuth-Scopes": "repo"})
         mock_profile.json.return_value = {"id": 1234567, "login": "victor", "email": "attacker@evil.com"}
 
+        mock_emails = Mock(status_code=200)
+        mock_emails.json.return_value = [{"email": "attacker@evil.com", "primary": True, "verified": True}]
+
         with patch("requests.post", return_value=mock_token), \
-             patch("requests.get", return_value=mock_profile):
-            response = self.client.get("/auth/github/callback/?code=attacker_code")
+             patch("requests.get", side_effect=[mock_profile, mock_emails]):
+            response = self.client.get("/auth/github/callback/", {"code": "attacker_code", "state": state})
 
         self.assertEqual(response.status_code, 200)
 
@@ -230,9 +248,11 @@ class GithubOAuthSecurityTests(TestCase):
         mock_token.json.return_value = {"access_token": "gh_secret_token", "scope": "repo"}
         mock_profile = Mock(status_code=200, headers={"X-OAuth-Scopes": "repo"})
         mock_profile.json.return_value = {"id": 999999, "login": "oauthuser", "email": "oauth@example.com"}
+        mock_emails = Mock(status_code=200)
+        mock_emails.json.return_value = [{"email": "oauth@example.com", "primary": True, "verified": True}]
 
         with patch("requests.post", return_value=mock_token), \
-             patch("requests.get", return_value=mock_profile):
+             patch("requests.get", side_effect=[mock_profile, mock_emails]):
             cb_res = self.client.get("/auth/github/callback/", {"code": "fakecode", "state": state})
 
         self.assertEqual(cb_res.status_code, 200)
@@ -262,9 +282,11 @@ class GithubOAuthSecurityTests(TestCase):
         mock_token.json.return_value = {"access_token": "gh_secret_token", "scope": "repo"}
         mock_profile = Mock(status_code=200, headers={"X-OAuth-Scopes": "repo"})
         mock_profile.json.return_value = {"id": 999999, "login": "oauthuser", "email": "oauth@example.com"}
+        mock_emails = Mock(status_code=200)
+        mock_emails.json.return_value = [{"email": "oauth@example.com", "primary": True, "verified": True}]
 
         with patch("requests.post", return_value=mock_token), \
-             patch("requests.get", return_value=mock_profile):
+             patch("requests.get", side_effect=[mock_profile, mock_emails]):
             cb_res = self.client.get("/auth/github/callback/", {"code": "fakecode", "state": state})
 
         self.assertEqual(cb_res.status_code, 200)

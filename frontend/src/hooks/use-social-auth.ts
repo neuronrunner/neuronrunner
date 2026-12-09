@@ -168,7 +168,9 @@ export function useSocialAuth({ onSuccess }: UseSocialAuthOptions = {}) {
       if (popup.closed) {
         finish();
         // Fallback when window.opener is dropped by COOP or origin mismatch.
-        void fetch(`${apiBase}/auth/github/result/?nonce=${encodeURIComponent(nonce)}`)
+        void fetch(`${apiBase}/auth/github/result/?nonce=${encodeURIComponent(nonce)}`, {
+          credentials: "include",
+        })
           .then(async (res) => (res.ok ? res.json() : null))
           .then((data) => completeGithubAuth(data))
           .catch(() => {

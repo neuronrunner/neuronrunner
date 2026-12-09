@@ -2,10 +2,27 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
-from sandbox.services.git_service import MAX_DIFF_BYTES, SandboxGitService
+from sandbox.services.git_service import MAX_DIFF_BYTES, SAFE_GIT_CONFIG_ARGS, SandboxGitService
+
+
+class _FakeContainerRuntime:
+    """Executes commands mapped from /workspace to a temporary local directory for unit tests."""
+
+    def __init__(self, workspace_root: Path):
+        self.workspace_root = workspace_root
+        self.commands: list[tuple[str, ...]] = []
+
+    def exec(self, *cmd, **kwargs):
+        self.commands.append(tuple(str(c) for c in cmd))
+        mapped = [
+            str(self.workspace_root / arg[len("/workspace/"):]) if isinstance(arg, str) and arg.startswith("/workspace/") else arg
+            for arg in cmd
+        ]
+        return subprocess.Popen(mapped, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
 class GitDiffBoundsTests(SimpleTestCase):
@@ -45,9 +62,23 @@ class GitDiffBoundsTests(SimpleTestCase):
                 subprocess.run(["git", "commit", "-m", "base"], cwd=ws_dir, check=True, capture_output=True)
 
                 (ws_dir / "huge.txt").write_text("x\n" * 60_000, encoding="utf-8")
-                result = SandboxGitService.get_diff(project)
+                fake_runtime = _FakeContainerRuntime(ws_dir.parent)
+                with patch.object(SandboxGitService, "_get_runtime", return_value=fake_runtime):
+                    result = SandboxGitService.get_diff(project)
 
         self.assertTrue(result["has_changes"])
         self.assertTrue(result["truncated"])
         self.assertEqual(result["raw_diff"], "")
         self.assertLessEqual(len(result["files"]), 1)
+        git_cmds = [cmd for cmd in fake_runtime.commands if "git" in cmd]
+        self.assertTrue(git_cmds)
+        for cmd in git_cmds:
+            for flag in SAFE_GIT_CONFIG_ARGS:
+                self.assertIn(flag, cmd)
+
+    def test_validate_git_ref_rejects_option_injection_and_traversal(self):
+        for bad in ("--output=/tmp/pwn", "-n", "HEAD..main", "main\n--flag", "abc\x00def", ""):
+            with self.assertRaises(ValueError):
+                SandboxGitService.validate_git_ref(bad)
+        self.assertEqual(SandboxGitService.validate_git_ref("HEAD~1"), "HEAD~1")
+        self.assertEqual(SandboxGitService.validate_git_ref("abc123def456"), "abc123def456")

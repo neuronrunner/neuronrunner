@@ -22,14 +22,21 @@ class UserProfileView(APIView):
     permission_classes = [permissions.AllowAny]
 
     def get(self, request, username=None):
-        target_user = request.user if username == "me" else User.objects.filter(
-            username=username).first()
+        if username == "me":
+            if not request.user.is_authenticated:
+                return Response({"error": "Authentication required"}, status=status.HTTP_401_UNAUTHORIZED)
+            target_user = request.user
+        else:
+            target_user = User.objects.filter(username=username).first()
         if not target_user:
             return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
 
         return Response(UserSerializer(target_user, context={'request': request}).data)
 
     def patch(self, request, username=None):
+        if not request.user.is_authenticated:
+            return Response({"error": "Authentication required"}, status=status.HTTP_401_UNAUTHORIZED)
+
         target_user = request.user if username == "me" else User.objects.filter(
             username=username).first()
         if not target_user:

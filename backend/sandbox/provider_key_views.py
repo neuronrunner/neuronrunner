@@ -9,6 +9,7 @@ from model.models import LLMConfig, Model
 from model.reasoning import normalize_admin_reasoning_config
 from sandbox.models import WorkspaceProviderKey, WorkspaceMembership
 from sandbox.services.provider_keys import BYOS_PROVIDERS, PROVIDER_URLS, cipher
+from utils.ssrf import is_safe_external_url
 
 
 ALL_PROVIDERS = list(PROVIDER_URLS) + ['custom', *BYOS_PROVIDERS]
@@ -85,16 +86,19 @@ def sync_byos_models_for_provider(workspace, provider_key, user, status_out=None
         # OpenCode's free models are catalog models every workspace already has; never list them twice.
         from model.opencode_catalog import FREE_MODEL_IDS
         specs = [spec for spec in specs if spec['external_model_id'] not in FREE_MODEL_IDS]
-    ws_prefix = str(workspace.pk).split('-')[0]
+    ws_prefix = str(workspace.pk).replace('-', '')[:12]
     created_or_updated = []
     active_names = []
     for spec in specs:
         model_name = f"ws-{ws_prefix}-{spec['slug_suffix']}"[:60]
+        if Model.objects.filter(name=model_name).exclude(workspace=workspace).exists():
+            full_ws = str(workspace.pk).replace('-', '')
+            model_name = f"ws-{full_ws[:16]}-{spec['slug_suffix']}"[:60]
         active_names.append(model_name)
         model_obj, _ = Model.objects.update_or_create(
+            workspace=workspace,
             name=model_name,
             defaults={
-                'workspace': workspace,
                 'author': user or workspace.owner,
                 'provider_key': provider_key,
                 'display_name': spec['display_name'],
@@ -162,10 +166,15 @@ def save_workspace_provider_credential(workspace, provider: str, secret: str = '
             'created_by': user,
         }
     else:
+        cleaned_base_url = (base_url or '').strip()
+        if cleaned_base_url:
+            safe, err = is_safe_external_url(cleaned_base_url)
+            if not safe:
+                raise ValueError(f'Invalid custom endpoint URL: {err}')
         defaults = {
             'encrypted_key': cipher().encrypt(secret.encode()).decode() if secret else '',
             'last4': _mask_last4(secret),
-            'base_url': base_url,
+            'base_url': cleaned_base_url,
             'created_by': user,
         }
     key, _ = WorkspaceProviderKey.objects.update_or_create(
@@ -197,9 +206,16 @@ class ProviderKeyInput(serializers.Serializer):
                 raise serializers.ValidationError({'api_key': 'API key must be at least 12 characters.'})
             if any(char.isspace() or ord(char) < 32 for char in api_key):
                 raise serializers.ValidationError({'api_key': 'Invalid API key format.'})
+            if base_url:
+                safe, err = is_safe_external_url(base_url)
+                if not safe:
+                    raise serializers.ValidationError({'base_url': f'Invalid custom endpoint URL: {err}'})
         else:
             if not base_url:
                 raise serializers.ValidationError({'base_url': 'Base URL is required for custom endpoint.'})
+            safe, err = is_safe_external_url(base_url)
+            if not safe:
+                raise serializers.ValidationError({'base_url': f'Invalid custom endpoint URL: {err}'})
             if api_key and any(char.isspace() or ord(char) < 32 for char in api_key):
                 raise serializers.ValidationError({'api_key': 'Invalid API key format.'})
 

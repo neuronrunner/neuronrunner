@@ -41,6 +41,8 @@ class UserSerializer(serializers.ModelSerializer):
         except ValidationError as exc:
             raise serializers.ValidationError("Enter a valid email address.") from exc
         user = getattr(self, 'instance', None)
+        if user is not None and value.strip().lower() != (user.email or '').strip().lower():
+            raise serializers.ValidationError("Email address cannot be changed without verification.")
         qs = User.objects.filter(email__iexact=value)
         if user:
             qs = qs.exclude(pk=user.pk)
@@ -99,10 +101,11 @@ class UserSerializer(serializers.ModelSerializer):
             raise NotAuthenticated("Authentication credentials were not provided.")
 
         validated_data.pop('otp', None)  # Remove otp if present
+        validated_data.pop('email', None)  # Email changes require a verified flow
         self.handle_picture_change(instance, validated_data)
 
         # Update other fields dynamically
-        for field in ['email', 'username', 'first_name', 'last_name', 'bio', 'profile_picture', 'preferred_name', 'memory_enabled']:
+        for field in ['username', 'first_name', 'last_name', 'bio', 'profile_picture', 'preferred_name', 'memory_enabled']:
             if field in validated_data:
                 setattr(instance, field, validated_data[field])
 

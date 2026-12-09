@@ -132,27 +132,86 @@ class CustomModelsAPITest(TestCase):
         self.assertTrue(res.data['success'])
         self.assertIn('latency_ms', res.data)
 
-    def test_custom_endpoint_with_base_url(self):
+    @patch('sandbox.provider_key_views.is_safe_external_url', return_value=(True, None))
+    @patch('sandbox.custom_model_views.is_safe_external_url', return_value=(True, None))
+    def test_custom_endpoint_with_base_url(self, _mock_model_ssrf, _mock_key_ssrf):
         self.client.force_authenticate(user=self.owner)
-        # Save custom provider with base_url
+        # Save custom provider with public base_url
         key_url = f'/sandbox/workspaces/{self.workspace.pk}/provider-keys/'
-        self.client.put(key_url, {
+        key_res = self.client.put(key_url, {
             'provider': 'custom',
-            'base_url': 'http://localhost:11434/v1',
+            'base_url': 'https://api.example.com/v1',
             'api_key': '',
         })
+        self.assertEqual(key_res.status_code, 200)
 
         # Add custom model for that custom provider
         res = self.client.post(self.url, {
             'provider': 'custom',
-            'display_name': 'Local Ollama Llama 3',
+            'display_name': 'External Llama 3',
             'external_model_id': 'llama3.3:latest',
         })
         self.assertEqual(res.status_code, 201)
         self.assertEqual(res.data['provider'], 'custom')
 
         model_obj = Model.objects.get(name=res.data['name'])
-        self.assertEqual(model_obj.external_url, 'http://localhost:11434/v1')
+        self.assertEqual(model_obj.external_url, 'https://api.example.com/v1')
+
+    def test_custom_endpoint_rejects_private_ssrf_urls(self):
+        self.client.force_authenticate(user=self.owner)
+        key_url = f'/sandbox/workspaces/{self.workspace.pk}/provider-keys/'
+        res = self.client.put(key_url, {
+            'provider': 'custom',
+            'base_url': 'http://169.254.169.254/latest/meta-data/',
+            'api_key': '',
+        })
+        self.assertEqual(res.status_code, 400)
+
+        # Simulate a legacy/stored unsafe provider key and verify fallback is rejected on model create
+        unsafe_key = WorkspaceProviderKey.objects.create(
+            workspace=self.workspace,
+            provider='custom',
+            base_url='http://127.0.0.1:11434/v1',
+            created_by=self.owner,
+        )
+        model_res = self.client.post(self.url, {
+            'key_id': str(unsafe_key.pk),
+            'display_name': 'Unsafe Fallback',
+            'external_model_id': 'llama3',
+        })
+        self.assertEqual(model_res.status_code, 400)
+
+    def test_workspace_slug_collision_cannot_overwrite_other_tenant_model(self):
+        other_owner = User.objects.create_user(username='other-owner', email='other@example.com', password='password123')
+        other_workspace = Workspace.objects.create(name='AI Team', slug='ai-team', owner=other_owner)
+        WorkspaceMembership.objects.create(workspace=other_workspace, user=other_owner, role='owner')
+        WorkspaceProviderKey.objects.create(
+            workspace=other_workspace,
+            provider='openrouter',
+            encrypted_key=cipher().encrypt(b'sk-or-v1-other-tenant-secret-key-123456').decode(),
+            last4='3456',
+            created_by=other_owner,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+        res1 = self.client.post(self.url, {
+            'provider': 'openrouter',
+            'display_name': 'Shared Display Name',
+            'external_model_id': 'openai/gpt-4o',
+        })
+        self.assertEqual(res1.status_code, 201)
+
+        self.client.force_authenticate(user=other_owner)
+        other_url = f'/sandbox/workspaces/{other_workspace.pk}/custom-models/'
+        res2 = self.client.post(other_url, {
+            'provider': 'openrouter',
+            'display_name': 'Shared Display Name',
+            'external_model_id': 'anthropic/claude-3.7-sonnet',
+        })
+        self.assertEqual(res2.status_code, 201)
+        self.assertNotEqual(res1.data['name'], res2.data['name'])
+        self.assertEqual(Model.objects.get(name=res1.data['name']).workspace_id, self.workspace.pk)
+        self.assertEqual(Model.objects.get(name=res2.data['name']).workspace_id, other_workspace.pk)
 
     def test_custom_model_persists_reasoning_mode_and_tiers(self):
         self.client.force_authenticate(user=self.owner)

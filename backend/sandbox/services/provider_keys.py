@@ -9,6 +9,7 @@ from rest_framework import status
 from rest_framework.exceptions import APIException
 
 from sandbox.models import WorkspaceProviderKey
+from utils.ssrf import is_safe_external_url
 
 PROVIDER_URLS = {
     'openrouter': 'https://openrouter.ai/api/v1',
@@ -107,8 +108,13 @@ def workspace_model_credentials(model, workspace):
             return None
     model_id = getattr(model, 'external_model_id', '') or model.name
     if provider == 'custom':
-        base_url = key.base_url or getattr(model, 'external_url', '')
-        return (secret or 'none', base_url, model_id) if base_url else None
+        base_url = (key.base_url or getattr(model, 'external_url', '') or '').strip()
+        if not base_url:
+            return None
+        safe, _ = is_safe_external_url(base_url)
+        if not safe:
+            return None
+        return (secret or 'none', base_url, model_id)
     if provider not in PROVIDER_URLS or not secret:
         return None
     return secret, PROVIDER_URLS[provider], model_id
@@ -180,7 +186,16 @@ def credentials_for_request(model, request):
     if request.user_id and not request.workspace.memberships.filter(user_id=request.user_id).exists():
         raise ValueError('Workspace access revoked.')
     if not request.uses_byok:
-        return model.external_api_key, model.external_url or None
+        external_url = (model.external_url or '').strip()
+        if (
+            external_url
+            and getattr(model, 'workspace_id', None)
+            and external_url.rstrip('/') not in PROVIDER_URLS.values()
+        ):
+            safe, err = is_safe_external_url(external_url)
+            if not safe:
+                raise ValueError(f'Disallowed custom endpoint URL: {err}')
+        return model.external_api_key, external_url or None
     
     # Direct provider_key binding on Model takes priority if matched to workspace
     key = getattr(model, 'provider_key', None)
@@ -209,9 +224,12 @@ def credentials_for_request(model, request):
                 secret = cipher().decrypt(key.encrypted_key.encode()).decode()
             except Exception:
                 raise ValueError('Workspace provider key could not be decrypted.') from None
-        endpoint_url = key.base_url or model.external_url
+        endpoint_url = (key.base_url or model.external_url or '').strip()
         if not endpoint_url:
             raise ValueError('Custom endpoint base URL is missing.')
+        safe, err = is_safe_external_url(endpoint_url)
+        if not safe:
+            raise ValueError(f'Disallowed custom endpoint URL: {err}')
         return (secret or 'none'), endpoint_url
     try:
         secret = cipher().decrypt(key.encrypted_key.encode()).decode()

@@ -1737,9 +1737,16 @@ class ModelRuntimeDetailView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request, slug):
-        model_obj = Model.objects.filter(
+        qs = Model.objects.filter(
             Q(name=slug) | Q(storage_path=f"hf/{slug}") | Q(storage_path=slug)
-        ).select_related("llm_config").first()
+        )
+        if not _is_admin(request.user):
+            qs = qs.filter(
+                Q(is_public=True)
+                | Q(author=request.user)
+                | Q(workspace__memberships__user=request.user)
+            )
+        model_obj = qs.select_related("llm_config").distinct().first()
         if not model_obj:
             return Response({"detail": "Not found."}, status=404)
         return Response(ModelSerializer(model_obj).data)
@@ -1762,6 +1769,13 @@ class SandboxGitDiffView(APIView):
         project = _get_accessible_project(request.user, sandbox_uuid)
         from .services.git_service import SandboxGitService
         base_commit = request.query_params.get("base_commit")
+        if base_commit is not None and base_commit != "":
+            try:
+                base_commit = SandboxGitService.validate_git_ref(base_commit, field_name="base_commit")
+            except ValueError as exc:
+                return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            base_commit = None
         diff_data = SandboxGitService.get_diff(project, base_commit=base_commit)
         return Response(diff_data)
 
@@ -1773,6 +1787,13 @@ class SandboxGitUndoView(APIView):
         project = _get_accessible_project(request.user, sandbox_uuid)
         from .services.git_service import SandboxGitService
         target_commit = request.data.get("target_commit")
+        if target_commit is not None and target_commit != "":
+            try:
+                target_commit = SandboxGitService.validate_git_ref(target_commit, field_name="target_commit")
+            except ValueError as exc:
+                return Response({"success": False, "error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            target_commit = None
         result = SandboxGitService.undo_changes(project, target_commit=target_commit)
         if not result.get("success"):
             return Response(result, status=status.HTTP_400_BAD_REQUEST)

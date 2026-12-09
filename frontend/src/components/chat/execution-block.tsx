@@ -253,6 +253,7 @@ const extractMediaItem = (tool?: StreamToolCall): ContentItem | null => {
 
   if (!rawUrl) return null;
   const contentUrl = normalizeMediaUrl(rawUrl);
+  if (!contentUrl) return null;
 
   const parsedArgs = parseArgs(tool.arguments);
 

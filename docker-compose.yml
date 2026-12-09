@@ -23,6 +23,40 @@ services:
       timeout: 5s
       retries: 10
 
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    environment:
+      # Minimal Docker API surface needed for sandbox container lifecycle and exec.
+      CONTAINERS: 1
+      IMAGES: 1
+      NETWORKS: 1
+      POST: 1
+      EXEC: 1
+      INFO: 1
+      VERSION: 1
+      PING: 1
+      # Explicitly disable high-risk / unused Docker API endpoints.
+      AUTH: 0
+      BUILD: 0
+      COMMIT: 0
+      CONFIGS: 0
+      DISTRIBUTION: 0
+      EVENTS: 0
+      NODES: 0
+      PLUGINS: 0
+      SECRETS: 0
+      SERVICES: 0
+      SESSION: 0
+      SWARM: 0
+      SYSTEM: 0
+      TASKS: 0
+      VOLUMES: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - docker_proxy_net
+
   backend:
     build:
       context: ./backend
@@ -33,6 +67,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      docker-proxy:
+        condition: service_started
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     env_file:
@@ -46,13 +82,16 @@ services:
       DB_PORT: "5432"
       REDIS_URL: redis://redis:6379/0
       SANDBOX_PROVIDER: docker
+      DOCKER_HOST: tcp://docker-proxy:2375
       DOCKER_SANDBOX_IMAGE: ${DOCKER_SANDBOX_IMAGE:-neuronrunner-sandbox:latest}
       LOCAL_WORKSPACE_ROOT: /app/workspaces
       PREVIEW_PROXY_BASE_URL: ${PREVIEW_PROXY_BASE_URL:-http://localhost:8090}
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:3000}
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
       - ./workspaces:/app/workspaces
+    networks:
+      - default
+      - docker_proxy_net
     command: >
       sh -c "python manage.py migrate --noinput &&
              daphne -b 0.0.0.0 -p 8000 app.asgi:application"
@@ -101,3 +140,7 @@ services:
 
 volumes:
   postgres_data:
+
+networks:
+  docker_proxy_net:
+    internal: true

@@ -19,6 +19,9 @@ import {
 import { toaster } from "@/components/ui/toaster";
 import ImageLightbox from "@/components/image-lightbox";
 import AnimatedCollapse from "@/components/chat/animated-collapse";
+import { normalizeMediaUrl } from "@/lib/media-url";
+
+export { normalizeMediaUrl };
 
 export interface ContentItem {
   content_url: string;
@@ -91,26 +94,6 @@ const formatCost = (cost?: string | number): string => {
   return `$${num.toFixed(4)}`;
 };
 
-export const normalizeMediaUrl = (url?: string): string => {
-  if (!url) return "";
-  const trimmed = url.trim();
-  if (
-    trimmed.startsWith("data:") ||
-    trimmed.startsWith("blob:") ||
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("https://")
-  ) {
-    return trimmed;
-  }
-  if (trimmed.startsWith("//")) {
-    return `https:${trimmed}`;
-  }
-  if (trimmed.includes(".") && !trimmed.startsWith("/")) {
-    return `https://${trimmed}`;
-  }
-  return trimmed;
-};
-
 export const ToolOutputCard: FC<{
   item: ContentItem;
   onDismiss?: () => void;
@@ -152,6 +135,7 @@ export const ToolOutputCard: FC<{
     const ext = kind === "image" ? imageExtensions[item.mime || ""] || ".png" : kind === "video" ? ".mp4" : "";
     a.download = `output-${item.execution_id?.slice(0, 8) || Date.now()}${ext}`;
     a.target = "_blank";
+    a.rel = "noopener noreferrer";
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -351,12 +335,23 @@ export const ToolOutputCard: FC<{
             <audio src={url} controls className="w-full" />
           </div>
         ) : kind === "code" ? (
-          <div className="flex flex-col rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d1117] overflow-hidden">
-            <iframe
-              src={url}
-              title={t("contentRenderer.generatedCodeTitle")}
-              className="w-full h-[280px] border-0"
-            />
+          <div className="flex flex-col gap-2 p-3 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d1117]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-mono text-slate-600 dark:text-slate-400 truncate">
+                {item.title || t("contentRenderer.generatedCodeTitle")}
+              </span>
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-md border border-slate-200 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/5 text-slate-700 dark:text-slate-200 font-medium transition-colors flex-shrink-0"
+              >
+                <LuExternalLink size={12} /> {t("contentRenderer.open")}
+              </a>
+            </div>
+            <pre className="m-0 max-h-[280px] overflow-auto rounded-md bg-slate-50 dark:bg-black/40 p-2.5 text-xs font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-all">
+              <code>{url}</code>
+            </pre>
           </div>
         ) : (
           <div className="flex items-center justify-between p-3 rounded-lg bg-white dark:bg-[#18181b] border border-slate-200 dark:border-white/10">

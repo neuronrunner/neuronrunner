@@ -479,6 +479,9 @@ class LocalDockerProcess:
     def wait(self, timeout: float | None = None) -> int:
         return self._proc.wait(timeout=timeout)
 
+    def kill(self) -> None:
+        self._proc.kill()
+
     @property
     def returncode(self) -> int | None:
         return self._proc.returncode
@@ -512,6 +515,8 @@ class LocalDockerSandbox:
     def exec(self, *cmd, **kwargs) -> LocalDockerProcess:
         pty_mode = kwargs.get("pty", False)
         stdin_payload = kwargs.get("stdin")
+        workdir = kwargs.get("workdir")
+        env = kwargs.get("env")
         stdin_bytes: bytes | None = None
         if stdin_payload is not None:
             stdin_bytes = stdin_payload.encode("utf-8") if isinstance(stdin_payload, str) else bytes(stdin_payload)
@@ -521,6 +526,11 @@ class LocalDockerSandbox:
             docker_cmd.append("-it")
         elif stdin_bytes is not None:
             docker_cmd.append("-i")
+        if workdir:
+            docker_cmd.extend(["-w", str(workdir)])
+        if isinstance(env, dict):
+            for key, value in env.items():
+                docker_cmd.extend(["-e", f"{key}={value}"])
         docker_cmd.append(self.container_name)
         docker_cmd.extend(cmd)
 
