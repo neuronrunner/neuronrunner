@@ -285,6 +285,37 @@ interface ChatState {
 
 // ── Tool call helpers (archived - backend now handles tool execution) ──
 
+/**
+ * Whether the server is still running a request after its SSE stream broke.
+ *
+ * Generation runs in a server-side worker that outlives the browser's connection, so a dropped stream
+ * (network blip, proxy timeout, sleeping laptop) does not mean the agent stopped. Retries for a while in
+ * case the network itself is still down; returns false only when the server says the request is over
+ * (or can never be reached).
+ */
+const isRequestStillRunning = async (requestId: string, token: string): Promise<boolean> => {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    try {
+      const res = await fetch(`${env.API_URL}/requests/${requestId}/`, {
+        headers: { Authorization: `Bearer ${token}`, ...workspaceHeaders() },
+      });
+      if (!res.ok) {
+        if (res.status >= 500) continue;
+        return false;
+      }
+      const data = await res.json();
+      const status = data?.request?.status;
+      return status === "pending" || status === "processing";
+    } catch {
+      // Still offline: try again.
+    }
+  }
+  return false;
+};
+
 const useChatStore = create<ChatState>()(
   persist(
     (set, get) => ({
@@ -1094,6 +1125,8 @@ const useChatStore = create<ChatState>()(
         let returnedConversationId: string | null = null;
         let returnedRequestId: string | null = null;
         let returnedTitle: string | null = null;
+        // Set when the stream broke but the server is still generating: follow that request instead.
+        let reattachConversationId: string | null = null;
         const actualHasFiles = Boolean(actualFiles && actualFiles.length > 0);
         const attachmentLines = (actualFiles || []).map((file) => {
           const isImg = file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(file.name);
@@ -2079,6 +2112,13 @@ const useChatStore = create<ChatState>()(
           if (!isCancelAbort) {
             notifyInsufficientBalanceIfNeeded?.(e, errorMessage);
           }
+          if (!isCancelAbort && returnedRequestId && resolvedConversationId && await isRequestStillRunning(returnedRequestId, token)) {
+            // Only the connection was lost; the agent keeps working on the server. Do not show a failure
+            // (it would invite a "continue" that starts a second agent next to the first); the finally
+            // block reloads the conversation and the chat view follows the live request from there.
+            reattachConversationId = resolvedConversationId;
+            return resolvedConversationId;
+          }
           if (isCancelAbort) {
             const currentMsg = get().currentMessage;
             const hasPartial = currentMsg && (
@@ -2241,6 +2281,10 @@ const useChatStore = create<ChatState>()(
             }
           } catch (e) {
             console.error("Failed to fetch files after streaming completion:", e);
+          }
+          if (reattachConversationId && get().conversationId === reattachConversationId) {
+            // Picks up the live request (generating state, partial reply); the chat view then polls it.
+            void get().fetchConversation(reattachConversationId, { silent: true });
           }
         }
       },

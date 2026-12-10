@@ -14,6 +14,7 @@ from chat.constants import GENERATION_CANCELED_ERROR
 from chat.services import ChatService
 from chat.services.utils import async_streaming_response
 from chat.views.predict import (
+    ConversationBusy,
     _create_message_attachments,
     _create_request,
     _create_user_message,
@@ -80,7 +81,13 @@ def _handle_stateful_chat_completions(request, model_id=None):
             return Response({"error": {"message": validation_error.data.get("message"), "type": "invalid_request_error"}}, status=validation_error.status_code)
 
         # 2. Retrieve conversation and apply rollback/restore if parent_message_id is passed
-        conversation, parent_message = _setup_conversation(request)
+        try:
+            conversation, parent_message = _setup_conversation(request)
+        except ConversationBusy as exc:
+            return Response(
+                {"error": {"message": str(exc.detail), "type": "conversation_busy", "code": "conversation_busy"}},
+                status=status.HTTP_409_CONFLICT,
+            )
         if conversation.workspace_id:
             from sandbox.services.provider_keys import ensure_model_usable
             ensure_model_usable(model_obj, conversation.workspace)
