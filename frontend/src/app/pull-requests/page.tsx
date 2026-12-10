@@ -7,11 +7,9 @@ import {
   LuArrowLeft,
   LuArrowRight,
   LuCheck,
-  LuChevronDown,
-  LuChevronRight,
   LuCircleAlert,
   LuCircleCheck,
-  LuCircleDot,
+  LuCircleX,
   LuCopy,
   LuExternalLink,
   LuFileCode,
@@ -22,25 +20,44 @@ import {
   LuGitPullRequest,
   LuLoaderCircle,
   LuMessageSquare,
-  LuMilestone,
+  LuPencil,
   LuPlus,
   LuRefreshCw,
   LuSearch,
+  LuSend,
   LuServer,
   LuSparkles,
-  LuTerminal,
+  LuTrash2,
   LuUser,
   LuX,
 } from "react-icons/lu";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { toaster } from "@/components/ui/toaster";
 import { WorkspaceSidebarToggle } from "@/components/workspace-page-header";
 import { RepositoryPicker } from "@/components/git/repository-picker";
-import { BranchComparison, PullStatus, RepositoryEmptyState, RepositoryLoading, RepositoryTimestamp } from "@/components/git/repository-ui";
+import {
+  BranchComparison,
+  PullStatus,
+  RepositoryEmptyState,
+  RepositoryLoading,
+  RepositoryTimestamp,
+} from "@/components/git/repository-ui";
 import { AIResolutionStudio, type AIStudioMode } from "@/components/git/ai-resolution-studio";
 import { GitAISessionBadge } from "@/components/git/ai-session-badge";
+import { CreatePullRequestDialog } from "@/components/git/create-pull-request-dialog";
+import { PullRequestFilesViewer } from "@/components/git/pr-diff-viewer";
+import {
+  PullRequestMergeSection,
+  PullRequestReviewComposer,
+} from "@/components/git/pr-merge-and-review-controls";
+import {
+  PullRequestChecksPanel,
+  PullRequestSidebar,
+} from "@/components/git/pr-sidebar-and-checks";
 import { useWorkspaceRepositories } from "@/hooks/use-workspace-repositories";
 import useGitAISessionsStore, {
   buildGitAISessionKey,
@@ -49,26 +66,31 @@ import useGitAISessionsStore, {
   useSyncGitAISessions,
 } from "@/stores/git-ai-sessions";
 import {
+  addPullRequestComment,
+  deletePullRequestComment,
   isNoActiveVM,
+  listPullRequestReviews,
   repositoryError,
   repositoryMutation,
-  repositoryUnavailable,
   repositoryRequest,
-  type RepositoryStatus,
+  repositoryUnavailable,
+  updatePullRequest,
+  updatePullRequestComment,
   type PullRequest,
-  type PullRequestsResponse,
-  type PullRequestDetailResponse,
-  type PullRequestDetailData,
-  type PullRequestFilesResponse,
-  type PullRequestFile,
-  type PullRequestCommitsResponse,
-  type PullRequestCommit,
-  type PullRequestCommentsResponse,
-  type PullRequestComment,
-  type PullRequestChecksResponse,
   type PullRequestCheck,
+  type PullRequestChecksResponse,
+  type PullRequestComment,
+  type PullRequestCommentsResponse,
+  type PullRequestCommit,
+  type PullRequestCommitsResponse,
+  type PullRequestDetailData,
+  type PullRequestDetailResponse,
+  type PullRequestFile,
+  type PullRequestFilesResponse,
+  type PullRequestReview,
+  type PullRequestsResponse,
+  type RepositoryStatus,
 } from "@/lib/repository-api";
-import { useRouter } from "@/lib/navigation";
 import { useCloseRightPanelOnMount } from "@/hooks/use-close-right-panel";
 import { useLoadMoreOnScroll } from "@/hooks/use-load-more-on-scroll";
 import { readListCache, writeListCache } from "@/lib/list-cache";
@@ -83,16 +105,16 @@ interface PullCounts {
   open: number;
   closed: number;
 }
-const pullsCacheKey = (uuid?: string, path?: string, filter?: string) => (uuid && path ? `pr:${uuid}:${path}:${filter}` : null);
-const countsCacheKey = (uuid?: string, path?: string) => (uuid && path ? `pr-counts:${uuid}:${path}` : null);
+const pullsCacheKey = (uuid?: string, path?: string, filter?: string) =>
+  uuid && path ? `pr:${uuid}:${path}:${filter}` : null;
+const countsCacheKey = (uuid?: string, path?: string) =>
+  uuid && path ? `pr-counts:${uuid}:${path}` : null;
 
 export default function PullRequestsPage() {
   const { t } = useTranslation("git");
-  const router = useRouter();
   useCloseRightPanelOnMount();
   const browser = useWorkspaceRepositories();
   const removeRepository = browser.removeRepository;
-  const isSplit = useWorkspaceTabsStore((state) => state.isSplit);
   const vms: Array<{ uuid: string; name: string; status: string }> = [];
   const selectVM = async (_uuid: string) => {};
   const setCreateModalOpen = (_open: boolean) => {};
@@ -108,6 +130,7 @@ export default function PullRequestsPage() {
   const targetPrNumber = Number.isFinite(parsedUrlPr) && parsedUrlPr > 0 ? parsedUrlPr : null;
 
   const [filter, setFilter] = useState<"open" | "closed">(urlFilter);
+  const [draftFilter, setDraftFilter] = useState<"all" | "ready" | "draft">("all");
   const initialKey = pullsCacheKey(browser.uuid, browser.repository?.path, urlFilter);
   const initialCache = readListCache<PullsCache>(initialKey);
   const [pulls, setPulls] = useState<PullRequest[]>(initialCache?.pulls ?? []);
@@ -121,6 +144,12 @@ export default function PullRequestsPage() {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<PullRequest | null>(null);
   const [dataLoaded, setDataLoaded] = useState(Boolean(initialCache));
+  const [createPrOpen, setCreatePrOpen] = useState(false);
+  const [createPrSeed, setCreatePrSeed] = useState<{
+    head?: string;
+    title?: string;
+    body?: string;
+  }>({});
   const [counts, setCounts] = useState<PullCounts | null>(
     readListCache<PullCounts>(countsCacheKey(browser.uuid, browser.repository?.path)) ?? null
   );
@@ -137,6 +166,24 @@ export default function PullRequestsPage() {
   const aiSessions = useGitAISessionsStore((state) => state.sessions);
 
   useSyncGitAISessions(repoKey || undefined);
+
+  // Support deep-link ?newPr=1&head=branch&title=...&body=... (e.g. from IssueDetail)
+  useEffect(() => {
+    if (searchParams.get("newPr") === "1" && browser.uuid && path && browser.repository?.github_repository) {
+      setCreatePrSeed({
+        head: searchParams.get("head") || undefined,
+        title: searchParams.get("title") || undefined,
+        body: searchParams.get("body") || undefined,
+      });
+      setCreatePrOpen(true);
+      const cleaned = new URLSearchParams(searchParams);
+      cleaned.delete("newPr");
+      cleaned.delete("head");
+      cleaned.delete("title");
+      cleaned.delete("body");
+      setSearchParams(cleaned, { replace: true });
+    }
+  }, [searchParams, setSearchParams, browser.uuid, path, browser.repository?.github_repository]);
 
   const selectPull = useCallback(
     (pull: PullRequest | null, nextState?: "open" | "closed") => {
@@ -157,7 +204,6 @@ export default function PullRequestsPage() {
     [filter, searchParams, setSearchParams]
   );
 
-  // Sync filter & selected when user navigates with browser back/forward buttons
   useEffect(() => {
     if (urlState === "open" || urlState === "closed") {
       setFilter(urlState);
@@ -191,8 +237,7 @@ export default function PullRequestsPage() {
       setDataLoaded(false);
       return;
     }
-    // Entering another view (page, repo or tab): paint its last result at once and refresh behind it;
-    // with nothing cached, drop the previous view's rows so they are never shown under the wrong tab.
+
     const cacheKey = pullsCacheKey(browser.uuid, path, filter);
     if (viewKeyRef.current !== cacheKey) {
       viewKeyRef.current = cacheKey;
@@ -243,7 +288,6 @@ export default function PullRequestsPage() {
     removeRepository,
   ]);
 
-  // Restore selected PR from URL param (?pr=123) on page load/reload
   useEffect(() => {
     if (!targetPrNumber) return;
     if (selected?.number === targetPrNumber) return;
@@ -267,9 +311,7 @@ export default function PullRequestsPage() {
           setSelected(res.pull_request);
         }
       })
-      .catch(() => {
-        // Leave unselected if PR cannot be resolved
-      });
+      .catch(() => {});
     return () => controller.abort();
   }, [
     targetPrNumber,
@@ -281,7 +323,6 @@ export default function PullRequestsPage() {
     browser.repository?.github_repository,
   ]);
 
-  // Totals for the Open/Closed badges (cached; failures just leave the badges out).
   useEffect(() => {
     const key = countsCacheKey(browser.uuid, path);
     if (!key || !browser.uuid || !browser.repository?.github_repository) {
@@ -290,7 +331,12 @@ export default function PullRequestsPage() {
     }
     setCounts(readListCache<PullCounts>(key) ?? null);
     const controller = new AbortController();
-    repositoryRequest<{ counts?: PullCounts }>(browser.uuid, "github/pull-requests/counts", { path }, controller.signal)
+    repositoryRequest<{ counts?: PullCounts }>(
+      browser.uuid,
+      "github/pull-requests/counts",
+      { path },
+      controller.signal
+    )
       .then((response) => {
         if (controller.signal.aborted || !response.counts) return;
         setCounts(response.counts);
@@ -300,11 +346,17 @@ export default function PullRequestsPage() {
     return () => controller.abort();
   }, [browser.uuid, path, browser.repository?.github_repository, revision]);
 
-  // Next page. Deliberately not tied to an effect cleanup: toggling `loadingMore` must never cancel
-  // (and so re-send) the request it just started.
   const loadMore = useCallback(async () => {
     const uuid = browser.uuid;
-    if (loadMoreInFlight.current || !hasNext || !isVMRunning || !uuid || !path || !browser.repository?.github_repository) return;
+    if (
+      loadMoreInFlight.current ||
+      !hasNext ||
+      !isVMRunning ||
+      !uuid ||
+      !path ||
+      !browser.repository?.github_repository
+    )
+      return;
     const generation = generationRef.current;
     const nextPage = page + 1;
     loadMoreInFlight.current = true;
@@ -317,7 +369,7 @@ export default function PullRequestsPage() {
         page: nextPage,
         per_page: 30,
       });
-      if (generationRef.current !== generation) return; // the list was reloaded or switched meanwhile
+      if (generationRef.current !== generation) return;
       setPulls((prev) => {
         const existing = new Set(prev.map((p) => p.number));
         return [...prev, ...(response.pull_requests || []).filter((p) => !existing.has(p.number))];
@@ -332,7 +384,16 @@ export default function PullRequestsPage() {
       loadMoreInFlight.current = false;
       setLoadingMore(false);
     }
-  }, [browser.uuid, path, browser.repository?.github_repository, isVMRunning, hasNext, page, filter, removeRepository]);
+  }, [
+    browser.uuid,
+    path,
+    browser.repository?.github_repository,
+    isVMRunning,
+    hasNext,
+    page,
+    filter,
+    removeRepository,
+  ]);
 
   useLoadMoreOnScroll({
     enabled: hasNext && !loading && !loadingMore && !loadMoreError && !selected,
@@ -343,8 +404,14 @@ export default function PullRequestsPage() {
   });
 
   const filteredPulls = pulls.filter((pull) => {
+    if (filter === "open") {
+      const isDraft = pull.state === "draft" || Boolean(pull.draft);
+      if (draftFilter === "draft" && !isDraft) return false;
+      if (draftFilter === "ready" && isDraft) return false;
+    }
     const labelNames = (pull.labels || []).map((l) => l.name).join(" ");
-    const searchTarget = `${pull.title} #${pull.number} ${pull.author} ${pull.head} ${pull.base} ${labelNames}`.toLocaleLowerCase();
+    const searchTarget =
+      `${pull.title} #${pull.number} ${pull.author} ${pull.head} ${pull.base} ${labelNames}`.toLocaleLowerCase();
     return searchTarget.includes(query.trim().toLocaleLowerCase());
   });
 
@@ -366,6 +433,8 @@ export default function PullRequestsPage() {
     else store.openGitTab();
   };
 
+  const canCreatePr = Boolean(isVMRunning && browser.uuid && path && browser.repository?.github_repository);
+
   return (
     <main className="workspace-page relative flex h-full min-h-0 min-w-0 flex-col bg-background">
       <WorkspaceSidebarToggle label={t("common.openSidebar")} />
@@ -382,17 +451,31 @@ export default function PullRequestsPage() {
                 {t("pullRequests.subtitle")}
               </p>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={refreshing || !isVMRunning}
-              onClick={refresh}
-              aria-label={t("pullRequests.refreshAriaLabel")}
-              className="mt-1 shrink-0 rounded-lg"
-            >
-              <LuRefreshCw className={cn(refreshing && "animate-spin")} />
-              <span className="hidden sm:inline">{t("common.refresh")}</span>
-            </Button>
+            <div className="mt-1 flex shrink-0 items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={refreshing || !isVMRunning}
+                onClick={refresh}
+                aria-label={t("pullRequests.refreshAriaLabel")}
+                className="rounded-lg"
+              >
+                <LuRefreshCw className={cn(refreshing && "animate-spin")} />
+                <span className="hidden sm:inline">{t("common.refresh")}</span>
+              </Button>
+              <Button
+                size="sm"
+                disabled={!canCreatePr}
+                onClick={() => {
+                  setCreatePrSeed({});
+                  setCreatePrOpen(true);
+                }}
+                className="rounded-lg"
+              >
+                <LuPlus />
+                <span className="hidden sm:inline">{t("pullRequests.newPrBtn")}</span>
+              </Button>
+            </div>
           </div>
 
           {!isVMRunning ? (
@@ -409,7 +492,9 @@ export default function PullRequestsPage() {
                 )}
               </span>
               <h3 className="text-sm font-semibold">
-                {isVMStarting ? t("common.startingVm", { name: selectedVM?.name || "" }) : t("pullRequests.vmSelectTitle")}
+                {isVMStarting
+                  ? t("common.startingVm", { name: selectedVM?.name || "" })
+                  : t("pullRequests.vmSelectTitle")}
               </h3>
               <p className="mt-2 max-w-sm text-xs leading-relaxed text-muted-foreground">
                 {isVMStarting
@@ -432,11 +517,7 @@ export default function PullRequestsPage() {
                       <span>{t("common.connectVm", { name: vm.name })}</span>
                     </Button>
                   ))}
-                  <Button
-                    size="sm"
-                    onClick={() => setCreateModalOpen(true)}
-                    className="gap-1.5 text-xs"
-                  >
+                  <Button size="sm" onClick={() => setCreateModalOpen(true)} className="gap-1.5 text-xs">
                     <LuPlus className="h-3.5 w-3.5" />
                     <span>{t("common.createMachine")}</span>
                   </Button>
@@ -451,23 +532,12 @@ export default function PullRequestsPage() {
                   style={{ animationDelay: "90ms" }}
                 >
                   <div className="min-w-0 flex-1 sm:max-w-sm">
-                    <RepositoryPicker
-                      repositories={browser.repositories}
-                      value={path}
-                      onChange={changeRepository}
-                    />
+                    <RepositoryPicker repositories={browser.repositories} value={path} onChange={changeRepository} />
                   </div>
                   {browser.repository?.github_repository && (
-                    <a
-                      href={`https://github.com/${browser.repository.github_repository}/pulls`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                      aria-label={t("pullRequests.viewOnGithubAriaLabel")}
-                    >
-                      <span className="hidden sm:inline">{t("common.viewOnGithub")}</span>
-                      <LuExternalLink className="h-3.5 w-3.5" />
-                    </a>
+                    <span className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-muted/50 px-2.5 py-1 font-mono text-xs text-muted-foreground">
+                      {browser.repository.github_repository}
+                    </span>
                   )}
                 </div>
               )}
@@ -512,277 +582,356 @@ export default function PullRequestsPage() {
                     {t("common.openGit")}
                   </Button>
                 </RepositoryEmptyState>
-              ) : browser.repository && (
-                <>
-                  {!selected && (
-                    <div className="workspace-page-enter space-y-3" style={{ animationDelay: "130ms" }}>
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div
-                          className="inline-flex gap-1 rounded-lg border border-border bg-muted/40 p-1"
-                          role="group"
-                          aria-label={t("pullRequests.statusFilterAriaLabel")}
-                        >
-                          {(["open", "closed"] as const).map((state) => (
-                            <button
-                              key={state}
-                              type="button"
-                              aria-pressed={filter === state}
-                              onClick={() => {
-                                setFilter(state);
-                                setQuery("");
-                                selectPull(null, state);
-                              }}
-                              className={cn(
-                                "inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-colors",
-                                filter === state
-                                  ? "bg-card text-foreground shadow-sm"
-                                  : "text-muted-foreground hover:text-foreground"
-                              )}
+              ) : (
+                browser.repository && (
+                  <>
+                    {!selected && (
+                      <div className="workspace-page-enter space-y-3" style={{ animationDelay: "130ms" }}>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <div
+                              className="inline-flex gap-1 rounded-lg border border-border bg-muted/40 p-1"
+                              role="group"
+                              aria-label={t("pullRequests.statusFilterAriaLabel")}
                             >
-                              <LuGitPullRequest
-                                aria-hidden
-                                className={cn(
-                                  "h-3.5 w-3.5",
-                                  filter === state &&
-                                    (state === "open"
-                                      ? "text-emerald-600 dark:text-emerald-400"
-                                      : "text-violet-600 dark:text-violet-400")
-                                )}
-                              />
-                              {state === "open" ? t("status.open") : t("status.closed")}
-                              {counts && (
-                                <span className="rounded-full bg-muted-foreground/15 px-1.5 py-px text-[10px] font-semibold tabular-nums text-muted-foreground">
-                                  {counts[state]}
-                                </span>
-                              )}
-                            </button>
-                          ))}
-                        </div>
-                        <div className="relative w-full sm:w-64">
-                          <LuSearch
-                            aria-hidden
-                            className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-                          />
-                          <input
-                            value={query}
-                            onChange={(event) => setQuery(event.target.value)}
-                            aria-label={t("pullRequests.searchPlaceholder")}
-                            placeholder={t("pullRequests.searchPlaceholder")}
-                            className="h-9 w-full rounded-lg border border-border bg-card pl-9 pr-9 text-xs outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
-                          />
-                          {query && (
-                            <button
-                              type="button"
-                              aria-label={t("common.clearSearch")}
-                              onClick={() => setQuery("")}
-                              className="absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-muted-foreground hover:bg-muted"
-                            >
-                              <LuX className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      {dataLoaded && !loading && !error && (
-                        <p aria-live="polite" className="text-[11px] text-muted-foreground">
-                          {query.trim()
-                            ? t("common.matchingCount", { count: filteredPulls.length })
-                            : `${filter === "open" ? (pulls.length === 1 ? t("pullRequests.countOpenOne", { count: pulls.length }) : t("pullRequests.countOpenOther", { count: pulls.length })) : (pulls.length === 1 ? t("pullRequests.countClosedOne", { count: pulls.length }) : t("pullRequests.countClosedOther", { count: pulls.length }))}${hasNext ? t("common.scrollForMoreSuffix") : ""}`}
-                          {filter === "closed" && <span>{t("pullRequests.includesMerged")}</span>}
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  {loading && !selected && !dataLoaded ? (
-                    <RepositoryLoading label={t("pullRequests.loading")} />
-                  ) : !error && (dataLoaded || Boolean(selected)) && (
-                    <div className="workspace-page-enter" style={{ animationDelay: "170ms" }}>
-                      {selected ? (
-                        <PullRequestDetail
-                          pull={selected}
-                          vmUuid={browser.uuid}
-                          repoPath={path}
-                          repoKey={repoKey}
-                          repoName={browser.repository?.github_repository || browser.repository?.name || t("common.repositoryFallback")}
-                          onBack={() => selectPull(null)}
-                        />
-                      ) : !filteredPulls.length ? (
-                        <RepositoryEmptyState
-                          title={query.trim() ? t("pullRequests.noMatchingTitle") : filter === "open" ? t("pullRequests.noOpenTitle") : t("pullRequests.noClosedTitle")}
-                          description={
-                            query.trim()
-                              ? t("pullRequests.noMatchingDesc")
-                              : filter === "open"
-                                ? t("pullRequests.noOpenDesc")
-                                : t("pullRequests.noClosedDesc")
-                          }
-                        >
-                          {query.trim() && (
-                            <Button variant="outline" size="sm" onClick={() => setQuery("")}>
-                              {t("common.clearSearch")}
-                            </Button>
-                          )}
-                        </RepositoryEmptyState>
-                      ) : (
-                        <ul className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
-                          {filteredPulls.map((pull) => {
-                            const aiSession = repoKey
-                              ? aiSessions[buildGitAISessionKey("pr", repoKey, pull.number)]
-                              : undefined;
-                            return (
-                            <li key={pull.number}>
-                              <button
-                                type="button"
-                                onClick={() => selectPull(pull)}
-                                className="group relative flex w-full min-w-0 items-start gap-3 px-4 py-4 text-left transition-colors before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-indigo-500 before:opacity-0 before:transition-opacity hover:bg-muted/40 hover:before:opacity-100 focus-visible:bg-muted/40 focus-visible:before:opacity-100 focus-visible:outline-offset-[-2px] sm:gap-4 sm:px-5"
-                              >
-                                <span
+                              {(["open", "closed"] as const).map((state) => (
+                                <button
+                                  key={state}
+                                  type="button"
+                                  aria-pressed={filter === state}
+                                  onClick={() => {
+                                    setFilter(state);
+                                    setQuery("");
+                                    selectPull(null, state);
+                                  }}
                                   className={cn(
-                                    "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl",
-                                    pull.state === "open"
-                                      ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                                      : pull.state === "merged"
-                                        ? "bg-violet-500/10 text-violet-600 dark:text-violet-400"
-                                        : "bg-muted text-muted-foreground"
+                                    "inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-colors",
+                                    filter === state
+                                      ? "bg-card text-foreground shadow-sm"
+                                      : "text-muted-foreground hover:text-foreground"
                                   )}
                                 >
-                                  {pull.state === "merged" ? (
-                                    <LuGitMerge aria-hidden className="h-4 w-4" />
-                                  ) : (
-                                    <LuGitPullRequest aria-hidden className="h-4 w-4" />
-                                  )}
-                                </span>
-                                <span className="min-w-0 flex-1">
-                                  <span className="line-clamp-2 break-words text-sm font-semibold leading-6 transition-colors group-hover:text-primary">
-                                    {pull.title}
-                                  </span>
-                                  <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
-                                    <span className="font-mono font-medium">#{pull.number}</span>
-                                    <span className="inline-flex items-center gap-1.5 break-all">
-                                      {pull.author_avatar ? (
-                                        <img
-                                          src={pull.author_avatar}
-                                          alt={pull.author}
-                                          className="h-3.5 w-3.5 rounded-full object-cover"
-                                          loading="lazy"
-                                        />
-                                      ) : null}
-                                      {t("common.byAuthor", { author: pull.author || t("common.unknownAuthor") })}
-                                    </span>
-                                    <span className="text-muted-foreground/50" aria-hidden>
-                                      ·
-                                    </span>
-                                    <RepositoryTimestamp value={pull.updated_at} prefix={t("timestamps.updatedPrefix")} />
-                                  </span>
-
-                                  <span className="mt-2.5 block">
-                                    <BranchComparison head={pull.head} base={pull.base} />
-                                  </span>
-
-                                  {pull.labels && pull.labels.length > 0 && (
-                                    <span className="mt-2.5 flex flex-wrap gap-1.5">
-                                      {pull.labels.map((label) => (
-                                        <span
-                                          key={label.name}
-                                          className="inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-medium border"
-                                          style={{
-                                            backgroundColor: `#${label.color}15`,
-                                            borderColor: `#${label.color}35`,
-                                            color: `#${label.color}`,
-                                          }}
-                                        >
-                                          {label.name}
-                                        </span>
-                                      ))}
-                                    </span>
-                                  )}
-
-                                  <span className="mt-2 flex flex-wrap items-center gap-2 sm:hidden">
-                                    <PullStatus state={pull.state} />
-                                    <GitAISessionBadge session={aiSession} />
-                                  </span>
-                                </span>
-
-                                <div className="hidden sm:flex items-center gap-3 shrink-0 pt-1">
-                                  {pull.assignees && pull.assignees.length > 0 && (
-                                    <div className="flex -space-x-1.5 overflow-hidden">
-                                      {pull.assignees.slice(0, 3).map((assignee) => (
-                                        <img
-                                          key={assignee.login}
-                                          src={assignee.avatar_url}
-                                          alt={assignee.login}
-                                          title={t("common.assignedTo", { login: assignee.login })}
-                                          className="inline-block h-5 w-5 rounded-full ring-2 ring-background object-cover"
-                                          loading="lazy"
-                                        />
-                                      ))}
-                                    </div>
-                                  )}
-
-                                  {typeof pull.comments === "number" && pull.comments > 0 && (
-                                    <span
-                                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground shrink-0"
-                                      title={t("common.commentsCount", { count: pull.comments })}
-                                    >
-                                      <LuMessageSquare className="h-3.5 w-3.5" />
-                                      <span>{pull.comments}</span>
-                                    </span>
-                                  )}
-
-                                  <GitAISessionBadge session={aiSession} />
-                                  <PullStatus state={pull.state} />
-                                  <LuArrowRight
+                                  <LuGitPullRequest
                                     aria-hidden
-                                    className="h-4 w-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+                                    className={cn(
+                                      "h-3.5 w-3.5",
+                                      filter === state &&
+                                        (state === "open"
+                                          ? "text-emerald-600 dark:text-emerald-400"
+                                          : "text-violet-600 dark:text-violet-400")
+                                    )}
                                   />
-                                </div>
-                              </button>
-                            </li>
-                            );
-                          })}
-                        </ul>
-                      )}
-
-                      {!selected && hasNext && (
-                        <div
-                          ref={loadMoreRef}
-                          className="flex min-h-12 items-center justify-center gap-2 border-t border-border/40 py-4 text-xs text-muted-foreground"
-                        >
-                          {loadMoreError ? (
-                            <div role="alert" className="text-center">
-                              <p className="text-xs text-destructive">{loadMoreError}</p>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => setLoadMoreError(null)}
-                                className="mt-2 text-xs"
-                              >
-                                {t("common.retryLoadingMore")}
-                              </Button>
+                                  {state === "open" ? t("status.open") : t("status.closed")}
+                                  {counts && (
+                                    <span className="rounded-full bg-muted-foreground/15 px-1.5 py-px text-[10px] font-semibold tabular-nums text-muted-foreground">
+                                      {counts[state]}
+                                    </span>
+                                  )}
+                                </button>
+                              ))}
                             </div>
-                          ) : (
-                            <span role="status" className="inline-flex items-center gap-2">
-                              {loadingMore && (
-                                <LuLoaderCircle aria-hidden className="h-4 w-4 animate-spin text-muted-foreground" />
+
+                            {filter === "open" && (
+                              <div className="inline-flex gap-0.5 rounded-lg border border-border bg-muted/30 p-1">
+                                {(["all", "ready", "draft"] as const).map((df) => (
+                                  <button
+                                    key={df}
+                                    type="button"
+                                    onClick={() => setDraftFilter(df)}
+                                    className={cn(
+                                      "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
+                                      draftFilter === df
+                                        ? "bg-card text-foreground shadow-sm"
+                                        : "text-muted-foreground hover:text-foreground"
+                                    )}
+                                  >
+                                    {t(`pullRequests.draftFilter.${df}`)}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="relative w-full sm:w-64">
+                            <LuSearch
+                              aria-hidden
+                              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                            />
+                            <input
+                              value={query}
+                              onChange={(event) => setQuery(event.target.value)}
+                              aria-label={t("pullRequests.searchPlaceholder")}
+                              placeholder={t("pullRequests.searchPlaceholder")}
+                              className="h-9 w-full rounded-lg border border-border bg-card pl-9 pr-9 text-xs outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+                            />
+                            {query && (
+                              <button
+                                type="button"
+                                aria-label={t("common.clearSearch")}
+                                onClick={() => setQuery("")}
+                                className="absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-muted-foreground hover:bg-muted"
+                              >
+                                <LuX className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {dataLoaded && !loading && !error && (
+                          <p aria-live="polite" className="text-[11px] text-muted-foreground">
+                            {query.trim() || draftFilter !== "all"
+                              ? t("common.matchingCount", { count: filteredPulls.length })
+                              : `${filter === "open" ? (pulls.length === 1 ? t("pullRequests.countOpenOne", { count: pulls.length }) : t("pullRequests.countOpenOther", { count: pulls.length })) : pulls.length === 1 ? t("pullRequests.countClosedOne", { count: pulls.length }) : t("pullRequests.countClosedOther", { count: pulls.length })}${hasNext ? t("common.scrollForMoreSuffix") : ""}`}
+                            {filter === "closed" && <span>{t("pullRequests.includesMerged")}</span>}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {loading && !selected && !dataLoaded ? (
+                      <RepositoryLoading label={t("pullRequests.loading")} />
+                    ) : (
+                      !error &&
+                      (dataLoaded || Boolean(selected)) && (
+                        <div className="workspace-page-enter" style={{ animationDelay: "170ms" }}>
+                          {selected ? (
+                            <PullRequestDetail
+                              pull={selected}
+                              vmUuid={browser.uuid}
+                              repoPath={path}
+                              repoKey={repoKey}
+                              repoName={
+                                browser.repository?.github_repository ||
+                                browser.repository?.name ||
+                                t("common.repositoryFallback")
+                              }
+                              onBack={() => selectPull(null)}
+                              onListRefresh={refresh}
+                            />
+                          ) : !filteredPulls.length ? (
+                            <RepositoryEmptyState
+                              title={
+                                query.trim()
+                                  ? t("pullRequests.noMatchingTitle")
+                                  : filter === "open"
+                                    ? t("pullRequests.noOpenTitle")
+                                    : t("pullRequests.noClosedTitle")
+                              }
+                              description={
+                                query.trim()
+                                  ? t("pullRequests.noMatchingDesc")
+                                  : filter === "open"
+                                    ? t("pullRequests.noOpenDesc")
+                                    : t("pullRequests.noClosedDesc")
+                              }
+                            >
+                              {query.trim() ? (
+                                <Button variant="outline" size="sm" onClick={() => setQuery("")}>
+                                  {t("common.clearSearch")}
+                                </Button>
+                              ) : (
+                                filter === "open" &&
+                                canCreatePr && (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => {
+                                      setCreatePrSeed({});
+                                      setCreatePrOpen(true);
+                                    }}
+                                  >
+                                    <LuPlus />
+                                    {t("pullRequests.newPrBtn")}
+                                  </Button>
+                                )
                               )}
-                              {loadingMore ? t("pullRequests.loadingMore") : t("pullRequests.scrollForMore")}
-                            </span>
+                            </RepositoryEmptyState>
+                          ) : (
+                            <ul className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
+                              {filteredPulls.map((pull) => {
+                                const aiSession = repoKey
+                                  ? aiSessions[buildGitAISessionKey("pr", repoKey, pull.number)]
+                                  : undefined;
+                                return (
+                                  <li key={pull.number}>
+                                    <button
+                                      type="button"
+                                      onClick={() => selectPull(pull)}
+                                      className="group relative flex w-full min-w-0 items-start gap-3 px-4 py-4 text-left transition-colors before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-indigo-500 before:opacity-0 before:transition-opacity hover:bg-muted/40 hover:before:opacity-100 focus-visible:bg-muted/40 focus-visible:before:opacity-100 focus-visible:outline-offset-[-2px] sm:gap-4 sm:px-5"
+                                    >
+                                      <span
+                                        className={cn(
+                                          "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl",
+                                          pull.state === "open"
+                                            ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                                            : pull.state === "merged"
+                                              ? "bg-violet-500/10 text-violet-600 dark:text-violet-400"
+                                              : "bg-muted text-muted-foreground"
+                                        )}
+                                      >
+                                        {pull.state === "merged" ? (
+                                          <LuGitMerge aria-hidden className="h-4 w-4" />
+                                        ) : (
+                                          <LuGitPullRequest aria-hidden className="h-4 w-4" />
+                                        )}
+                                      </span>
+                                      <span className="min-w-0 flex-1">
+                                        <span className="line-clamp-2 break-words text-sm font-semibold leading-6 transition-colors group-hover:text-primary">
+                                          {pull.title}
+                                        </span>
+                                        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                                          <span className="font-mono font-medium">#{pull.number}</span>
+                                          <span className="inline-flex items-center gap-1.5 break-all">
+                                            {pull.author_avatar ? (
+                                              <img
+                                                src={pull.author_avatar}
+                                                alt={pull.author}
+                                                className="h-3.5 w-3.5 rounded-full object-cover"
+                                                loading="lazy"
+                                              />
+                                            ) : null}
+                                            {t("common.byAuthor", {
+                                              author: pull.author || t("common.unknownAuthor"),
+                                            })}
+                                          </span>
+                                          <span className="text-muted-foreground/50" aria-hidden>
+                                            ·
+                                          </span>
+                                          <RepositoryTimestamp
+                                            value={pull.updated_at}
+                                            prefix={t("timestamps.updatedPrefix")}
+                                          />
+                                        </span>
+
+                                        <span className="mt-2.5 block">
+                                          <BranchComparison head={pull.head} base={pull.base} />
+                                        </span>
+
+                                        {pull.labels && pull.labels.length > 0 && (
+                                          <span className="mt-2.5 flex flex-wrap gap-1.5">
+                                            {pull.labels.map((label) => (
+                                              <span
+                                                key={label.name}
+                                                className="inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-medium"
+                                                style={{
+                                                  backgroundColor: `#${label.color}15`,
+                                                  borderColor: `#${label.color}35`,
+                                                  color: `#${label.color}`,
+                                                }}
+                                              >
+                                                {label.name}
+                                              </span>
+                                            ))}
+                                          </span>
+                                        )}
+
+                                        <span className="mt-2 flex flex-wrap items-center gap-2 sm:hidden">
+                                          <PullStatus state={pull.state} />
+                                          <GitAISessionBadge session={aiSession} />
+                                        </span>
+                                      </span>
+
+                                      <div className="hidden shrink-0 items-center gap-3 pt-1 sm:flex">
+                                        {pull.assignees && pull.assignees.length > 0 && (
+                                          <div className="flex -space-x-1.5 overflow-hidden">
+                                            {pull.assignees.slice(0, 3).map((assignee) => (
+                                              <img
+                                                key={assignee.login}
+                                                src={assignee.avatar_url}
+                                                alt={assignee.login}
+                                                title={t("common.assignedTo", { login: assignee.login })}
+                                                className="inline-block h-5 w-5 rounded-full object-cover ring-2 ring-background"
+                                                loading="lazy"
+                                              />
+                                            ))}
+                                          </div>
+                                        )}
+
+                                        {typeof pull.comments === "number" && pull.comments > 0 && (
+                                          <span
+                                            className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+                                            title={t("common.commentsCount", { count: pull.comments })}
+                                          >
+                                            <LuMessageSquare className="h-3.5 w-3.5" />
+                                            <span>{pull.comments}</span>
+                                          </span>
+                                        )}
+
+                                        <GitAISessionBadge session={aiSession} />
+                                        <PullStatus state={pull.state} />
+                                        <LuArrowRight
+                                          aria-hidden
+                                          className="h-4 w-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+                                        />
+                                      </div>
+                                    </button>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+
+                          {!selected && hasNext && (
+                            <div
+                              ref={loadMoreRef}
+                              className="flex min-h-12 items-center justify-center gap-2 border-t border-border/40 py-4 text-xs text-muted-foreground"
+                            >
+                              {loadMoreError ? (
+                                <div role="alert" className="text-center">
+                                  <p className="text-xs text-destructive">{loadMoreError}</p>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setLoadMoreError(null)}
+                                    className="mt-2 text-xs"
+                                  >
+                                    {t("common.retryLoadingMore")}
+                                  </Button>
+                                </div>
+                              ) : (
+                                <span role="status" className="inline-flex items-center gap-2">
+                                  {loadingMore && (
+                                    <LuLoaderCircle aria-hidden className="h-4 w-4 animate-spin text-muted-foreground" />
+                                  )}
+                                  {loadingMore ? t("pullRequests.loadingMore") : t("pullRequests.scrollForMore")}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {!selected && !hasNext && pulls.length > 5 && (
+                            <p className="py-4 text-center text-xs text-muted-foreground/60">
+                              {filter === "open"
+                                ? t("pullRequests.allOpenLoaded")
+                                : t("pullRequests.allClosedLoaded")}
+                            </p>
                           )}
                         </div>
-                      )}
-                      {!selected && !hasNext && pulls.length > 5 && (
-                        <p className="py-4 text-center text-xs text-muted-foreground/60">
-                          {filter === "open" ? t("pullRequests.allOpenLoaded") : t("pullRequests.allClosedLoaded")}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </>
+                      )
+                    )}
+                  </>
+                )
               )}
             </>
           )}
         </div>
       </div>
+
+      {canCreatePr && browser.uuid && path && (
+        <CreatePullRequestDialog
+          open={createPrOpen}
+          onOpenChange={setCreatePrOpen}
+          vmUuid={browser.uuid}
+          repoPath={path}
+          repoName={browser.repository?.github_repository || browser.repository?.name || ""}
+          initialHead={createPrSeed.head}
+          initialTitle={createPrSeed.title}
+          initialBody={createPrSeed.body}
+          onCreated={(pr) => {
+            refresh();
+            selectPull(pr, "open");
+          }}
+        />
+      )}
     </main>
   );
 }
@@ -794,6 +943,7 @@ function PullRequestDetail({
   repoKey,
   repoName,
   onBack,
+  onListRefresh,
 }: {
   pull: PullRequest;
   vmUuid?: string;
@@ -801,8 +951,9 @@ function PullRequestDetail({
   repoKey: string;
   repoName: string;
   onBack: () => void;
+  onListRefresh: () => void;
 }) {
-  const { t, i18n } = useTranslation("git");
+  const { t } = useTranslation("git");
   const [activeTab, setActiveTab] = useState<"overview" | "files" | "commits" | "checks">("overview");
   const [checkingOut, setCheckingOut] = useState(false);
   const [detailRefreshTick, setDetailRefreshTick] = useState(0);
@@ -813,9 +964,13 @@ function PullRequestDetail({
   const activeMode = aiSession?.mode || null;
   const isGeneratingAi = isGitAISessionActiveStatus(aiSession?.status);
 
-  // Detailed info
+  // Detailed info & inline edit
   const [detail, setDetail] = useState<PullRequestDetailData | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [editingPr, setEditingPr] = useState(false);
+  const [draftPrTitle, setDraftPrTitle] = useState("");
+  const [draftPrBody, setDraftPrBody] = useState("");
+  const [previewPrBody, setPreviewPrBody] = useState(false);
+  const [savingPr, setSavingPr] = useState(false);
 
   // Files
   const [files, setFiles] = useState<PullRequestFile[]>([]);
@@ -828,10 +983,17 @@ function PullRequestDetail({
   const [loadingCommits, setLoadingCommits] = useState(false);
   const [commitsError, setCommitsError] = useState<string | null>(null);
 
-  // Comments
+  // Comments & Reviews
   const [comments, setComments] = useState<PullRequestComment[]>([]);
   const [loadingComments, setLoadingComments] = useState(false);
   const [commentsError, setCommentsError] = useState<string | null>(null);
+  const [reviews, setReviews] = useState<PullRequestReview[]>([]);
+  const [newCommentBody, setNewCommentBody] = useState("");
+  const [newCommentPreview, setNewCommentPreview] = useState(false);
+  const [postingComment, setPostingComment] = useState(false);
+  const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
+  const [editingCommentBody, setEditingCommentBody] = useState("");
+  const [savingCommentEdit, setSavingCommentEdit] = useState(false);
 
   // Checks
   const [checks, setChecks] = useState<PullRequestCheck[]>([]);
@@ -841,15 +1003,15 @@ function PullRequestDetail({
   // Copy states
   const [copiedBranch, setCopiedBranch] = useState(false);
   const [copiedSha, setCopiedSha] = useState<string | null>(null);
-  const [copiedFileDiff, setCopiedFileDiff] = useState<string | null>(null);
 
-  // Clear per-PR detail state only (persisted AI sessions live in useGitAISessionsStore)
+  const refreshAllDetail = useCallback(() => {
+    setDetailRefreshTick((v) => v + 1);
+    onListRefresh();
+  }, [onListRefresh]);
 
-  // Fetch full details
   useEffect(() => {
     if (!vmUuid || !repoPath || !pull.number) return;
     const controller = new AbortController();
-    setLoadingDetail(true);
     repositoryRequest<PullRequestDetailResponse>(
       vmUuid,
       `github/pull-requests/${pull.number}`,
@@ -861,16 +1023,10 @@ function PullRequestDetail({
           setDetail(res.pull_request);
         }
       })
-      .catch(() => {
-        // Fallback gracefully to list item pull
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingDetail(false);
-      });
+      .catch(() => {});
     return () => controller.abort();
   }, [vmUuid, repoPath, pull.number, detailRefreshTick]);
 
-  // Fetch files
   useEffect(() => {
     if (!vmUuid || !repoPath || !pull.number) return;
     const controller = new AbortController();
@@ -886,7 +1042,6 @@ function PullRequestDetail({
         if (!controller.signal.aborted) {
           const list = res.files || [];
           setFiles(list);
-          // Auto-expand first 5 files by default
           const initialExpanded: Record<string, boolean> = {};
           list.slice(0, 5).forEach((f) => {
             initialExpanded[f.filename] = true;
@@ -903,7 +1058,6 @@ function PullRequestDetail({
     return () => controller.abort();
   }, [vmUuid, repoPath, pull.number, detailRefreshTick]);
 
-  // Fetch commits
   useEffect(() => {
     if (!vmUuid || !repoPath || !pull.number) return;
     const controller = new AbortController();
@@ -927,61 +1081,144 @@ function PullRequestDetail({
     return () => controller.abort();
   }, [vmUuid, repoPath, pull.number, detailRefreshTick]);
 
-  // Fetch comments
-  const fetchComments = () => {
+  const fetchCommentsAndReviews = useCallback(() => {
     if (!vmUuid || !repoPath || !pull.number) return;
-    const controller = new AbortController();
     setLoadingComments(true);
     setCommentsError(null);
-    repositoryRequest<PullRequestCommentsResponse>(
-      vmUuid,
-      `github/pull-requests/${pull.number}/comments`,
-      { path: repoPath },
-      controller.signal
-    )
-      .then((res) => {
-        if (!controller.signal.aborted) setComments(res.comments || []);
-      })
-      .catch((err) => {
-        if (!controller.signal.aborted) setCommentsError(repositoryError(err));
+    Promise.allSettled([
+      repositoryRequest<PullRequestCommentsResponse>(vmUuid, `github/pull-requests/${pull.number}/comments`, {
+        path: repoPath,
+      }),
+      listPullRequestReviews(vmUuid, pull.number, repoPath),
+    ])
+      .then(([commentsRes, reviewsRes]) => {
+        if (commentsRes.status === "fulfilled") {
+          setComments(commentsRes.value.comments || []);
+        } else {
+          setCommentsError(repositoryError(commentsRes.reason));
+        }
+        if (reviewsRes.status === "fulfilled") {
+          setReviews(reviewsRes.value.reviews || []);
+        }
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoadingComments(false);
+        setLoadingComments(false);
       });
-  };
-
-  useEffect(() => {
-    fetchComments();
   }, [vmUuid, repoPath, pull.number]);
 
-  // Fetch checks
   useEffect(() => {
+    fetchCommentsAndReviews();
+  }, [fetchCommentsAndReviews, detailRefreshTick]);
+
+  const fetchChecks = useCallback(() => {
     if (!vmUuid || !repoPath || !pull.number) return;
-    const controller = new AbortController();
     setLoadingChecks(true);
     setChecksError(null);
+    const headSha = detail?.head_sha || pull.head_sha;
     repositoryRequest<PullRequestChecksResponse>(
       vmUuid,
       `github/pull-requests/${pull.number}/checks`,
-      pull.head_sha ? { path: repoPath, ref: pull.head_sha } : { path: repoPath },
-      controller.signal
+      headSha ? { path: repoPath, ref: headSha } : { path: repoPath }
     )
       .then((res) => {
-        if (!controller.signal.aborted) setChecks(res.checks || []);
+        setChecks(res.checks || []);
       })
       .catch((err) => {
-        if (!controller.signal.aborted) setChecksError(repositoryError(err));
+        setChecksError(repositoryError(err));
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoadingChecks(false);
+        setLoadingChecks(false);
       });
-    return () => controller.abort();
-  }, [vmUuid, repoPath, pull.number, pull.head_sha]);
+  }, [vmUuid, repoPath, pull.number, detail?.head_sha, pull.head_sha]);
+
+  useEffect(() => {
+    fetchChecks();
+  }, [fetchChecks, detailRefreshTick]);
+
+  const currentPull: PullRequestDetailData = detail || pull;
+
+  const startEditingPr = () => {
+    setDraftPrTitle(currentPull.title);
+    setDraftPrBody(currentPull.body || "");
+    setPreviewPrBody(false);
+    setEditingPr(true);
+  };
+
+  const savePrEdit = async () => {
+    if (!vmUuid || !repoPath || !draftPrTitle.trim() || savingPr) return;
+    setSavingPr(true);
+    try {
+      const res = await updatePullRequest(vmUuid, currentPull.number, {
+        path: repoPath,
+        title: draftPrTitle.trim(),
+        body: draftPrBody,
+      });
+      if (res.pull_request) setDetail(res.pull_request);
+      setEditingPr(false);
+      onListRefresh();
+      toaster.create({ title: t("pullRequests.updatedToast"), type: "success" });
+    } catch (err) {
+      toaster.create({ title: repositoryError(err), type: "error" });
+    } finally {
+      setSavingPr(false);
+    }
+  };
+
+  const submitGeneralComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!vmUuid || !repoPath || !newCommentBody.trim() || postingComment) return;
+    setPostingComment(true);
+    try {
+      const res = await addPullRequestComment(vmUuid, currentPull.number, {
+        path: repoPath,
+        body: newCommentBody.trim(),
+      });
+      setComments((prev) => [...prev, res.comment]);
+      setNewCommentBody("");
+      setNewCommentPreview(false);
+      toaster.create({ title: t("pullRequests.commentAddedToast"), type: "success" });
+    } catch (err) {
+      toaster.create({ title: repositoryError(err), type: "error" });
+    } finally {
+      setPostingComment(false);
+    }
+  };
+
+  const saveCommentUpdate = async (comment: PullRequestComment) => {
+    if (!vmUuid || !repoPath || !editingCommentBody.trim() || savingCommentEdit) return;
+    setSavingCommentEdit(true);
+    try {
+      const res = await updatePullRequestComment(vmUuid, currentPull.number, comment.id, {
+        path: repoPath,
+        body: editingCommentBody.trim(),
+        type: comment.type || "issue_comment",
+      });
+      setComments((prev) => prev.map((c) => (c.id === comment.id ? { ...c, ...res.comment } : c)));
+      setEditingCommentId(null);
+    } catch (err) {
+      toaster.create({ title: repositoryError(err), type: "error" });
+    } finally {
+      setSavingCommentEdit(false);
+    }
+  };
+
+  const removeComment = async (comment: PullRequestComment) => {
+    if (!vmUuid || !repoPath) return;
+    try {
+      await deletePullRequestComment(vmUuid, currentPull.number, comment.id, {
+        path: repoPath,
+        type: comment.type || "issue_comment",
+      });
+      setComments((prev) => prev.filter((c) => c.id !== comment.id));
+    } catch (err) {
+      toaster.create({ title: repositoryError(err), type: "error" });
+    }
+  };
 
   const handleCopyBranch = () => {
-    navigator.clipboard.writeText(pull.head);
+    navigator.clipboard.writeText(currentPull.head);
     setCopiedBranch(true);
-    toaster.create({ title: t("pullRequests.copiedBranch", { branch: pull.head }), type: "success" });
+    toaster.create({ title: t("pullRequests.copiedBranch", { branch: currentPull.head }), type: "success" });
     setTimeout(() => setCopiedBranch(false), 2000);
   };
 
@@ -991,7 +1228,7 @@ function PullRequestDetail({
     try {
       const status = await repositoryMutation<RepositoryStatus>(vmUuid, "git/switch", {
         path: repoPath,
-        branch: pull.head,
+        branch: currentPull.head,
         fetch: true,
       });
       toaster.create({
@@ -1000,7 +1237,7 @@ function PullRequestDetail({
         type: "success",
       });
     } catch (err) {
-      const cmd = `git fetch origin pull/${pull.number}/head:${pull.head} && git checkout ${pull.head}`;
+      const cmd = `git fetch origin pull/${currentPull.number}/head:${currentPull.head} && git checkout ${currentPull.head}`;
       navigator.clipboard.writeText(cmd);
       toaster.create({
         title: t("pullRequests.checkoutFailedCopied"),
@@ -1011,6 +1248,8 @@ function PullRequestDetail({
       setCheckingOut(false);
     }
   };
+
+  const failingChecks = checks.filter((c) => c.conclusion === "failure" || c.conclusion === "timed_out");
 
   const buildPRContextText = () => {
     let commentsText = "";
@@ -1034,9 +1273,6 @@ function PullRequestDetail({
           .map((f) => `- \`${f.filename}\` (${f.status}, +${f.additions} -${f.deletions})`)
           .join("\n");
     }
-    const failingChecks = checks.filter(
-      (c) => c.conclusion === "failure" || c.conclusion === "timed_out"
-    );
     let checksText = "";
     if (failingChecks.length > 0) {
       checksText =
@@ -1046,7 +1282,11 @@ function PullRequestDetail({
     return { commentsText, filesText, checksText };
   };
 
-  const buildPRPrompt = (mode: AIStudioMode, failedCheck?: PullRequestCheck) => {
+  const buildPRPrompt = (
+    mode: AIStudioMode,
+    failedCheck?: PullRequestCheck,
+    failedCheckLogs?: string
+  ) => {
     const { commentsText, filesText, checksText } = buildPRContextText();
     if (mode === "pr-review") {
       const patchesPreview = files
@@ -1055,9 +1295,9 @@ function PullRequestDetail({
         .map((f) => `### \`${f.filename}\`\n\`\`\`diff\n${(f.patch || "").slice(0, 1500)}\n\`\`\``)
         .join("\n\n");
       return (
-        `Please perform a thorough code review of GitHub Pull Request #${pull.number} (${pull.title}) in \`${repoPath || "/workspace"}\` (${repoName}):\n\n` +
-        `**Branches:** \`${pull.head}\` → \`${pull.base}\`\n` +
-        (pull.body ? `**Description:**\n${pull.body}\n\n` : "") +
+        `Please perform a thorough code review of GitHub Pull Request #${currentPull.number} (${currentPull.title}) in \`${repoPath || "/workspace"}\` (${repoName}):\n\n` +
+        `**Branches:** \`${currentPull.head}\` → \`${currentPull.base}\`\n` +
+        (currentPull.body ? `**Description:**\n${currentPull.body}\n\n` : "") +
         filesText +
         checksText +
         commentsText +
@@ -1067,16 +1307,16 @@ function PullRequestDetail({
     }
     if (mode === "pr-fix-ci" && failedCheck) {
       return (
-        `CI check **"${failedCheck.name}"** failed (${failedCheck.conclusion}) on Pull Request #${pull.number} (${pull.title}, branch \`${pull.head}\`) in \`${repoPath || "/workspace"}\` (${repoName}).\n\n` +
-        (failedCheck.url ? `**Check URL:** ${failedCheck.url}\n` : "") +
+        `CI check **"${failedCheck.name}"** failed (${failedCheck.conclusion}) on Pull Request #${currentPull.number} (${currentPull.title}, branch \`${currentPull.head}\`) in \`${repoPath || "/workspace"}\` (${repoName}).\n\n` +
+        (failedCheckLogs ? `${failedCheckLogs}\n\n` : "") +
         filesText +
-        `\n\nPlease investigate the codebase in \`${repoPath || "/workspace"}\`, reproduce or diagnose why "${failedCheck.name}" is failing, apply the fix directly to the files, and verify the fix passes.`
+        `\n\nPlease investigate the codebase in \`${repoPath || "/workspace"}\`, diagnose why "${failedCheck.name}" is failing from the logs above, apply the fix directly to the files, and verify the fix passes.`
       );
     }
     return (
-      `Please help resolve feedback and issues on GitHub Pull Request #${pull.number} (${pull.title}) in \`${repoPath || "/workspace"}\` (${repoName}):\n\n` +
-      `**Branches:** \`${pull.head}\` into \`${pull.base}\`\n` +
-      (pull.body ? `**Description:**\n${pull.body}\n\n` : "") +
+      `Please help resolve feedback and issues on GitHub Pull Request #${currentPull.number} (${currentPull.title}) in \`${repoPath || "/workspace"}\` (${repoName}):\n\n` +
+      `**Branches:** \`${currentPull.head}\` into \`${currentPull.base}\`\n` +
+      (currentPull.body ? `**Description:**\n${currentPull.body}\n\n` : "") +
       filesText +
       checksText +
       commentsText +
@@ -1087,11 +1327,7 @@ function PullRequestDetail({
   const startPRAISession = (mode: AIStudioMode, prompt: string, forceRerun = false) => {
     if (!vmUuid || !repoPath) return;
     if (!forceRerun && aiSession && aiSession.mode === mode) {
-      if (isGitAISessionActiveStatus(aiSession.status)) {
-        useGitAISessionsStore.getState().setStudioOpen(sessionKey, true);
-        return;
-      }
-      if (!aiSession.studioOpen) {
+      if (isGitAISessionActiveStatus(aiSession.status) || !aiSession.studioOpen) {
         useGitAISessionsStore.getState().setStudioOpen(sessionKey, true);
         return;
       }
@@ -1099,29 +1335,17 @@ function PullRequestDetail({
     void launchGitAISession({
       kind: "pr",
       repoKey: repoKey || repoPath,
-      number: pull.number,
-      title: pull.title,
+      number: currentPull.number,
+      title: currentPull.title,
       mode,
       vmUuid,
       repoPath,
       initialPrompt: prompt,
-      targetBranch: pull.head,
+      targetBranch: currentPull.head,
       createBranchIfMissing: false,
-      baseBranch: pull.base,
-      defaultCommitMessage: `fix: address feedback on PR #${pull.number}`,
+      baseBranch: currentPull.base,
+      defaultCommitMessage: `fix: address feedback on PR #${currentPull.number}`,
     });
-  };
-
-  const handleStartAIReview = () => {
-    startPRAISession("pr-review", buildPRPrompt("pr-review"));
-  };
-
-  const handleStartAIFix = () => {
-    startPRAISession("pr-fix", buildPRPrompt("pr-fix"));
-  };
-
-  const handleFixCheckWithAI = (check: PullRequestCheck) => {
-    startPRAISession("pr-fix-ci", buildPRPrompt("pr-fix-ci", check), true);
   };
 
   const handleCopySha = (sha: string) => {
@@ -1129,13 +1353,6 @@ function PullRequestDetail({
     setCopiedSha(sha);
     toaster.create({ title: t("pullRequests.shaCopied"), type: "success" });
     setTimeout(() => setCopiedSha(null), 2000);
-  };
-
-  const handleCopyFileDiff = (filename: string, patch: string) => {
-    navigator.clipboard.writeText(patch);
-    setCopiedFileDiff(filename);
-    toaster.create({ title: t("pullRequests.diffCopied", { file: filename }), type: "success" });
-    setTimeout(() => setCopiedFileDiff(null), 2000);
   };
 
   const toggleFile = (filename: string) => {
@@ -1155,18 +1372,12 @@ function PullRequestDetail({
   const totalChangedFiles = detail?.changed_files ?? files.length;
   const totalCommitsCount = detail?.commits_count ?? commits.length;
 
-  const currentPull = detail || pull;
-  const labels = currentPull.labels || [];
-  const assignees = currentPull.assignees || [];
-  const requestedReviewers = detail?.requested_reviewers || [];
-  const milestone = detail?.milestone;
-
   const tabs = [
     {
       id: "overview" as const,
       label: t("pullRequests.tabs.overview"),
       icon: LuMessageSquare,
-      count: comments.length,
+      count: comments.length + reviews.filter((r) => r.body || r.state !== "COMMENTED").length,
     },
     {
       id: "files" as const,
@@ -1191,81 +1402,92 @@ function PullRequestDetail({
   return (
     <div className="workspace-page-enter space-y-6">
       {/* Top action bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onBack}
-          className="-ml-2 text-muted-foreground hover:text-foreground"
-        >
-          <LuArrowLeft className="mr-1.5 h-4 w-4" />
-          {t("pullRequests.backToList")}
-        </Button>
-
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
-            disabled={checkingOut}
-            onClick={() => void handleCheckoutBranch()}
-            title={t("pullRequests.checkoutBranchTitle", { branch: pull.head })}
-            className="gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+            onClick={onBack}
+            className="-ml-2 text-muted-foreground hover:text-foreground"
           >
-            {checkingOut ? (
-              <LuLoaderCircle className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <LuGitBranch className="h-3.5 w-3.5" />
-            )}
-            <span>{t("pullRequests.checkoutBranch")}</span>
+            <LuArrowLeft className="mr-1.5 h-4 w-4" />
+            {t("pullRequests.backToList")}
           </Button>
 
-          <a
-            href={pull.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-          >
-            <span>{t("common.openOnGithub")}</span>
-            <LuExternalLink className="h-3.5 w-3.5 text-muted-foreground" />
-          </a>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleStartAIReview}
-            disabled={isGeneratingAi && activeMode === "pr-review" && studioOpen}
-            className="gap-1.5 border-indigo-500/30 bg-indigo-500/5 text-xs font-medium text-indigo-600 hover:bg-indigo-500/15 dark:text-indigo-400"
-          >
-            {isGeneratingAi && activeMode === "pr-review" ? (
-              <LuLoaderCircle className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <LuSparkles className="h-3.5 w-3.5" />
+          <div className="flex flex-wrap items-center gap-2">
+            {!editingPr && (
+              <Button variant="outline" size="sm" onClick={startEditingPr} className="gap-1.5 text-xs">
+                <LuPencil className="h-3.5 w-3.5" />
+                <span>{t("issues.edit")}</span>
+              </Button>
             )}
-            <span>
-              {isGeneratingAi && activeMode === "pr-review"
-                ? t("pullRequests.generatingReview")
-                : t("pullRequests.aiReview")}
-            </span>
-          </Button>
 
-          <Button
-            size="sm"
-            onClick={handleStartAIFix}
-            disabled={isGeneratingAi && (activeMode === "pr-fix" || activeMode === "pr-fix-ci") && studioOpen}
-            className="gap-1.5 bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white shadow-xs"
-          >
-            {isGeneratingAi && (activeMode === "pr-fix" || activeMode === "pr-fix-ci") ? (
-              <LuLoaderCircle className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <LuSparkles className="h-3.5 w-3.5" />
-            )}
-            <span>
-              {isGeneratingAi && (activeMode === "pr-fix" || activeMode === "pr-fix-ci")
-                ? t("pullRequests.fixingWithAi")
-                : t("pullRequests.fixWithAi")}
-            </span>
-          </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={checkingOut}
+              onClick={() => void handleCheckoutBranch()}
+              title={t("pullRequests.checkoutBranchTitle", { branch: currentPull.head })}
+              className="gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+            >
+              {checkingOut ? (
+                <LuLoaderCircle className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <LuGitBranch className="h-3.5 w-3.5" />
+              )}
+              <span>{t("pullRequests.checkoutBranch")}</span>
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => startPRAISession("pr-review", buildPRPrompt("pr-review"))}
+              disabled={isGeneratingAi && activeMode === "pr-review" && studioOpen}
+              className="gap-1.5 border-indigo-500/30 bg-indigo-500/5 text-xs font-medium text-indigo-600 hover:bg-indigo-500/15 dark:text-indigo-400"
+            >
+              {isGeneratingAi && activeMode === "pr-review" ? (
+                <LuLoaderCircle className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <LuSparkles className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {isGeneratingAi && activeMode === "pr-review"
+                  ? t("pullRequests.generatingReview")
+                  : t("pullRequests.aiReview")}
+              </span>
+            </Button>
+
+            <Button
+              size="sm"
+              onClick={() => startPRAISession("pr-fix", buildPRPrompt("pr-fix"))}
+              disabled={isGeneratingAi && (activeMode === "pr-fix" || activeMode === "pr-fix-ci") && studioOpen}
+              className="gap-1.5 bg-gradient-to-r from-indigo-500 to-purple-600 text-white shadow-xs hover:from-indigo-600 hover:to-purple-700"
+            >
+              {isGeneratingAi && (activeMode === "pr-fix" || activeMode === "pr-fix-ci") ? (
+                <LuLoaderCircle className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <LuSparkles className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {isGeneratingAi && (activeMode === "pr-fix" || activeMode === "pr-fix-ci")
+                  ? t("pullRequests.fixingWithAi")
+                  : t("pullRequests.fixWithAi")}
+              </span>
+            </Button>
+          </div>
         </div>
+
+        {/* In-app Submit Code Review Composer */}
+        <PullRequestReviewComposer
+          vmUuid={vmUuid}
+          repoPath={repoPath}
+          pullNumber={currentPull.number}
+          headSha={currentPull.head_sha}
+          onReviewSubmitted={(rev) => {
+            setReviews((prev) => [...prev, rev]);
+            refreshAllDetail();
+          }}
+        />
       </div>
 
       {studioOpen && aiSession && vmUuid && repoPath && (
@@ -1277,11 +1499,11 @@ function PullRequestDetail({
           repoPath={repoPath}
           repoName={repoName}
           initialPrompt={aiSession.initialPrompt}
-          targetBranch={pull.head}
+          targetBranch={currentPull.head}
           createBranchIfMissing={false}
-          baseBranch={pull.base}
-          defaultCommitMessage={`fix: address feedback on PR #${pull.number}`}
-          pullNumber={pull.number}
+          baseBranch={currentPull.base}
+          defaultCommitMessage={`fix: address feedback on PR #${currentPull.number}`}
+          pullNumber={currentPull.number}
           onClose={() => useGitAISessionsStore.getState().setStudioOpen(sessionKey, false)}
           onRerun={() =>
             startPRAISession(
@@ -1290,7 +1512,7 @@ function PullRequestDetail({
               true
             )
           }
-          onSuccessRefresh={() => setDetailRefreshTick((t) => t + 1)}
+          onSuccessRefresh={refreshAllDetail}
         />
       )}
 
@@ -1300,24 +1522,46 @@ function PullRequestDetail({
           <div className="flex flex-wrap items-center gap-2">
             <PullStatus state={currentPull.state} />
             <span className="text-xs text-muted-foreground/60">·</span>
-            <span className="text-xs font-mono text-muted-foreground">{t("pullRequests.prNumber", { number: currentPull.number })}</span>
+            <span className="font-mono text-xs text-muted-foreground">
+              {t("pullRequests.prNumber", { number: currentPull.number })}
+            </span>
             {detail?.mergeable !== undefined && detail?.mergeable !== null && (
               <span
                 className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-medium border",
+                  "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium",
                   detail.mergeable
-                    ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20 dark:text-emerald-400"
-                    : "bg-amber-500/10 text-amber-600 border-amber-500/20 dark:text-amber-400"
+                    ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                    : "border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400"
                 )}
               >
                 {detail.mergeable ? t("pullRequests.cleanMergeable") : t("pullRequests.conflictsExist")}
               </span>
             )}
+            <a
+              href={currentPull.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="ml-auto inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+              title={t("common.openOnGithub")}
+            >
+              <span>GitHub</span>
+              <LuExternalLink className="h-3 w-3" />
+            </a>
           </div>
 
-          <h2 className="break-words text-xl font-semibold leading-snug tracking-tight sm:text-2xl">
-            {currentPull.title}
-          </h2>
+          {editingPr ? (
+            <Input
+              value={draftPrTitle}
+              maxLength={256}
+              autoFocus
+              onChange={(e) => setDraftPrTitle(e.target.value)}
+              className="h-10 text-base font-semibold"
+            />
+          ) : (
+            <h2 className="break-words text-xl font-semibold leading-snug tracking-tight sm:text-2xl">
+              {currentPull.title}
+            </h2>
+          )}
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5 break-all font-medium text-foreground">
@@ -1335,7 +1579,7 @@ function PullRequestDetail({
             <span className="text-muted-foreground/40" aria-hidden>
               {t("pullRequests.wantsToMergeInto")}
             </span>
-            <span className="font-mono text-foreground rounded bg-muted/70 px-1.5 py-0.5">
+            <span className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-foreground">
               {currentPull.base}
             </span>
             <span className="text-muted-foreground/40" aria-hidden>
@@ -1344,7 +1588,7 @@ function PullRequestDetail({
             <button
               type="button"
               onClick={handleCopyBranch}
-              className="inline-flex items-center gap-1 font-mono text-foreground rounded bg-muted/70 px-1.5 py-0.5 hover:bg-muted"
+              className="inline-flex items-center gap-1 rounded bg-muted/70 px-1.5 py-0.5 font-mono text-foreground hover:bg-muted"
               title={t("pullRequests.copyBranchTitle")}
             >
               <span>{currentPull.head}</span>
@@ -1357,14 +1601,16 @@ function PullRequestDetail({
             <span className="text-muted-foreground/40" aria-hidden>
               ·
             </span>
-            <RepositoryTimestamp value={currentPull.created_at || currentPull.updated_at} prefix={t("timestamps.openedPrefix")} />
+            <RepositoryTimestamp
+              value={currentPull.created_at || currentPull.updated_at}
+              prefix={t("timestamps.openedPrefix")}
+            />
             <span className="text-muted-foreground/40" aria-hidden>
               ·
             </span>
             <RepositoryTimestamp value={currentPull.updated_at} prefix={t("timestamps.updatedPrefix")} />
           </div>
 
-          {/* Diff stats bar */}
           <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
             <span className="inline-flex items-center gap-1.5 rounded-md bg-muted/60 px-2.5 py-1 font-mono">
               <span className="font-semibold text-emerald-600 dark:text-emerald-400">+{totalAdditions}</span>
@@ -1390,7 +1636,7 @@ function PullRequestDetail({
         </div>
 
         {/* Tab navigation bar */}
-        <div className="flex border-b border-border bg-card px-4 sm:px-6 overflow-x-auto">
+        <div className="flex overflow-x-auto border-b border-border bg-card px-4 sm:px-6">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -1400,7 +1646,7 @@ function PullRequestDetail({
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
                 className={cn(
-                  "relative inline-flex items-center gap-2 border-b-2 py-3 px-3 text-xs font-medium transition-colors shrink-0",
+                  "relative inline-flex shrink-0 items-center gap-2 border-b-2 px-3 py-3 text-xs font-medium transition-colors",
                   isActive
                     ? "border-primary text-foreground"
                     : "border-transparent text-muted-foreground hover:text-foreground"
@@ -1411,10 +1657,8 @@ function PullRequestDetail({
                 {typeof tab.count === "number" && tab.count > 0 && (
                   <span
                     className={cn(
-                      "rounded-full px-1.5 py-0.2 text-[10px] font-mono",
-                      isActive
-                        ? "bg-primary/10 text-primary font-semibold"
-                        : "bg-muted text-muted-foreground"
+                      "rounded-full px-1.5 py-0.2 font-mono text-[10px]",
+                      isActive ? "bg-primary/10 font-semibold text-primary" : "bg-muted text-muted-foreground"
                     )}
                   >
                     {tab.count}
@@ -1427,36 +1671,149 @@ function PullRequestDetail({
 
         {/* Tab Content and Sidebar */}
         <div className="grid grid-cols-1 gap-6 p-5 sm:p-6 lg:grid-cols-4">
-          <div className="space-y-6 lg:col-span-3 min-w-0">
+          <div className="min-w-0 space-y-6 lg:col-span-3">
             {/* OVERVIEW TAB */}
             {activeTab === "overview" && (
               <div className="space-y-6">
                 <div>
-                  <h3 className="mb-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    {t("common.description")}
-                  </h3>
-                  <div className="min-w-0 break-words rounded-xl border border-border/70 bg-card p-4 sm:p-5 text-sm leading-7 [&_a]:text-primary [&_a]:underline [&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-primary/30 [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_h1]:mb-3 [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:mb-3 [&_h2]:mt-5 [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:font-semibold [&_li]:my-1 [&_ol]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-4 [&_pre]:my-4 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-border [&_pre]:bg-muted/50 [&_pre]:p-4 [&_ul]:mb-4 [&_ul]:list-disc [&_ul]:pl-5 [&_td]:border [&_td]:border-border [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:border-border [&_th]:bg-muted/50 [&_th]:px-3 [&_th]:py-2 [&_hr]:my-5 [&_hr]:border-border">
-                    <ReactMarkdown
-                      skipHtml
-                      remarkPlugins={[remarkGfm]}
-                      components={{
-                        img: () => null,
-                        a: ({ children, href }) => (
-                          <a href={href} target="_blank" rel="noopener noreferrer">
-                            {children}
-                          </a>
-                        ),
-                        table: ({ children }) => (
-                          <div className="my-4 max-w-full overflow-x-auto">
-                            <table className="w-full border-collapse text-left text-xs">{children}</table>
-                          </div>
-                        ),
-                      }}
-                    >
-                      {currentPull.body || t("common.noDescription")}
-                    </ReactMarkdown>
+                  <div className="mb-3 flex items-center justify-between">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      {t("common.description")}
+                    </h3>
+                    {editingPr && (
+                      <div className="inline-flex gap-0.5 rounded-lg border border-border bg-muted/40 p-0.5">
+                        {([false, true] as const).map((isPrev) => (
+                          <button
+                            key={String(isPrev)}
+                            type="button"
+                            onClick={() => setPreviewPrBody(isPrev)}
+                            className={cn(
+                              "rounded-md px-2.5 py-0.5 text-[11px] font-medium",
+                              previewPrBody === isPrev
+                                ? "bg-card text-foreground shadow-sm"
+                                : "text-muted-foreground"
+                            )}
+                          >
+                            {isPrev ? t("issues.preview") : t("issues.write")}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
+
+                  {editingPr ? (
+                    <div className="space-y-2">
+                      {previewPrBody ? (
+                        <div className="min-h-[10rem] rounded-xl border border-border bg-card p-4 text-sm leading-relaxed">
+                          <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>
+                            {draftPrBody || t("issues.nothingToPreview")}
+                          </ReactMarkdown>
+                        </div>
+                      ) : (
+                        <Textarea
+                          rows={9}
+                          value={draftPrBody}
+                          onChange={(e) => setDraftPrBody(e.target.value)}
+                          className="resize-y"
+                        />
+                      )}
+                      <div className="flex justify-end gap-2">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={savingPr}
+                          onClick={() => setEditingPr(false)}
+                          className="text-xs"
+                        >
+                          {t("issues.cancel")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          loading={savingPr}
+                          disabled={!draftPrTitle.trim()}
+                          onClick={() => void savePrEdit()}
+                          className="text-xs"
+                        >
+                          {t("issues.save")}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="min-w-0 break-words rounded-xl border border-border/70 bg-card p-4 text-sm leading-7 sm:p-5 [&_a]:text-primary [&_a]:underline [&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-primary/30 [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_h1]:mb-3 [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:mb-3 [&_h2]:mt-5 [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:font-semibold [&_hr]:my-5 [&_hr]:border-border [&_li]:my-1 [&_ol]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-4 [&_pre]:my-4 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-border [&_pre]:bg-muted/50 [&_pre]:p-4 [&_td]:border [&_td]:border-border [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:border-border [&_th]:bg-muted/50 [&_th]:px-3 [&_th]:py-2 [&_ul]:mb-4 [&_ul]:list-disc [&_ul]:pl-5">
+                      <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>
+                        {currentPull.body || t("common.noDescription")}
+                      </ReactMarkdown>
+                    </div>
+                  )}
                 </div>
+
+                {/* Reviews Summary Cards */}
+                {reviews.filter((r) => r.body || r.state !== "COMMENTED").length > 0 && (
+                  <div className="space-y-2.5">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      {t("pullRequests.reviewsTitle")}
+                    </h3>
+                    {reviews
+                      .filter((r) => r.body || r.state !== "COMMENTED")
+                      .map((rev) => {
+                        const isApproved = rev.state === "APPROVED";
+                        const isChanges = rev.state === "CHANGES_REQUESTED";
+                        return (
+                          <div
+                            key={rev.id}
+                            className={cn(
+                              "overflow-hidden rounded-xl border bg-card",
+                              isApproved
+                                ? "border-emerald-500/30"
+                                : isChanges
+                                  ? "border-rose-500/30"
+                                  : "border-border"
+                            )}
+                          >
+                            <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/20 px-4 py-2.5 text-xs">
+                              <div className="flex items-center gap-2">
+                                {rev.author_avatar ? (
+                                  <img src={rev.author_avatar} alt={rev.author} className="h-4 w-4 rounded-full" />
+                                ) : (
+                                  <LuUser className="h-3.5 w-3.5 text-muted-foreground" />
+                                )}
+                                <span className="font-semibold text-foreground">@{rev.author}</span>
+                                <span
+                                  className={cn(
+                                    "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold",
+                                    isApproved
+                                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                      : isChanges
+                                        ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                                        : "bg-muted text-muted-foreground"
+                                  )}
+                                >
+                                  {isApproved ? (
+                                    <LuCircleCheck className="h-3 w-3" />
+                                  ) : isChanges ? (
+                                    <LuCircleX className="h-3 w-3" />
+                                  ) : null}
+                                  {isApproved
+                                    ? t("pullRequests.reviewStates.approved")
+                                    : isChanges
+                                      ? t("pullRequests.reviewStates.changesRequested")
+                                      : t("pullRequests.reviewStates.commented")}
+                                </span>
+                              </div>
+                              {rev.submitted_at && <RepositoryTimestamp value={rev.submitted_at} prefix="" />}
+                            </div>
+                            {rev.body && (
+                              <div className="prose prose-sm dark:prose-invert max-w-none p-4 text-sm leading-relaxed">
+                                <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>
+                                  {rev.body}
+                                </ReactMarkdown>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
 
                 {/* Comments & Discussion */}
                 <div className="space-y-4 pt-2">
@@ -1464,7 +1821,7 @@ function PullRequestDetail({
                     <h3 className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                       <LuMessageSquare className="h-3.5 w-3.5" />
                       <span>{t("pullRequests.discussionTitle")}</span>
-                      <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-mono text-foreground">
+                      <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[10px] text-foreground">
                         {loadingComments ? "…" : comments.length}
                       </span>
                     </h3>
@@ -1473,7 +1830,7 @@ function PullRequestDetail({
                       variant="ghost"
                       size="sm"
                       disabled={loadingComments}
-                      onClick={fetchComments}
+                      onClick={fetchCommentsAndReviews}
                       className="h-7 text-xs text-muted-foreground hover:text-foreground"
                     >
                       <LuRefreshCw className={cn("mr-1 h-3 w-3", loadingComments && "animate-spin")} />
@@ -1481,7 +1838,7 @@ function PullRequestDetail({
                     </Button>
                   </div>
 
-                  {loadingComments ? (
+                  {loadingComments && comments.length === 0 ? (
                     <div className="rounded-xl border border-border bg-card/50 p-6 text-center">
                       <RepositoryLoading label={t("common.loadingComments")} />
                     </div>
@@ -1491,7 +1848,7 @@ function PullRequestDetail({
                       className="flex items-center justify-between rounded-xl border border-destructive/20 bg-destructive/5 p-4 text-xs text-destructive"
                     >
                       <span>{commentsError}</span>
-                      <Button variant="outline" size="sm" onClick={fetchComments} className="text-xs">
+                      <Button variant="outline" size="sm" onClick={fetchCommentsAndReviews} className="text-xs">
                         {t("common.retry")}
                       </Button>
                     </div>
@@ -1504,23 +1861,21 @@ function PullRequestDetail({
                     <div className="space-y-3.5">
                       {comments.map((comment) => (
                         <div
-                          key={comment.id}
+                          key={`${comment.type}-${comment.id}`}
                           className="overflow-hidden rounded-xl border border-border bg-card transition-shadow hover:shadow-xs"
                         >
                           <div className="flex items-center justify-between border-b border-border bg-muted/20 px-4 py-2.5 text-xs">
-                            <div className="flex items-center gap-2 min-w-0">
+                            <div className="flex min-w-0 items-center gap-2">
                               {comment.author_avatar ? (
                                 <img
                                   src={comment.author_avatar}
                                   alt={comment.author}
-                                  className="h-4 w-4 rounded-full object-cover shrink-0"
+                                  className="h-4 w-4 shrink-0 rounded-full object-cover"
                                 />
                               ) : (
                                 <LuUser className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                               )}
-                              <span className="font-semibold text-foreground truncate">
-                                @{comment.author}
-                              </span>
+                              <span className="truncate font-semibold text-foreground">@{comment.author}</span>
                               {comment.type === "review_comment" && (
                                 <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                                   {t("pullRequests.reviewCommentBadge")}
@@ -1531,54 +1886,155 @@ function PullRequestDetail({
                               </span>
                               <RepositoryTimestamp value={comment.created_at} prefix="" />
                             </div>
-                            {comment.url && (
-                              <a
-                                href={comment.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground shrink-0 ml-2"
-                                title={t("common.openCommentOnGithub")}
+
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCommentId(comment.id);
+                                  setEditingCommentBody(comment.body);
+                                }}
+                                className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                title={t("issues.edit")}
                               >
-                                <span className="hidden sm:inline">GitHub</span>
-                                <LuExternalLink className="h-3 w-3" />
-                              </a>
-                            )}
+                                <LuPencil className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void removeComment(comment)}
+                                className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive"
+                                title={t("explorer.delete")}
+                              >
+                                <LuTrash2 className="h-3 w-3" />
+                              </button>
+                            </div>
                           </div>
 
                           {comment.path && (
-                            <div className="border-b border-border/60 bg-muted/10 px-4 py-1.5 text-[11px] font-mono text-muted-foreground">
+                            <div className="border-b border-border/60 bg-muted/10 px-4 py-1.5 font-mono text-[11px] text-muted-foreground">
                               <span>{comment.path}</span>
                               {comment.line && <span className="text-muted-foreground/60">:L{comment.line}</span>}
                             </div>
                           )}
 
                           {comment.diff_hunk && (
-                            <div className="border-b border-border/60 bg-zinc-950 p-2 font-mono text-[11px] leading-4 text-zinc-400 overflow-x-auto">
+                            <div className="overflow-x-auto border-b border-border/60 bg-zinc-950 p-2 font-mono text-[11px] leading-4 text-zinc-400">
                               <pre className="whitespace-pre">{comment.diff_hunk}</pre>
                             </div>
                           )}
 
-                          <div className="p-4 text-sm leading-relaxed min-w-0 break-words [&_a]:text-primary [&_a]:underline [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-primary/30 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_pre]:my-3 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-border [&_pre]:bg-muted/50 [&_pre]:p-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5">
-                            <ReactMarkdown
-                              skipHtml
-                              remarkPlugins={[remarkGfm]}
-                              components={{
-                                img: () => null,
-                                a: ({ children, href }) => (
-                                  <a href={href} target="_blank" rel="noopener noreferrer">
-                                    {children}
-                                  </a>
-                                ),
-                              }}
-                            >
-                              {comment.body || t("common.emptyComment")}
-                            </ReactMarkdown>
-                          </div>
+                          {editingCommentId === comment.id ? (
+                            <div className="space-y-2 p-4">
+                              <Textarea
+                                rows={3}
+                                value={editingCommentBody}
+                                onChange={(e) => setEditingCommentBody(e.target.value)}
+                              />
+                              <div className="flex justify-end gap-2">
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={savingCommentEdit}
+                                  onClick={() => setEditingCommentId(null)}
+                                  className="text-xs"
+                                >
+                                  {t("issues.cancel")}
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  loading={savingCommentEdit}
+                                  onClick={() => void saveCommentUpdate(comment)}
+                                  className="text-xs"
+                                >
+                                  {t("issues.save")}
+                                </Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="min-w-0 break-words p-4 text-sm leading-relaxed [&_a]:text-primary [&_a]:underline [&_blockquote]:my-3 [&_blockquote]:border-l-2 [&_blockquote]:border-primary/30 [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:my-3 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-border [&_pre]:bg-muted/50 [&_pre]:p-3 [&_ul]:list-disc [&_ul]:pl-5">
+                              <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>
+                                {comment.body || t("common.emptyComment")}
+                              </ReactMarkdown>
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
                   )}
+
+                  {/* In-app New Comment Composer */}
+                  {vmUuid && repoPath && (
+                    <form onSubmit={submitGeneralComment} className="space-y-2 pt-2">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-medium text-muted-foreground">
+                          {t("issues.commentLabel")}
+                        </label>
+                        <div className="inline-flex gap-0.5 rounded-lg border border-border bg-muted/40 p-0.5">
+                          {([false, true] as const).map((isPrev) => (
+                            <button
+                              key={String(isPrev)}
+                              type="button"
+                              onClick={() => setNewCommentPreview(isPrev)}
+                              className={cn(
+                                "rounded-md px-2 py-0.5 text-[11px] font-medium",
+                                newCommentPreview === isPrev
+                                  ? "bg-card text-foreground shadow-sm"
+                                  : "text-muted-foreground"
+                              )}
+                            >
+                              {isPrev ? t("issues.preview") : t("issues.write")}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {newCommentPreview ? (
+                        <div className="min-h-[5.5rem] rounded-xl border border-input bg-card p-3.5 text-sm">
+                          <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>
+                            {newCommentBody.trim() || t("issues.nothingToPreview")}
+                          </ReactMarkdown>
+                        </div>
+                      ) : (
+                        <Textarea
+                          rows={3}
+                          value={newCommentBody}
+                          placeholder={t("issues.commentPlaceholder")}
+                          onChange={(e) => setNewCommentBody(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                              e.preventDefault();
+                              void submitGeneralComment(e as unknown as React.FormEvent);
+                            }
+                          }}
+                        />
+                      )}
+                      <div className="flex justify-end">
+                        <Button
+                          type="submit"
+                          size="sm"
+                          loading={postingComment}
+                          disabled={!newCommentBody.trim()}
+                          className="gap-1.5 text-xs"
+                        >
+                          <LuSend className="h-3.5 w-3.5" />
+                          {t("issues.comment")}
+                        </Button>
+                      </div>
+                    </form>
+                  )}
                 </div>
+
+                {/* In-app Merge, Draft Toggle & Close/Reopen Section */}
+                <PullRequestMergeSection
+                  vmUuid={vmUuid}
+                  repoPath={repoPath}
+                  pull={currentPull}
+                  failingChecksCount={failingChecks.length}
+                  onPullUpdated={(updated) => {
+                    setDetail(updated);
+                    onListRefresh();
+                  }}
+                  onMerged={refreshAllDetail}
+                />
               </div>
             )}
 
@@ -1603,20 +2059,10 @@ function PullRequestDetail({
                     />
                   </div>
                   <div className="flex items-center gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => toggleAllFiles(true)}
-                      className="h-7 text-xs"
-                    >
+                    <Button variant="outline" size="sm" onClick={() => toggleAllFiles(true)} className="h-7 text-xs">
                       {t("pullRequests.expandAll")}
                     </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => toggleAllFiles(false)}
-                      className="h-7 text-xs"
-                    >
+                    <Button variant="outline" size="sm" onClick={() => toggleAllFiles(false)} className="h-7 text-xs">
                       {t("pullRequests.collapseAll")}
                     </Button>
                   </div>
@@ -1639,117 +2085,21 @@ function PullRequestDetail({
                     <p>{t("pullRequests.noFiles")}</p>
                   </div>
                 ) : (
-                  <div className="space-y-4">
-                    {files.map((file) => {
-                      const isExpanded = expandedFiles[file.filename] ?? false;
-                      const statusColor =
-                        file.status === "added"
-                          ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
-                          : file.status === "removed"
-                            ? "bg-rose-500/10 text-rose-600 border-rose-500/20"
-                            : "bg-blue-500/10 text-blue-600 border-blue-500/20";
-                      const fileStatusLabel =
-                        file.status === "added"
-                          ? t("pullRequests.fileStatus.added")
-                          : file.status === "modified"
-                            ? t("pullRequests.fileStatus.modified")
-                            : file.status === "removed"
-                              ? t("pullRequests.fileStatus.removed")
-                              : file.status === "renamed"
-                                ? t("pullRequests.fileStatus.renamed")
-                                : file.status === "copied"
-                                  ? t("pullRequests.fileStatus.copied")
-                                  : file.status === "changed"
-                                    ? t("pullRequests.fileStatus.changed")
-                                    : file.status;
-
-                      return (
-                        <div
-                          key={file.filename}
-                          className="overflow-hidden rounded-xl border border-border bg-card"
-                        >
-                          <div className="flex items-center justify-between border-b border-border bg-muted/20 px-4 py-2.5">
-                            <button
-                              type="button"
-                              onClick={() => toggleFile(file.filename)}
-                              className="flex items-center gap-2.5 min-w-0 text-left hover:text-primary transition-colors flex-1"
-                            >
-                              {isExpanded ? (
-                                <LuChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-                              ) : (
-                                <LuChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-                              )}
-                              <span
-                                className={cn(
-                                  "rounded px-1.5 py-0.5 text-[10px] font-mono font-medium uppercase border",
-                                  statusColor
-                                )}
-                              >
-                                {fileStatusLabel}
-                              </span>
-                              <span className="font-mono text-xs font-semibold text-foreground truncate">
-                                {file.filename}
-                              </span>
-                              {file.previous_filename && (
-                                <span className="text-[11px] text-muted-foreground truncate">
-                                  {t("pullRequests.renamedFrom", { name: file.previous_filename })}
-                                </span>
-                              )}
-                            </button>
-
-                            <div className="flex items-center gap-3 shrink-0 ml-3">
-                              <span className="font-mono text-xs">
-                                <span className="text-emerald-600 dark:text-emerald-400">+{file.additions}</span>{" "}
-                                <span className="text-rose-600 dark:text-rose-400">−{file.deletions}</span>
-                              </span>
-                              {file.patch && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleCopyFileDiff(file.filename, file.patch!)}
-                                  className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                                  title={t("pullRequests.copyFileDiffTitle")}
-                                >
-                                  {copiedFileDiff === file.filename ? (
-                                    <LuCheck className="h-3.5 w-3.5 text-emerald-500" />
-                                  ) : (
-                                    <LuCopy className="h-3.5 w-3.5" />
-                                  )}
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {isExpanded && (
-                            <div className="bg-zinc-950 font-mono text-[12px] leading-5 overflow-x-auto p-3">
-                              {file.patch ? (
-                                file.patch.split("\n").map((line, idx) => {
-                                  let lineCls = "text-zinc-400";
-                                  if (line.startsWith("+") && !line.startsWith("+++")) {
-                                    lineCls = "bg-emerald-950/60 text-emerald-300 font-medium";
-                                  } else if (line.startsWith("-") && !line.startsWith("---")) {
-                                    lineCls = "bg-rose-950/60 text-rose-300 font-medium";
-                                  } else if (line.startsWith("@@")) {
-                                    lineCls = "text-cyan-400 font-semibold bg-cyan-950/30";
-                                  } else if (line.startsWith("diff ") || line.startsWith("index ")) {
-                                    lineCls = "text-zinc-500 font-semibold";
-                                  }
-                                  return (
-                                    <div key={idx} className={cn("px-2 py-0.5 whitespace-pre rounded-sm", lineCls)}>
-                                      {line || " "}
-                                    </div>
-                                  );
-                                })
-                              ) : (
-                                <p className="p-3 text-xs text-zinc-500 italic">
-                                  {t("pullRequests.binaryOrNoChanges")}
-                                </p>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <PullRequestFilesViewer
+                    vmUuid={vmUuid}
+                    repoPath={repoPath}
+                    pullNumber={currentPull.number}
+                    headSha={currentPull.head_sha}
+                    files={files}
+                    expandedFiles={expandedFiles}
+                    onToggleFile={toggleFile}
+                    comments={comments}
+                    onCommentAdded={(c) => setComments((prev) => [...prev, c])}
+                    onCommentUpdated={(c) =>
+                      setComments((prev) => prev.map((item) => (item.id === c.id ? { ...item, ...c } : item)))
+                    }
+                    onCommentDeleted={(id) => setComments((prev) => prev.filter((item) => item.id !== id))}
+                  />
                 )}
               </div>
             )}
@@ -1757,7 +2107,7 @@ function PullRequestDetail({
             {/* COMMITS TAB */}
             {activeTab === "commits" && (
               <div className="space-y-4">
-                <div className="text-xs text-muted-foreground border-b border-border pb-3">
+                <div className="border-b border-border pb-3 text-xs text-muted-foreground">
                   <Trans
                     i18nKey="pullRequests.commitsSummary"
                     ns="git"
@@ -1785,11 +2135,12 @@ function PullRequestDetail({
                 ) : (
                   <ul className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
                     {commits.map((commit) => (
-                      <li key={commit.sha} className="flex items-start justify-between gap-3 p-4 hover:bg-muted/30 transition-colors">
+                      <li
+                        key={commit.sha}
+                        className="flex items-start justify-between gap-3 p-4 transition-colors hover:bg-muted/30"
+                      >
                         <div className="min-w-0 flex-1">
-                          <p className="font-medium text-sm text-foreground break-words">
-                            {commit.message}
-                          </p>
+                          <p className="break-words text-sm font-medium text-foreground">{commit.message}</p>
                           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                             {commit.author_avatar ? (
                               <img
@@ -1808,11 +2159,11 @@ function PullRequestDetail({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0 pt-0.5">
+                        <div className="flex shrink-0 items-center gap-2 pt-0.5">
                           <button
                             type="button"
                             onClick={() => handleCopySha(commit.sha)}
-                            className="inline-flex items-center gap-1 rounded bg-muted px-2 py-1 font-mono text-[11px] text-muted-foreground hover:text-foreground transition-colors"
+                            className="inline-flex items-center gap-1 rounded bg-muted px-2 py-1 font-mono text-[11px] text-muted-foreground transition-colors hover:text-foreground"
                             title={t("pullRequests.copyShaTitle")}
                           >
                             <span>{commit.short_sha}</span>
@@ -1822,17 +2173,6 @@ function PullRequestDetail({
                               <LuCopy className="h-3 w-3" />
                             )}
                           </button>
-                          {commit.url && (
-                            <a
-                              href={commit.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                              title={t("pullRequests.openCommitOnGithub")}
-                            >
-                              <LuExternalLink className="h-3.5 w-3.5" />
-                            </a>
-                          )}
                         </div>
                       </li>
                     ))}
@@ -1843,260 +2183,34 @@ function PullRequestDetail({
 
             {/* CHECKS & CI TAB */}
             {activeTab === "checks" && (
-              <div className="space-y-4">
-                <div className="text-xs text-muted-foreground border-b border-border pb-3">
-                  <Trans
-                    i18nKey="pullRequests.checksSummary"
-                    ns="git"
-                    values={{
-                      count: checks.length,
-                      sha: pull.head_sha ? pull.head_sha.slice(0, 7) : pull.head,
-                    }}
-                    components={{
-                      countSpan: <span className="font-semibold text-foreground" />,
-                      shaSpan: <span className="font-mono text-foreground font-semibold" />,
-                    }}
-                  />
-                </div>
-
-                {loadingChecks ? (
-                  <div className="rounded-xl border border-border bg-card/50 p-6 text-center">
-                    <RepositoryLoading label={t("pullRequests.loadingChecks")} />
-                  </div>
-                ) : checksError ? (
-                  <div
-                    role="alert"
-                    className="flex items-center justify-between rounded-xl border border-destructive/20 bg-destructive/5 p-4 text-xs text-destructive"
-                  >
-                    <span>{checksError}</span>
-                  </div>
-                ) : checks.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border/80 bg-muted/10 px-4 py-8 text-center text-xs text-muted-foreground">
-                    <LuCircleCheck className="mb-2 h-5 w-5 text-muted-foreground/40" />
-                    <p>{t("pullRequests.noChecks")}</p>
-                  </div>
-                ) : (
-                  <ul className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
-                    {checks.map((check) => {
-                      const isSuccess = check.conclusion === "success";
-                      const isFailure = check.conclusion === "failure" || check.conclusion === "timed_out";
-                      const isRunning = check.status === "in_progress" || check.status === "queued";
-                      const rawCheckStatus = check.conclusion || check.status;
-                      const checkStatusLabel =
-                        rawCheckStatus === "success"
-                          ? t("pullRequests.checkStatus.success")
-                          : rawCheckStatus === "failure"
-                            ? t("pullRequests.checkStatus.failure")
-                            : rawCheckStatus === "timed_out"
-                              ? t("pullRequests.checkStatus.timed_out")
-                              : rawCheckStatus === "cancelled"
-                                ? t("pullRequests.checkStatus.cancelled")
-                                : rawCheckStatus === "skipped"
-                                  ? t("pullRequests.checkStatus.skipped")
-                                  : rawCheckStatus === "neutral"
-                                    ? t("pullRequests.checkStatus.neutral")
-                                    : rawCheckStatus === "action_required"
-                                      ? t("pullRequests.checkStatus.action_required")
-                                      : rawCheckStatus === "queued"
-                                        ? t("pullRequests.checkStatus.queued")
-                                        : rawCheckStatus === "in_progress"
-                                          ? t("pullRequests.checkStatus.in_progress")
-                                          : rawCheckStatus === "completed"
-                                            ? t("pullRequests.checkStatus.completed")
-                                            : rawCheckStatus;
-
-                      return (
-                        <li key={check.id} className="flex items-center justify-between gap-3 p-4 hover:bg-muted/30 transition-colors">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <span
-                              className={cn(
-                                "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg",
-                                isSuccess
-                                  ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                                  : isFailure
-                                    ? "bg-rose-500/10 text-rose-600 dark:text-rose-400"
-                                    : "bg-blue-500/10 text-blue-600 dark:text-blue-400"
-                              )}
-                            >
-                              {isRunning ? (
-                                <LuLoaderCircle className="h-4 w-4 animate-spin" />
-                              ) : isSuccess ? (
-                                <LuCircleCheck className="h-4 w-4" />
-                              ) : (
-                                <LuCircleAlert className="h-4 w-4" />
-                              )}
-                            </span>
-
-                            <div className="min-w-0">
-                              <p className="font-medium text-sm text-foreground truncate">{check.name}</p>
-                              <p className="text-xs text-muted-foreground capitalize">
-                                {checkStatusLabel}
-                                {check.completed_at && (
-                                  <>
-                                    {" "}
-                                    · <RepositoryTimestamp value={check.completed_at} prefix={t("timestamps.finishedPrefix")} />
-                                  </>
-                                )}
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            {isFailure && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleFixCheckWithAI(check)}
-                                className="h-7 gap-1 border-rose-500/30 bg-rose-500/10 px-2.5 text-xs text-rose-600 hover:bg-rose-500/20 dark:text-rose-400"
-                              >
-                                <LuSparkles className="h-3 w-3" />
-                                <span>{t("pullRequests.fixCheckWithAi")}</span>
-                              </Button>
-                            )}
-                            {check.url && (
-                              <a
-                                href={check.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground shrink-0 rounded-md px-2 py-1 hover:bg-muted"
-                              >
-                                <span>{t("pullRequests.checkDetails")}</span>
-                                <LuExternalLink className="h-3 w-3" />
-                              </a>
-                            )}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
+              <PullRequestChecksPanel
+                vmUuid={vmUuid}
+                repoPath={repoPath}
+                pullNumber={currentPull.number}
+                headRef={currentPull.head}
+                headSha={currentPull.head_sha}
+                checks={checks}
+                loading={loadingChecks}
+                error={checksError}
+                onFixWithAI={(check, logsContext) =>
+                  startPRAISession("pr-fix-ci", buildPRPrompt("pr-fix-ci", check, logsContext), true)
+                }
+                onRefreshChecks={fetchChecks}
+              />
             )}
           </div>
 
-          {/* SIDEBAR METADATA */}
-          <div className="space-y-5 lg:border-l lg:border-border lg:pl-6">
-            <div>
-              <h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                {t("pullRequests.reviewers")}
-              </h4>
-              {requestedReviewers.length > 0 ? (
-                <ul className="space-y-1.5">
-                  {requestedReviewers.map((reviewer) => (
-                    <li key={reviewer.login} className="flex items-center gap-2 text-xs">
-                      {reviewer.avatar_url ? (
-                        <img
-                          src={reviewer.avatar_url}
-                          alt={reviewer.login}
-                          className="h-4 w-4 rounded-full object-cover"
-                        />
-                      ) : (
-                        <LuUser className="h-3.5 w-3.5 text-muted-foreground" />
-                      )}
-                      <span className="font-medium text-foreground">@{reviewer.login}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-xs text-muted-foreground/70">{t("pullRequests.noReviewsRequested")}</p>
-              )}
-            </div>
-
-            <div>
-              <h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                {t("common.assignees")}
-              </h4>
-              {assignees.length > 0 ? (
-                <ul className="space-y-1.5">
-                  {assignees.map((assignee) => (
-                    <li key={assignee.login} className="flex items-center gap-2 text-xs">
-                      {assignee.avatar_url ? (
-                        <img
-                          src={assignee.avatar_url}
-                          alt={assignee.login}
-                          className="h-4 w-4 rounded-full object-cover"
-                        />
-                      ) : (
-                        <LuUser className="h-3.5 w-3.5 text-muted-foreground" />
-                      )}
-                      <span className="font-medium text-foreground">@{assignee.login}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-xs text-muted-foreground/70">{t("common.noOneAssigned")}</p>
-              )}
-            </div>
-
-            <div>
-              <h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                {t("common.labels")}
-              </h4>
-              {labels.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {labels.map((label) => (
-                    <span
-                      key={label.name}
-                      className="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium border"
-                      style={{
-                        backgroundColor: `#${label.color}15`,
-                        borderColor: `#${label.color}35`,
-                        color: `#${label.color}`,
-                      }}
-                      title={label.description || label.name}
-                    >
-                      {label.name}
-                    </span>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground/70">{t("common.noneYet")}</p>
-              )}
-            </div>
-
-            <div>
-              <h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                {t("common.milestone")}
-              </h4>
-              {milestone ? (
-                <div className="rounded-lg border border-border bg-muted/20 p-2.5 text-xs">
-                  <div className="flex items-center gap-1.5 font-medium text-foreground">
-                    <LuMilestone className="h-3.5 w-3.5 text-primary" />
-                    <span>{milestone.title}</span>
-                  </div>
-                  {milestone.due_on && (
-                    <p className="mt-1 text-[11px] text-muted-foreground">
-                      {t("common.dueDate", {
-                        date: new Date(milestone.due_on).toLocaleDateString(i18n.resolvedLanguage || "en"),
-                      })}
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground/70">{t("common.noMilestone")}</p>
-              )}
-            </div>
-
-            <div>
-              <h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                {t("pullRequests.branches")}
-              </h4>
-              <div className="rounded-lg border border-border bg-muted/20 p-2.5 text-xs space-y-1.5">
-                <div className="flex items-center justify-between text-muted-foreground">
-                  <span className="text-[10px] uppercase font-medium">{t("pullRequests.headBranch")}</span>
-                  <span className="font-mono text-foreground font-semibold truncate max-w-[140px]" title={pull.head}>
-                    {pull.head}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-muted-foreground">
-                  <span className="text-[10px] uppercase font-medium">{t("pullRequests.baseBranch")}</span>
-                  <span className="font-mono text-foreground font-semibold truncate max-w-[140px]" title={pull.base}>
-                    {pull.base}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
+          {/* INTERACTIVE SIDEBAR METADATA */}
+          <PullRequestSidebar
+            vmUuid={vmUuid}
+            repoPath={repoPath}
+            pull={currentPull}
+            reviews={reviews}
+            onPullUpdated={(updated) => {
+              setDetail(updated);
+              onListRefresh();
+            }}
+          />
         </div>
       </div>
     </div>

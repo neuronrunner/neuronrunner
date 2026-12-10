@@ -119,12 +119,29 @@ export interface PullRequestComment {
   type?: "issue_comment" | "review_comment";
   path?: string;
   line?: number;
+  side?: "LEFT" | "RIGHT";
   diff_hunk?: string;
+  in_reply_to_id?: number;
 }
 export interface PullRequestCommentsResponse {
   repository: string | null;
   pull_number: number;
   comments: PullRequestComment[];
+}
+export interface PullRequestReview {
+  id: number;
+  author: string;
+  author_avatar?: string;
+  state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | string;
+  body: string;
+  submitted_at?: string;
+  commit_id?: string;
+  url?: string;
+}
+export interface PullRequestReviewsResponse {
+  repository: string | null;
+  pull_number: number;
+  reviews: PullRequestReview[];
 }
 export interface PullRequestCheck {
   id: number;
@@ -134,6 +151,7 @@ export interface PullRequestCheck {
   url?: string;
   started_at?: string;
   completed_at?: string;
+  summary?: string;
 }
 export interface PullRequestChecksResponse {
   repository: string | null;
@@ -141,6 +159,45 @@ export interface PullRequestChecksResponse {
   head_sha?: string;
   total_count: number;
   checks: PullRequestCheck[];
+}
+export interface PullRequestCheckAnnotation {
+  path: string;
+  start_line?: number;
+  end_line?: number;
+  level: string;
+  title: string;
+  message: string;
+}
+export interface PullRequestCheckDetailResponse {
+  repository: string;
+  pull_number: number;
+  check_id: number;
+  name: string;
+  status: string;
+  conclusion?: string | null;
+  output: {
+    title: string;
+    summary: string;
+    text: string;
+  };
+  annotations: PullRequestCheckAnnotation[];
+  logs: string;
+  logs_truncated: boolean;
+}
+export interface RepositoryGithubMetadataResponse {
+  repository: string | null;
+  default_branch: string;
+  branches: string[];
+  labels: IssueLabel[];
+  collaborators: IssueAssignee[];
+}
+export interface PullRequestMergeResponse {
+  repository: string;
+  merged: boolean;
+  sha: string;
+  message: string;
+  branch_deleted: boolean;
+  closed_issues?: number[];
 }
 export interface IssueLabel {
   name: string;
@@ -182,6 +239,167 @@ export function isNoActiveVM(error: unknown): boolean {
 export async function repositoryMutation<T>(uuid: string, endpoint: string, data: Record<string, unknown>): Promise<T> {
   const response = await authedAxios.post<T>(`${API_BASE}/sandbox/sandboxes/${uuid}/${endpoint}/`, data);
   return response.data;
+}
+
+export async function repositoryPatch<T>(uuid: string, endpoint: string, data: Record<string, unknown>): Promise<T> {
+  const response = await authedAxios.patch<T>(`${API_BASE}/sandbox/sandboxes/${uuid}/${endpoint}/`, data);
+  return response.data;
+}
+
+export async function repositoryDelete(uuid: string, endpoint: string, params: Record<string, string | number> = {}): Promise<void> {
+  await authedAxios.delete(`${API_BASE}/sandbox/sandboxes/${uuid}/${endpoint}/`, { params });
+}
+
+export function createPullRequest(
+  uuid: string,
+  input: { path: string; title: string; head: string; base?: string; body?: string; draft?: boolean }
+): Promise<{ repository: string; pull_request: PullRequest }> {
+  return repositoryMutation(uuid, "github/pull-requests", input);
+}
+
+export function updatePullRequest(
+  uuid: string,
+  pullNumber: number,
+  input: { path: string; title?: string; body?: string; state?: "open" | "closed"; base?: string; draft?: boolean }
+): Promise<PullRequestDetailResponse> {
+  return repositoryPatch(uuid, `github/pull-requests/${pullNumber}`, input);
+}
+
+export function mergePullRequest(
+  uuid: string,
+  pullNumber: number,
+  input: {
+    path: string;
+    merge_method: "merge" | "squash" | "rebase";
+    commit_title?: string;
+    commit_message?: string;
+    sha?: string;
+    delete_branch?: boolean;
+    head?: string;
+    base?: string;
+  }
+): Promise<PullRequestMergeResponse> {
+  return repositoryMutation(uuid, `github/pull-requests/${pullNumber}/merge`, input);
+}
+
+export function addPullRequestComment(
+  uuid: string,
+  pullNumber: number,
+  input: {
+    path: string;
+    body: string;
+    file_path?: string;
+    line?: number;
+    side?: "LEFT" | "RIGHT";
+    commit_id?: string;
+    in_reply_to?: number;
+  }
+): Promise<{ repository: string; comment: PullRequestComment }> {
+  const payload: Record<string, unknown> = {
+    body: input.body,
+  };
+  if (input.file_path) payload.path = input.file_path;
+  if (input.line) payload.line = input.line;
+  if (input.side) payload.side = input.side;
+  if (input.commit_id) payload.commit_id = input.commit_id;
+  if (input.in_reply_to) payload.in_reply_to = input.in_reply_to;
+  return authedAxios
+    .post<{ repository: string; comment: PullRequestComment }>(
+      `${API_BASE}/sandbox/sandboxes/${uuid}/github/pull-requests/${pullNumber}/comments/`,
+      payload,
+      { params: { path: input.path } }
+    )
+    .then((r) => r.data);
+}
+
+export function updatePullRequestComment(
+  uuid: string,
+  pullNumber: number,
+  commentId: number,
+  input: { path: string; body: string; type?: "issue_comment" | "review_comment" }
+): Promise<{ repository: string; comment: PullRequestComment }> {
+  return authedAxios
+    .patch<{ repository: string; comment: PullRequestComment }>(
+      `${API_BASE}/sandbox/sandboxes/${uuid}/github/pull-requests/${pullNumber}/comments/${commentId}/`,
+      { body: input.body, type: input.type || "issue_comment" },
+      { params: { path: input.path } }
+    )
+    .then((r) => r.data);
+}
+
+export function deletePullRequestComment(
+  uuid: string,
+  pullNumber: number,
+  commentId: number,
+  input: { path: string; type?: "issue_comment" | "review_comment" }
+): Promise<void> {
+  return repositoryDelete(uuid, `github/pull-requests/${pullNumber}/comments/${commentId}`, {
+    path: input.path,
+    type: input.type || "issue_comment",
+  });
+}
+
+export function listPullRequestReviews(
+  uuid: string,
+  pullNumber: number,
+  repoPath: string,
+  signal?: AbortSignal
+): Promise<PullRequestReviewsResponse> {
+  return repositoryRequest(uuid, `github/pull-requests/${pullNumber}/reviews`, { path: repoPath }, signal);
+}
+
+export function submitPullRequestReview(
+  uuid: string,
+  pullNumber: number,
+  input: {
+    path: string;
+    event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
+    body?: string;
+    commit_id?: string;
+  }
+): Promise<{ repository: string; review: PullRequestReview }> {
+  return repositoryMutation(uuid, `github/pull-requests/${pullNumber}/reviews`, input);
+}
+
+export function getGithubRepositoryMetadata(
+  uuid: string,
+  repoPath: string,
+  signal?: AbortSignal
+): Promise<RepositoryGithubMetadataResponse> {
+  return repositoryRequest(uuid, "github/repository-metadata", { path: repoPath }, signal);
+}
+
+export function updatePullRequestMetadata(
+  uuid: string,
+  pullNumber: number,
+  input: {
+    path: string;
+    labels?: string[];
+    assignees?: string[];
+    add_reviewers?: string[];
+    remove_reviewers?: string[];
+  }
+): Promise<PullRequestDetailResponse> {
+  return repositoryMutation(uuid, `github/pull-requests/${pullNumber}/metadata`, input);
+}
+
+export function getPullRequestCheckDetail(
+  uuid: string,
+  pullNumber: number,
+  checkId: number,
+  repoPath: string,
+  signal?: AbortSignal
+): Promise<PullRequestCheckDetailResponse> {
+  return repositoryRequest(uuid, `github/pull-requests/${pullNumber}/checks/${checkId}`, { path: repoPath }, signal);
+}
+
+export function rerunPullRequestCheck(
+  uuid: string,
+  pullNumber: number,
+  checkId: number,
+  repoPath: string
+): Promise<{ repository: string; check_id: number; rerun_requested: boolean }> {
+  return repositoryMutation(uuid, `github/pull-requests/${pullNumber}/checks/${checkId}`, { path: repoPath });
 }
 
 /** The checkout one chat works in: its private branch worktree, or the project folder until it picks a branch. */

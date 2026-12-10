@@ -44,11 +44,19 @@ export interface Issue {
 export interface IssueComment {
   id: string;
   author: string;
+  author_id?: string | null;
   author_type: "user" | "agent" | "system" | "import";
   body: string;
   conversation_id: string | null;
+  external_id?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface IssueMember {
+  id: string;
+  name: string;
+  username: string;
 }
 
 export interface IssueCounts {
@@ -78,15 +86,22 @@ export interface CreateIssueInput {
   priority?: IssuePriority;
   labels?: Array<string | IssueLabel>;
   status?: IssueStatus;
+  sync_external?: boolean;
 }
 
-export type UpdateIssueInput = Partial<Pick<Issue, "title" | "body" | "status" | "priority" | "labels">>;
+export type UpdateIssueInput = Partial<
+  Pick<Issue, "title" | "body" | "status" | "priority" | "labels" | "branch" | "pr_url" | "pr_number">
+> & {
+  assignee_user_id?: string | null;
+  sync_external?: boolean;
+};
 
 export type ImportProvider = "github" | "gitlab";
 
 export interface ImportIssuesResult {
   provider: ImportProvider;
   imported: number;
+  updated?: number;
   skipped: number;
   truncated: boolean;
 }
@@ -155,6 +170,56 @@ export async function addIssueComment(environmentId: string, number: number, bod
     body,
   });
   return data.comment;
+}
+
+export async function updateIssueComment(
+  environmentId: string,
+  number: number,
+  commentId: string,
+  body: string
+): Promise<IssueComment> {
+  const { data } = await authedAxios.patch<{ comment: IssueComment }>(
+    issuesUrl(environmentId, number, "comments", commentId),
+    { body }
+  );
+  return data.comment;
+}
+
+export async function deleteIssueComment(
+  environmentId: string,
+  number: number,
+  commentId: string
+): Promise<void> {
+  await authedAxios.delete(issuesUrl(environmentId, number, "comments", commentId));
+}
+
+export async function listEnvironmentIssueMembers(
+  environmentId: string,
+  signal?: AbortSignal
+): Promise<IssueMember[]> {
+  const { data } = await authedAxios.get<{ members: IssueMember[] }>(issuesUrl(environmentId, "members"), { signal });
+  return data.members || [];
+}
+
+export async function syncEnvironmentIssues(
+  environmentId: string,
+  input: { provider?: ImportProvider; state?: IssueStateFilter | "all" } = {}
+): Promise<ImportIssuesResult> {
+  const { data } = await authedAxios.post<ImportIssuesResult>(issuesUrl(environmentId, "sync"), input);
+  return data;
+}
+
+export async function syncSingleIssue(
+  environmentId: string,
+  number: number,
+  action?: "publish" | "sync"
+): Promise<{ issue: Issue; action: "published" | "synced"; comments_imported: number }> {
+  const { data } = await authedAxios.post<{
+    issue: Issue;
+    action: "published" | "synced";
+    comments_imported: number;
+  }>(issuesUrl(environmentId, number, "sync"), action ? { action } : {});
+  return data;
 }
 
 export async function assignIssueAgent(
