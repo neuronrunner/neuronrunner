@@ -1,0 +1,92 @@
+name: Sync Core to Cloud
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: sync-cloud
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync-cloud:
+    if: github.repository == 'neuronrunner/neuronrunner'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deploy key secret
+        id: check-key
+        env:
+          CLOUD_DEPLOY_KEY: ${{ secrets.CLOUD_DEPLOY_KEY }}
+        run: |
+          if [ -z "$CLOUD_DEPLOY_KEY" ]; then
+            echo "::warning::CLOUD_DEPLOY_KEY secret is not configured; skipping cloud sync."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout core (latest main)
+        if: steps.check-key.outputs.configured == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Configure SSH for cloud repo
+        if: steps.check-key.outputs.configured == 'true'
+        env:
+          CLOUD_DEPLOY_KEY: ${{ secrets.CLOUD_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$CLOUD_DEPLOY_KEY" > ~/.ssh/cloud_deploy_key
+          chmod 600 ~/.ssh/cloud_deploy_key
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Update core submodule in neuronrunner-cloud
+        if: steps.check-key.outputs.configured == 'true'
+        env:
+          GIT_SSH_COMMAND: ssh -i ~/.ssh/cloud_deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
+        run: |
+          set -euo pipefail
+
+          CORE_SHA="$(git rev-parse HEAD)"
+          CORE_SHORT="${CORE_SHA:0:7}"
+          CORE_SUBJECT="$(git log -1 --pretty=%s)"
+
+          git clone --depth 1 --branch master git@github.com:neuronrunner/neuronrunner-cloud.git /tmp/cloud
+          cd /tmp/cloud
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for attempt in 1 2 3; do
+            if [ "$attempt" -gt 1 ]; then
+              git fetch origin master --depth 1
+              git reset --hard origin/master
+            fi
+
+            CURRENT_SHA="$(git ls-tree HEAD core | awk '{print $3}')"
+            if [ "$CURRENT_SHA" = "$CORE_SHA" ]; then
+              echo "neuronrunner-cloud core is already at ${CORE_SHORT}; nothing to do."
+              exit 0
+            fi
+
+            git update-index --cacheinfo "160000,${CORE_SHA},core"
+            git commit -m "chore(core): bump core to ${CORE_SHORT}" -m "${CORE_SUBJECT}"
+
+            if git push origin master; then
+              echo "Pushed core ${CORE_SHORT} to neuronrunner-cloud master."
+              exit 0
+            fi
+
+            echo "Push rejected (attempt ${attempt}/3), retrying on latest origin/master..."
+          done
+
+          echo "::error::Failed to push core update to neuronrunner-cloud after 3 attempts."
+          exit 1
