@@ -19,6 +19,8 @@ interface CreateIssueDialogProps {
   onOpenChange: (open: boolean) => void;
   environmentId: string;
   environmentName: string;
+  hasExternalRepo?: boolean;
+  externalProviderLabel?: string;
   onCreated: (issue: Issue) => void;
 }
 
@@ -32,7 +34,15 @@ function PriorityOption({ priority, label }: { priority: IssuePriority; label: s
   );
 }
 
-export function CreateIssueDialog({ open, onOpenChange, environmentId, environmentName, onCreated }: CreateIssueDialogProps) {
+export function CreateIssueDialog({
+  open,
+  onOpenChange,
+  environmentId,
+  environmentName,
+  hasExternalRepo = false,
+  externalProviderLabel = "GitHub",
+  onCreated,
+}: CreateIssueDialogProps) {
   const { t } = useTranslation("git");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -40,6 +50,7 @@ export function CreateIssueDialog({ open, onOpenChange, environmentId, environme
   const [priority, setPriority] = useState<IssuePriority>("none");
   const [labels, setLabels] = useState<string[]>([]);
   const [labelDraft, setLabelDraft] = useState("");
+  const [syncExternal, setSyncExternal] = useState(hasExternalRepo);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -53,9 +64,10 @@ export function CreateIssueDialog({ open, onOpenChange, environmentId, environme
     setPriority("none");
     setLabels([]);
     setLabelDraft("");
+    setSyncExternal(hasExternalRepo);
     setError(null);
     setBusy(false);
-  }, [open]);
+  }, [open, hasExternalRepo]);
 
   const commitLabels = (raw: string) => {
     const names = raw
@@ -86,6 +98,7 @@ export function CreateIssueDialog({ open, onOpenChange, environmentId, environme
         body,
         priority,
         labels: allLabels.map((name) => ({ name, color: "" })),
+        sync_external: hasExternalRepo && syncExternal,
       });
       toaster.create({ title: t("issues.created", { number: issue.number }), type: "success" });
       onOpenChange(false);
@@ -254,6 +267,25 @@ export function CreateIssueDialog({ open, onOpenChange, environmentId, environme
                 </div>
               </div>
             </div>
+
+            {hasExternalRepo && (
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-border bg-muted/15 px-3.5 py-2.5 text-xs">
+                <input
+                  type="checkbox"
+                  checked={syncExternal}
+                  onChange={(e) => setSyncExternal(e.target.checked)}
+                  className="h-4 w-4 rounded border-border accent-indigo-600"
+                />
+                <div>
+                  <p className="font-medium text-foreground">
+                    {t("issues.syncOnCreateLabel", { provider: externalProviderLabel })}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("issues.syncOnCreateDesc", { provider: externalProviderLabel })}
+                  </p>
+                </div>
+              </label>
+            )}
 
             {error && (
               <p role="alert" className="flex items-start gap-2 rounded-xl border border-destructive/20 bg-destructive/5 px-3 py-2.5 text-xs text-destructive">

@@ -151,6 +151,7 @@ def create_issue(
 
 
 EDITABLE_FIELDS = ("title", "body", "status", "priority", "labels")
+USER_EDITABLE_FIELDS = ("title", "body", "status", "priority", "labels", "branch", "pr_url", "pr_number", "assignee_user_id")
 AGENT_EDITABLE_FIELDS = ("status", "branch", "pr_url", "pr_number")
 
 
@@ -185,10 +186,44 @@ def update_issue(issue: Issue, data: dict[str, Any], *, allowed: Iterable[str] =
         except (TypeError, ValueError) as exc:
             raise IssueError("pr_number must be an integer.", code="invalid_pr_number") from exc
         changed.append("pr_number")
+    if "assignee_user_id" in data and "assignee_user_id" in allowed:
+        raw_assignee = data["assignee_user_id"]
+        if raw_assignee in (None, ""):
+            issue.assignee_user = None
+            changed.append("assignee_user")
+        else:
+            from django.contrib.auth import get_user_model
+            from sandbox.models import WorkspaceMembership
+
+            User = get_user_model()
+            target_user = User.objects.filter(pk=raw_assignee).first()
+            if not target_user:
+                raise IssueError("Assignee user not found.", code="invalid_assignee")
+            if issue.sandbox.workspace_id:
+                is_member = (
+                    issue.sandbox.workspace.owner_id == target_user.pk
+                    or WorkspaceMembership.objects.filter(
+                        workspace_id=issue.sandbox.workspace_id,
+                        user=target_user,
+                    ).exists()
+                )
+                if not is_member:
+                    raise IssueError("Assignee must be a member of this workspace.", code="invalid_assignee")
+            elif issue.sandbox.user_id != target_user.pk:
+                raise IssueError("Assignee must have access to this environment.", code="invalid_assignee")
+            issue.assignee_user = target_user
+            changed.append("assignee_user")
     if not changed:
         return issue
     issue.save(update_fields=[*dict.fromkeys(changed), "updated_at"])
     return issue
+
+
+def update_comment(comment: IssueComment, body: Any) -> IssueComment:
+    comment.body = clean_comment(body)
+    comment.save(update_fields=["body", "updated_at"])
+    Issue.objects.filter(pk=comment.issue_id).update(updated_at=timezone.now())
+    return comment
 
 
 def add_comment(
@@ -392,9 +427,11 @@ def serialize_comment(comment: IssueComment) -> dict[str, Any]:
     return {
         "id": str(comment.uuid),
         "author": name,
+        "author_id": str(comment.author_user_id) if comment.author_user_id else None,
         "author_type": comment.author_type,
         "body": comment.body,
         "conversation_id": str(comment.conversation_id) if comment.conversation_id else None,
+        "external_id": comment.external_id or None,
         "created_at": comment.created_at.isoformat(),
         "updated_at": comment.updated_at.isoformat(),
     }

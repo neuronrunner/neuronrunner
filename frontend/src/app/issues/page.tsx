@@ -6,11 +6,14 @@ import { useTranslation } from "react-i18next";
 import {
   LuArrowRight,
   LuBot,
+  LuCheck,
   LuCircleAlert,
   LuCircleCheck,
   LuCircleDot,
+  LuColumns3,
   LuDownload,
-  LuExternalLink,
+  LuGitPullRequest,
+  LuList,
   LuLoaderCircle,
   LuMessageSquare,
   LuPlus,
@@ -19,15 +22,30 @@ import {
   LuX,
 } from "react-icons/lu";
 import { Button } from "@/components/ui/button";
+import { toaster } from "@/components/ui/toaster";
 import { WorkspaceSidebarToggle } from "@/components/workspace-page-header";
 import { RepositoryEmptyState, RepositoryLoading, RepositoryTimestamp } from "@/components/git/repository-ui";
 import { RepositoryPicker } from "@/components/git/repository-picker";
 import { CreateIssueDialog } from "@/components/issues/create-issue-dialog";
 import { ImportIssuesDialog } from "@/components/issues/import-issues-dialog";
-import { IssueDetail } from "@/components/issues/issue-detail";
-import { IssueLabelChip, IssuePriorityMark, repositoryWebUrl, STATUS_STYLE } from "@/components/issues/issue-ui";
+import { countChecklistItems, IssueDetail } from "@/components/issues/issue-detail";
+import {
+  IssueLabelChip,
+  IssuePriorityMark,
+  repositoryWebUrl,
+  STATUS_STYLE,
+} from "@/components/issues/issue-ui";
 import { useLoadMoreOnScroll } from "@/hooks/use-load-more-on-scroll";
-import { issuesError, listIssues, type Issue, type IssueCounts, type IssueStateFilter } from "@/lib/issues-api";
+import {
+  issuesError,
+  listIssues,
+  syncEnvironmentIssues,
+  updateIssue,
+  type Issue,
+  type IssueCounts,
+  type IssueStateFilter,
+  type IssueStatus,
+} from "@/lib/issues-api";
 import { readListCache, writeListCache } from "@/lib/list-cache";
 import { useCloseRightPanelOnMount } from "@/hooks/use-close-right-panel";
 import useSandboxProjectsStore from "@/stores/sandbox-projects";
@@ -37,12 +55,15 @@ interface IssuesCache {
   issues: Issue[];
   hasNext: boolean;
 }
-const issuesCacheKey = (environmentId: string | null, filter: string, query: string) =>
-  environmentId ? `issues:${environmentId}:${filter}:${query}` : null;
-const countsCacheKey = (environmentId: string | null) => (environmentId ? `issues-counts:${environmentId}` : null);
+const issuesCacheKey = (environmentId: string | null, filter: string, query: string, viewMode: string) =>
+  environmentId ? `issues:${environmentId}:${viewMode}:${filter}:${query}` : null;
+const countsCacheKey = (environmentId: string | null) =>
+  environmentId ? `issues-counts:${environmentId}` : null;
 
 const PAGE_SIZE = 50;
+const BOARD_PAGE_SIZE = 100;
 const SEARCH_DEBOUNCE_MS = 250;
+const BOARD_COLUMNS: IssueStatus[] = ["todo", "in_progress", "in_review", "done"];
 
 export default function IssuesPage() {
   const { t } = useTranslation("git");
@@ -52,12 +73,15 @@ export default function IssuesPage() {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const filter: IssueStateFilter = searchParams.get("state") === "closed" ? "closed" : "open";
+  const viewMode: "list" | "board" = searchParams.get("view") === "board" ? "board" : "list";
   const parsedIssue = Number.parseInt(searchParams.get("issue") || "", 10);
   const selectedNumber = Number.isFinite(parsedIssue) && parsedIssue > 0 ? parsedIssue : null;
   const urlEnvironment = searchParams.get("env");
 
-  // Issues are scoped to a repo-backed environment; the hidden files-root row is not one.
-  const environments = useMemo(() => sandboxes.filter((sandbox) => sandbox.filesystem_path !== "/workspace"), [sandboxes]);
+  const environments = useMemo(
+    () => sandboxes.filter((sandbox) => sandbox.filesystem_path !== "/workspace"),
+    [sandboxes]
+  );
   const environment = useMemo(
     () =>
       environments.find((item) => item.uuid === urlEnvironment) ||
@@ -68,12 +92,13 @@ export default function IssuesPage() {
   );
   const environmentId = environment?.uuid ?? null;
 
-  // Seed from the last result for this view so coming back to the page paints at once (refreshing behind it).
-  const initialKey = issuesCacheKey(environmentId, filter, "");
+  const initialKey = issuesCacheKey(environmentId, filter, "", viewMode);
   const initialCache = readListCache<IssuesCache>(initialKey);
   const [issues, setIssues] = useState<Issue[]>(initialCache?.issues ?? []);
   const [hasNext, setHasNext] = useState(initialCache?.hasNext ?? false);
-  const [counts, setCounts] = useState<IssueCounts | null>(readListCache<IssueCounts>(countsCacheKey(environmentId)) ?? null);
+  const [counts, setCounts] = useState<IssueCounts | null>(
+    readListCache<IssueCounts>(countsCacheKey(environmentId)) ?? null
+  );
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -82,9 +107,13 @@ export default function IssuesPage() {
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [quickFilter, setQuickFilter] = useState<"all" | "agent" | "urgent">("all");
   const [dataLoaded, setDataLoaded] = useState(Boolean(initialCache));
   const [createOpen, setCreateOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [syncingRepo, setSyncingRepo] = useState(false);
+  const [draggingNumber, setDraggingNumber] = useState<number | null>(null);
+  const [dragOverColumn, setDragOverColumn] = useState<IssueStatus | null>(null);
 
   const loadMoreRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -115,6 +144,13 @@ export default function IssuesPage() {
     });
   };
 
+  const changeViewMode = (next: "list" | "board") => {
+    updateParams((params) => {
+      if (next === "board") params.set("view", "board");
+      else params.delete("view");
+    });
+  };
+
   const changeEnvironment = (uuid: string) => {
     setQuery("");
     updateParams((params) => {
@@ -128,7 +164,6 @@ export default function IssuesPage() {
     return () => window.clearTimeout(timer);
   }, [query]);
 
-  // First page (also reruns on environment, filter, search or manual refresh).
   useEffect(() => {
     if (!environmentId) {
       viewKeyRef.current = null;
@@ -136,9 +171,9 @@ export default function IssuesPage() {
       setDataLoaded(false);
       return;
     }
-    // Entering another view (page, environment, tab or search): show its last result right away and refresh
-    // behind it; with nothing cached, drop the previous view's rows so they never sit under the wrong tab.
-    const cacheKey = issuesCacheKey(environmentId, filter, debouncedQuery);
+    const effectiveState = viewMode === "board" ? "all" : filter;
+    const perPage = viewMode === "board" ? BOARD_PAGE_SIZE : PAGE_SIZE;
+    const cacheKey = issuesCacheKey(environmentId, effectiveState, debouncedQuery, viewMode);
     if (viewKeyRef.current !== cacheKey) {
       viewKeyRef.current = cacheKey;
       const cached = readListCache<IssuesCache>(cacheKey);
@@ -152,7 +187,11 @@ export default function IssuesPage() {
     setLoading(true);
     setError(null);
     setLoadMoreError(null);
-    listIssues(environmentId, { state: filter, q: debouncedQuery, page: 1, per_page: PAGE_SIZE }, controller.signal)
+    listIssues(
+      environmentId,
+      { state: effectiveState, q: debouncedQuery, page: 1, per_page: perPage },
+      controller.signal
+    )
       .then((response) => {
         if (controller.signal.aborted) return;
         setIssues(response.issues);
@@ -174,10 +213,10 @@ export default function IssuesPage() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [environmentId, filter, debouncedQuery, revision, t]);
+  }, [environmentId, filter, viewMode, debouncedQuery, revision, t]);
 
   const loadMore = useCallback(async () => {
-    if (!environmentId || loadMoreInFlight.current || !hasNext) return;
+    if (!environmentId || loadMoreInFlight.current || !hasNext || viewMode === "board") return;
     const generation = generationRef.current;
     loadMoreInFlight.current = true;
     setLoadingMore(true);
@@ -189,7 +228,7 @@ export default function IssuesPage() {
         page: page + 1,
         per_page: PAGE_SIZE,
       });
-      if (generationRef.current !== generation) return; // the list was reloaded or switched meanwhile
+      if (generationRef.current !== generation) return;
       setIssues((prev) => {
         const seen = new Set(prev.map((issue) => issue.number));
         return [...prev, ...response.issues.filter((issue) => !seen.has(issue.number))];
@@ -203,17 +242,16 @@ export default function IssuesPage() {
       loadMoreInFlight.current = false;
       setLoadingMore(false);
     }
-  }, [environmentId, hasNext, filter, debouncedQuery, page, t]);
+  }, [environmentId, hasNext, viewMode, filter, debouncedQuery, page, t]);
 
   useLoadMoreOnScroll({
-    enabled: hasNext && !loading && !loadingMore && !loadMoreError,
+    enabled: viewMode === "list" && hasNext && !loading && !loadingMore && !loadMoreError,
     onLoadMore: loadMore,
     rootRef: scrollRef,
     sentinelRef: loadMoreRef,
     itemCount: issues.length,
   });
 
-  // Reuse the repository picker's look: one entry per environment, keyed by its folder.
   const pickerRepositories = useMemo(
     () =>
       environments.map((item) => ({
@@ -230,17 +268,75 @@ export default function IssuesPage() {
   };
   const repoWebUrl = repositoryWebUrl(environment?.repo_url);
   const isGitlabRepo = Boolean(repoWebUrl && !/^https:\/\/github\.com\//i.test(repoWebUrl));
+  const hasExternalRepo = Boolean(environment?.repo_url || environment?.repo_full_name);
+  const providerLabel = isGitlabRepo ? "GitLab" : "GitHub";
 
   const refresh = () => setRevision((value) => value + 1);
   const environmentName = environment ? environment.display_name || environment.slug : "";
-  const hasQuery = Boolean(debouncedQuery.trim());
+  const hasQuery = Boolean(debouncedQuery.trim()) || quickFilter !== "all";
+
+  const visibleIssues = useMemo(() => {
+    if (quickFilter === "agent") return issues.filter((i) => i.assigned_to_agent);
+    if (quickFilter === "urgent") return issues.filter((i) => i.priority === "high" || i.priority === "urgent");
+    return issues;
+  }, [issues, quickFilter]);
+
+  const handleSyncRepository = async () => {
+    if (!environmentId || syncingRepo) return;
+    setSyncingRepo(true);
+    try {
+      const res = await syncEnvironmentIssues(environmentId, { state: "all" });
+      toaster.create({
+        title: t("issues.syncCompletedToast", {
+          provider: res.provider === "gitlab" ? "GitLab" : "GitHub",
+          imported: res.imported,
+          updated: res.updated ?? 0,
+        }),
+        type: "success",
+      });
+      refresh();
+    } catch (err) {
+      toaster.create({ title: issuesError(err, t("issues.importFailed")), type: "error" });
+    } finally {
+      setSyncingRepo(false);
+    }
+  };
+
+  const handleMoveBoardCard = async (issueNumber: number, targetStatus: IssueStatus) => {
+    if (!environmentId) return;
+    const current = issues.find((i) => i.number === issueNumber);
+    if (!current || current.status === targetStatus) return;
+    setIssues((prev) =>
+      prev.map((item) =>
+        item.number === issueNumber
+          ? {
+              ...item,
+              status: targetStatus,
+              state: targetStatus === "done" || targetStatus === "cancelled" ? "closed" : "open",
+            }
+          : item
+      )
+    );
+    try {
+      await updateIssue(environmentId, issueNumber, { status: targetStatus });
+      refresh();
+    } catch (err) {
+      toaster.create({ title: issuesError(err, t("issues.updateFailed")), type: "error" });
+      refresh();
+    }
+  };
 
   return (
     <main className="workspace-page relative flex h-full min-h-0 min-w-0 flex-col bg-background">
       <WorkspaceSidebarToggle label={t("common.openSidebar")} />
 
       <div ref={scrollRef} className="workspace-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="mx-auto w-full max-w-5xl space-y-6 px-4 pb-6 pt-14 sm:px-8 sm:pb-9">
+        <div
+          className={cn(
+            "mx-auto w-full space-y-6 px-4 pb-6 pt-14 sm:px-8 sm:pb-9",
+            viewMode === "board" && selectedNumber === null ? "max-w-7xl" : "max-w-5xl"
+          )}
+        >
           <div className="workspace-page-enter flex items-start justify-between gap-4">
             <div>
               <p className="mb-2 text-[10px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
@@ -269,42 +365,56 @@ export default function IssuesPage() {
           </div>
 
           {!environment ? (
-            <RepositoryEmptyState title={t("issues.noEnvironmentsTitle")} description={t("issues.noEnvironmentsDesc")} />
+            <RepositoryEmptyState
+              title={t("issues.noEnvironmentsTitle")}
+              description={t("issues.noEnvironmentsDesc")}
+            />
           ) : (
             <>
               <div
-                className="workspace-page-enter flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3 sm:p-4"
+                className="workspace-page-enter flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3 sm:p-4"
                 style={{ animationDelay: "90ms" }}
               >
                 <div className="min-w-0 flex-1 sm:max-w-sm">
-                  <RepositoryPicker repositories={pickerRepositories} value={environment.filesystem_path} onChange={changeEnvironmentByPath} />
+                  <RepositoryPicker
+                    repositories={pickerRepositories}
+                    value={environment.filesystem_path}
+                    onChange={changeEnvironmentByPath}
+                  />
                 </div>
-                {repoWebUrl && (
-                  <a
-                    href={repoWebUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    aria-label={isGitlabRepo ? t("issues.viewOnGitlab") : t("issues.viewOnGithubAriaLabel")}
+
+                <div className="ml-auto flex items-center gap-1.5">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    loading={syncingRepo}
+                    disabled={!hasExternalRepo}
+                    onClick={() => void handleSyncRepository()}
+                    title={!hasExternalRepo ? t("issues.importNoRepo") : undefined}
+                    className="h-8 gap-1.5 text-xs"
                   >
-                    <span className="hidden sm:inline">{isGitlabRepo ? t("issues.viewOnGitlab") : t("common.viewOnGithub")}</span>
-                    <LuExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                )}
-                <button
-                  type="button"
-                  disabled={!environment.repo_url && !environment.repo_full_name}
-                  onClick={() => setImportOpen(true)}
-                  title={!environment.repo_url && !environment.repo_full_name ? t("issues.importNoRepo") : undefined}
-                  className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-                >
-                  <LuDownload className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">{t("issues.import")}</span>
-                </button>
+                    <LuRefreshCw className="h-3.5 w-3.5" />
+                    <span>{t("issues.syncRepoBtn", { provider: providerLabel })}</span>
+                  </Button>
+
+                  <button
+                    type="button"
+                    disabled={!hasExternalRepo}
+                    onClick={() => setImportOpen(true)}
+                    title={!hasExternalRepo ? t("issues.importNoRepo") : undefined}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                  >
+                    <LuDownload className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">{t("issues.import")}</span>
+                  </button>
+                </div>
               </div>
 
               {error && (
-                <div role="alert" className="flex items-start gap-3 rounded-xl border border-destructive/20 bg-destructive/5 p-4">
+                <div
+                  role="alert"
+                  className="flex items-start gap-3 rounded-xl border border-destructive/20 bg-destructive/5 p-4"
+                >
                   <LuCircleAlert aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium">{t("issues.loadErrorTitle")}</p>
@@ -333,42 +443,106 @@ export default function IssuesPage() {
                 <>
                   <div className="workspace-page-enter space-y-3" style={{ animationDelay: "130ms" }}>
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div
-                        className="inline-flex gap-1 rounded-lg border border-border bg-muted/40 p-1"
-                        role="group"
-                        aria-label={t("issues.statusFilterAriaLabel")}
-                      >
-                        {(["open", "closed"] as const).map((state) => (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {viewMode === "list" && (
+                          <div
+                            className="inline-flex gap-1 rounded-lg border border-border bg-muted/40 p-1"
+                            role="group"
+                            aria-label={t("issues.statusFilterAriaLabel")}
+                          >
+                            {(["open", "closed"] as const).map((state) => (
+                              <button
+                                key={state}
+                                type="button"
+                                aria-pressed={filter === state}
+                                onClick={() => changeFilter(state)}
+                                className={cn(
+                                  "inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-colors",
+                                  filter === state
+                                    ? "bg-card text-foreground shadow-sm"
+                                    : "text-muted-foreground hover:text-foreground"
+                                )}
+                              >
+                                {state === "open" ? (
+                                  <LuCircleDot
+                                    aria-hidden
+                                    className={cn(
+                                      "h-3.5 w-3.5",
+                                      filter === state && "text-emerald-600 dark:text-emerald-400"
+                                    )}
+                                  />
+                                ) : (
+                                  <LuCircleCheck
+                                    aria-hidden
+                                    className={cn(
+                                      "h-3.5 w-3.5",
+                                      filter === state && "text-violet-600 dark:text-violet-400"
+                                    )}
+                                  />
+                                )}
+                                {state === "open" ? t("status.open") : t("status.closed")}
+                                {counts && (
+                                  <span className="rounded-full bg-muted-foreground/15 px-1.5 py-px text-[10px] font-semibold tabular-nums text-muted-foreground">
+                                    {counts[state]}
+                                  </span>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* List / Kanban Board View Toggle */}
+                        <div className="inline-flex gap-0.5 rounded-lg border border-border bg-muted/40 p-1">
                           <button
-                            key={state}
                             type="button"
-                            aria-pressed={filter === state}
-                            onClick={() => changeFilter(state)}
+                            aria-pressed={viewMode === "list"}
+                            onClick={() => changeViewMode("list")}
                             className={cn(
-                              "inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-colors",
-                              filter === state ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                              "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                              viewMode === "list"
+                                ? "bg-card text-foreground shadow-sm"
+                                : "text-muted-foreground hover:text-foreground"
                             )}
                           >
-                            {state === "open" ? (
-                              <LuCircleDot
-                                aria-hidden
-                                className={cn("h-3.5 w-3.5", filter === state && "text-emerald-600 dark:text-emerald-400")}
-                              />
-                            ) : (
-                              <LuCircleCheck
-                                aria-hidden
-                                className={cn("h-3.5 w-3.5", filter === state && "text-violet-600 dark:text-violet-400")}
-                              />
-                            )}
-                            {state === "open" ? t("status.open") : t("status.closed")}
-                            {counts && (
-                              <span className="rounded-full bg-muted-foreground/15 px-1.5 py-px text-[10px] font-semibold tabular-nums text-muted-foreground">
-                                {counts[state]}
-                              </span>
-                            )}
+                            <LuList className="h-3.5 w-3.5" />
+                            <span>{t("issues.viewModes.list")}</span>
                           </button>
-                        ))}
+                          <button
+                            type="button"
+                            aria-pressed={viewMode === "board"}
+                            onClick={() => changeViewMode("board")}
+                            className={cn(
+                              "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                              viewMode === "board"
+                                ? "bg-card text-foreground shadow-sm"
+                                : "text-muted-foreground hover:text-foreground"
+                            )}
+                          >
+                            <LuColumns3 className="h-3.5 w-3.5" />
+                            <span>{t("issues.viewModes.board")}</span>
+                          </button>
+                        </div>
+
+                        {/* Quick filter pills */}
+                        <div className="hidden items-center gap-1 sm:inline-flex">
+                          {(["all", "agent", "urgent"] as const).map((qf) => (
+                            <button
+                              key={qf}
+                              type="button"
+                              onClick={() => setQuickFilter(qf)}
+                              className={cn(
+                                "rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                                quickFilter === qf
+                                  ? "border-primary/40 bg-primary/10 text-primary"
+                                  : "border-border bg-card text-muted-foreground hover:text-foreground"
+                              )}
+                            >
+                              {t(`issues.quickFilter.${qf}`)}
+                            </button>
+                          ))}
+                        </div>
                       </div>
+
                       <div className="relative w-full sm:w-64">
                         <LuSearch
                           aria-hidden
@@ -393,18 +567,19 @@ export default function IssuesPage() {
                         )}
                       </div>
                     </div>
-                    {dataLoaded && !loading && !error && (
+
+                    {viewMode === "list" && dataLoaded && !loading && !error && (
                       <p aria-live="polite" className="text-[11px] text-muted-foreground">
                         {hasQuery
-                          ? t("common.matchingCount", { count: issues.length })
+                          ? t("common.matchingCount", { count: visibleIssues.length })
                           : `${
                               filter === "open"
-                                ? issues.length === 1
-                                  ? t("issues.countOpenOne", { count: issues.length })
-                                  : t("issues.countOpenOther", { count: issues.length })
-                                : issues.length === 1
-                                  ? t("issues.countClosedOne", { count: issues.length })
-                                  : t("issues.countClosedOther", { count: issues.length })
+                                ? visibleIssues.length === 1
+                                  ? t("issues.countOpenOne", { count: visibleIssues.length })
+                                  : t("issues.countOpenOther", { count: visibleIssues.length })
+                                : visibleIssues.length === 1
+                                  ? t("issues.countClosedOne", { count: visibleIssues.length })
+                                  : t("issues.countClosedOther", { count: visibleIssues.length })
                             }${hasNext ? t("common.scrollForMoreSuffix") : ""}`}
                       </p>
                     )}
@@ -413,129 +588,293 @@ export default function IssuesPage() {
                   {loading && issues.length === 0 ? (
                     <RepositoryLoading label={t("issues.loading")} />
                   ) : !error && dataLoaded ? (
-                    <div className="workspace-page-enter" style={{ animationDelay: "170ms" }}>
-                      {issues.length === 0 ? (
-                        <RepositoryEmptyState
-                          title={hasQuery ? t("issues.noMatchingTitle") : filter === "open" ? t("issues.noOpenTitle") : t("issues.noClosedTitle")}
-                          description={
-                            hasQuery
-                              ? t("issues.noMatchingDesc")
-                              : filter === "open"
-                                ? t("issues.noOpenDesc")
-                                : t("issues.noClosedDesc")
-                          }
-                        >
-                          {hasQuery ? (
-                            <Button variant="outline" size="sm" onClick={() => setQuery("")}>
-                              {t("common.clearSearch")}
-                            </Button>
-                          ) : (
-                            filter === "open" && (
-                              <Button variant="outline" size="sm" onClick={() => setCreateOpen(true)}>
-                                <LuPlus />
-                                {t("issues.new")}
-                              </Button>
-                            )
-                          )}
-                        </RepositoryEmptyState>
-                      ) : (
-                        <ul className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
-                          {issues.map((issue) => {
-                            const { icon: StatusIcon, tile } = STATUS_STYLE[issue.status];
-                            return (
-                              <li key={issue.id}>
-                                <button
-                                  type="button"
-                                  onClick={() => selectIssue(issue.number)}
-                                  className="group relative flex w-full min-w-0 items-start gap-3 px-4 py-4 text-left transition-colors before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-indigo-500 before:opacity-0 before:transition-opacity hover:bg-muted/40 hover:before:opacity-100 focus-visible:bg-muted/40 focus-visible:before:opacity-100 focus-visible:outline-offset-[-2px] sm:gap-4 sm:px-5"
-                                >
-                                  <span className={cn("mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl", tile)}>
-                                    <StatusIcon aria-hidden className="h-4 w-4" />
-                                  </span>
-                                  <span className="min-w-0 flex-1">
-                                    <span className="line-clamp-2 break-words text-sm font-semibold leading-6 transition-colors group-hover:text-primary">
-                                      {issue.title}
-                                    </span>
-                                    <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
-                                      <span className="font-mono font-medium">#{issue.number}</span>
-                                      <span className="break-all">
-                                        {t("common.byAuthor", { author: issue.creator.name || t("common.unknownAuthor") })}
-                                      </span>
-                                      <span className="text-muted-foreground/50" aria-hidden>
-                                        ·
-                                      </span>
-                                      <RepositoryTimestamp value={issue.updated_at} prefix={t("timestamps.updatedPrefix")} />
-                                      {issue.priority !== "none" && <IssuePriorityMark priority={issue.priority} />}
-                                    </span>
-                                    {issue.labels.length > 0 && (
-                                      <span className="mt-2.5 flex flex-wrap gap-1.5">
-                                        {issue.labels.map((label) => (
-                                          <IssueLabelChip key={label.name} label={label} size="xs" />
-                                        ))}
-                                      </span>
-                                    )}
-                                  </span>
-                                  <div className="flex shrink-0 items-center gap-3 pt-1">
-                                    {issue.assigned_to_agent && (
-                                      <span
-                                        className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium text-indigo-600 dark:text-indigo-400"
-                                        title={t("issues.agentAssigned")}
-                                      >
-                                        {issue.agent_running ? (
-                                          <LuLoaderCircle aria-hidden className="h-3 w-3 animate-spin" />
-                                        ) : (
-                                          <LuBot aria-hidden className="h-3 w-3" />
-                                        )}
-                                        <span className="hidden sm:inline">{t("issues.agent")}</span>
-                                      </span>
-                                    )}
-                                    {issue.comments > 0 && (
-                                      <span
-                                        className="hidden shrink-0 items-center gap-1 text-[11px] text-muted-foreground sm:inline-flex"
-                                        title={t("common.commentsCount", { count: issue.comments })}
-                                      >
-                                        <LuMessageSquare className="h-3.5 w-3.5" />
-                                        <span>{issue.comments}</span>
-                                      </span>
-                                    )}
-                                    <LuArrowRight
-                                      aria-hidden
-                                      className="h-4 w-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
-                                    />
-                                  </div>
-                                </button>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      )}
+                    viewMode === "board" ? (
+                      /* KANBAN BOARD VIEW */
+                      <div className="workspace-page-enter grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+                        {BOARD_COLUMNS.map((colStatus) => {
+                          const { icon: ColIcon } = STATUS_STYLE[colStatus];
+                          const colIssues = visibleIssues.filter((i) => i.status === colStatus);
+                          const isOver = dragOverColumn === colStatus;
+                          return (
+                            <div
+                              key={colStatus}
+                              onDragOver={(e) => {
+                                e.preventDefault();
+                                setDragOverColumn(colStatus);
+                              }}
+                              onDragLeave={() => setDragOverColumn((cur) => (cur === colStatus ? null : cur))}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                setDragOverColumn(null);
+                                const rawNum = Number.parseInt(e.dataTransfer.getData("text/plain"), 10);
+                                const targetNum = Number.isFinite(rawNum) ? rawNum : draggingNumber;
+                                if (targetNum) void handleMoveBoardCard(targetNum, colStatus);
+                                setDraggingNumber(null);
+                              }}
+                              className={cn(
+                                "flex min-h-[26rem] flex-col rounded-2xl border bg-muted/20 p-3 transition-colors",
+                                isOver ? "border-indigo-500/60 bg-indigo-500/5" : "border-border"
+                              )}
+                            >
+                              <div className="mb-3 flex items-center justify-between px-1">
+                                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                                  <ColIcon className="h-3.5 w-3.5 text-muted-foreground" />
+                                  <span>{t(`issues.statusNames.${colStatus}`)}</span>
+                                </div>
+                                <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                                  {colIssues.length}
+                                </span>
+                              </div>
 
-                      {hasNext && (
-                        <div
-                          ref={loadMoreRef}
-                          className="flex min-h-12 items-center justify-center gap-2 border-t border-border/40 py-4 text-xs text-muted-foreground"
-                        >
-                          {loadMoreError ? (
-                            <div role="alert" className="text-center">
-                              <p className="text-xs text-destructive">{loadMoreError}</p>
-                              <Button variant="outline" size="sm" onClick={() => void loadMore()} className="mt-2 text-xs">
-                                {t("common.retryLoadingMore")}
-                              </Button>
+                              <div className="flex-1 space-y-2.5">
+                                {colIssues.map((issue) => {
+                                  const cl = countChecklistItems(issue.body || "");
+                                  return (
+                                    <div
+                                      key={issue.id}
+                                      draggable
+                                      onDragStart={(e) => {
+                                        e.dataTransfer.setData("text/plain", String(issue.number));
+                                        setDraggingNumber(issue.number);
+                                      }}
+                                      onDragEnd={() => {
+                                        setDraggingNumber(null);
+                                        setDragOverColumn(null);
+                                      }}
+                                      onClick={() => selectIssue(issue.number)}
+                                      className="cursor-pointer space-y-2 rounded-xl border border-border bg-card p-3.5 shadow-2xs transition-all hover:border-indigo-500/40 hover:shadow-sm"
+                                    >
+                                      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                                        <span className="font-mono font-medium">#{issue.number}</span>
+                                        <div className="flex items-center gap-1.5">
+                                          {issue.priority !== "none" && (
+                                            <IssuePriorityMark priority={issue.priority} />
+                                          )}
+                                          {issue.external && (
+                                            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px]">
+                                              {issue.external.source === "github" ? "GH" : "GL"} #{issue.external.id}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+
+                                      <p className="line-clamp-2 text-xs font-semibold leading-snug text-foreground">
+                                        {issue.title}
+                                      </p>
+
+                                      {issue.labels.length > 0 && (
+                                        <div className="flex flex-wrap gap-1">
+                                          {issue.labels.slice(0, 3).map((label) => (
+                                            <IssueLabelChip key={label.name} label={label} size="xs" />
+                                          ))}
+                                        </div>
+                                      )}
+
+                                      <div className="flex items-center justify-between pt-1 text-[11px] text-muted-foreground">
+                                        <div className="flex items-center gap-2">
+                                          {cl.total > 0 && (
+                                            <span className="inline-flex items-center gap-1 font-mono">
+                                              <LuCheck className="h-3 w-3 text-emerald-500" />
+                                              {cl.done}/{cl.total}
+                                            </span>
+                                          )}
+                                          {issue.pr_number && (
+                                            <span className="inline-flex items-center gap-1 text-primary">
+                                              <LuGitPullRequest className="h-3 w-3" />#{issue.pr_number}
+                                            </span>
+                                          )}
+                                          {issue.comments > 0 && (
+                                            <span className="inline-flex items-center gap-1">
+                                              <LuMessageSquare className="h-3 w-3" />
+                                              {issue.comments}
+                                            </span>
+                                          )}
+                                        </div>
+                                        {issue.assigned_to_agent ? (
+                                          <LuBot className="h-3.5 w-3.5 text-indigo-500" />
+                                        ) : issue.assignee ? (
+                                          <span className="max-w-[80px] truncate text-[10px] font-medium">
+                                            {issue.assignee.name}
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             </div>
-                          ) : (
-                            <span role="status" className="inline-flex items-center gap-2">
-                              {loadingMore && <LuLoaderCircle aria-hidden className="h-4 w-4 animate-spin text-muted-foreground" />}
-                              {loadingMore ? t("issues.loadingMore") : t("issues.scrollForMore")}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {!hasNext && issues.length > 5 && (
-                        <p className="py-4 text-center text-xs text-muted-foreground/60">
-                          {filter === "open" ? t("issues.allOpenLoaded") : t("issues.allClosedLoaded")}
-                        </p>
-                      )}
-                    </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      /* LIST VIEW */
+                      <div className="workspace-page-enter" style={{ animationDelay: "170ms" }}>
+                        {visibleIssues.length === 0 ? (
+                          <RepositoryEmptyState
+                            title={
+                              hasQuery
+                                ? t("issues.noMatchingTitle")
+                                : filter === "open"
+                                  ? t("issues.noOpenTitle")
+                                  : t("issues.noClosedTitle")
+                            }
+                            description={
+                              hasQuery
+                                ? t("issues.noMatchingDesc")
+                                : filter === "open"
+                                  ? t("issues.noOpenDesc")
+                                  : t("issues.noClosedDesc")
+                            }
+                          >
+                            {hasQuery ? (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  setQuery("");
+                                  setQuickFilter("all");
+                                }}
+                              >
+                                {t("common.clearSearch")}
+                              </Button>
+                            ) : (
+                              filter === "open" && (
+                                <Button variant="outline" size="sm" onClick={() => setCreateOpen(true)}>
+                                  <LuPlus />
+                                  {t("issues.new")}
+                                </Button>
+                              )
+                            )}
+                          </RepositoryEmptyState>
+                        ) : (
+                          <ul className="divide-y divide-border/60 overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
+                            {visibleIssues.map((issue) => {
+                              const { icon: StatusIcon, tile } = STATUS_STYLE[issue.status];
+                              const cl = countChecklistItems(issue.body || "");
+                              return (
+                                <li key={issue.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => selectIssue(issue.number)}
+                                    className="group relative flex w-full min-w-0 items-start gap-3 px-4 py-4 text-left transition-colors before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-indigo-500 before:opacity-0 before:transition-opacity hover:bg-muted/40 hover:before:opacity-100 focus-visible:bg-muted/40 focus-visible:before:opacity-100 focus-visible:outline-offset-[-2px] sm:gap-4 sm:px-5"
+                                  >
+                                    <span
+                                      className={cn(
+                                        "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl",
+                                        tile
+                                      )}
+                                    >
+                                      <StatusIcon aria-hidden className="h-4 w-4" />
+                                    </span>
+                                    <span className="min-w-0 flex-1">
+                                      <span className="line-clamp-2 break-words text-sm font-semibold leading-6 transition-colors group-hover:text-primary">
+                                        {issue.title}
+                                      </span>
+                                      <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                                        <span className="font-mono font-medium">#{issue.number}</span>
+                                        <span className="break-all">
+                                          {t("common.byAuthor", {
+                                            author: issue.creator.name || t("common.unknownAuthor"),
+                                          })}
+                                        </span>
+                                        <span className="text-muted-foreground/50" aria-hidden>
+                                          ·
+                                        </span>
+                                        <RepositoryTimestamp
+                                          value={issue.updated_at}
+                                          prefix={t("timestamps.updatedPrefix")}
+                                        />
+                                        {issue.priority !== "none" && <IssuePriorityMark priority={issue.priority} />}
+                                        {cl.total > 0 && (
+                                          <span className="inline-flex items-center gap-1 font-mono">
+                                            <LuCheck className="h-3 w-3 text-emerald-500" />
+                                            {cl.done}/{cl.total}
+                                          </span>
+                                        )}
+                                        {issue.pr_number && (
+                                          <span className="inline-flex items-center gap-1 font-medium text-primary">
+                                            <LuGitPullRequest className="h-3 w-3" />
+                                            PR #{issue.pr_number}
+                                          </span>
+                                        )}
+                                      </span>
+                                      {issue.labels.length > 0 && (
+                                        <span className="mt-2.5 flex flex-wrap gap-1.5">
+                                          {issue.labels.map((label) => (
+                                            <IssueLabelChip key={label.name} label={label} size="xs" />
+                                          ))}
+                                        </span>
+                                      )}
+                                    </span>
+                                    <div className="flex shrink-0 items-center gap-3 pt-1">
+                                      {issue.assigned_to_agent && (
+                                        <span
+                                          className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium text-indigo-600 dark:text-indigo-400"
+                                          title={t("issues.agentAssigned")}
+                                        >
+                                          {issue.agent_running ? (
+                                            <LuLoaderCircle aria-hidden className="h-3 w-3 animate-spin" />
+                                          ) : (
+                                            <LuBot aria-hidden className="h-3 w-3" />
+                                          )}
+                                          <span className="hidden sm:inline">{t("issues.agent")}</span>
+                                        </span>
+                                      )}
+                                      {issue.comments > 0 && (
+                                        <span
+                                          className="hidden shrink-0 items-center gap-1 text-[11px] text-muted-foreground sm:inline-flex"
+                                          title={t("common.commentsCount", { count: issue.comments })}
+                                        >
+                                          <LuMessageSquare className="h-3.5 w-3.5" />
+                                          <span>{issue.comments}</span>
+                                        </span>
+                                      )}
+                                      <LuArrowRight
+                                        aria-hidden
+                                        className="h-4 w-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+                                      />
+                                    </div>
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+
+                        {hasNext && (
+                          <div
+                            ref={loadMoreRef}
+                            className="flex min-h-12 items-center justify-center gap-2 border-t border-border/40 py-4 text-xs text-muted-foreground"
+                          >
+                            {loadMoreError ? (
+                              <div role="alert" className="text-center">
+                                <p className="text-xs text-destructive">{loadMoreError}</p>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => void loadMore()}
+                                  className="mt-2 text-xs"
+                                >
+                                  {t("common.retryLoadingMore")}
+                                </Button>
+                              </div>
+                            ) : (
+                              <span role="status" className="inline-flex items-center gap-2">
+                                {loadingMore && (
+                                  <LuLoaderCircle aria-hidden className="h-4 w-4 animate-spin text-muted-foreground" />
+                                )}
+                                {loadingMore ? t("issues.loadingMore") : t("issues.scrollForMore")}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {!hasNext && visibleIssues.length > 5 && (
+                          <p className="py-4 text-center text-xs text-muted-foreground/60">
+                            {filter === "open" ? t("issues.allOpenLoaded") : t("issues.allClosedLoaded")}
+                          </p>
+                        )}
+                      </div>
+                    )
                   ) : null}
                 </>
               )}
@@ -551,6 +890,8 @@ export default function IssuesPage() {
             onOpenChange={setCreateOpen}
             environmentId={environment.uuid}
             environmentName={environmentName}
+            hasExternalRepo={hasExternalRepo}
+            externalProviderLabel={providerLabel}
             onCreated={(issue) => {
               refresh();
               selectIssue(issue.number);

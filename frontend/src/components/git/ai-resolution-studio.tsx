@@ -35,6 +35,7 @@ import {
   repositoryMutation,
   repositoryRequest,
   repositoryUnavailable,
+  submitPullRequestReview,
   type PullRequest,
   type RepositoryChange,
   type RepositoryStatus,
@@ -74,6 +75,7 @@ export interface AIResolutionStudioProps {
   onClose: () => void;
   onRerun?: () => void;
   onSuccessRefresh?: () => void;
+  onPrCreated?: (pr: PullRequest, branch: string) => void;
 }
 
 const statusBadgeStyles: Record<RepositoryChange["status"], string> = {
@@ -136,6 +138,7 @@ export function AIResolutionStudio({
   onClose,
   onRerun,
   onSuccessRefresh,
+  onPrCreated,
 }: AIResolutionStudioProps) {
   const { t } = useTranslation("git");
   const router = useRouter();
@@ -168,6 +171,9 @@ export function AIResolutionStudio({
   const [localBranchNotice, setLocalBranchNotice] = useState<string | null>(null);
   const [localCreatedPr, setLocalCreatedPr] = useState<PullRequest | null>(null);
   const [localPushedSuccess, setLocalPushedSuccess] = useState(false);
+  const [reviewEvent, setReviewEvent] = useState<"COMMENT" | "APPROVE" | "REQUEST_CHANGES">("COMMENT");
+  const [postingReview, setPostingReview] = useState(false);
+  const [reviewPosted, setReviewPosted] = useState(false);
 
   const createdPr = session?.createdPr ?? localCreatedPr;
   const pushedSuccess = Boolean(session?.pushedSuccess || localPushedSuccess);
@@ -217,6 +223,7 @@ export function AIResolutionStudio({
     setLocalBranchNotice(null);
     setLocalCreatedPr(null);
     setLocalPushedSuccess(false);
+    setReviewPosted(false);
     setGitError(null);
   }, [sessionKey]);
 
@@ -643,6 +650,7 @@ export function AIResolutionStudio({
 
       setLocalCreatedPr(prResponse.pull_request);
       useGitAISessionsStore.getState().updateSession(sessionKey, { createdPr: prResponse.pull_request });
+      onPrCreated?.(prResponse.pull_request, branchToPush);
       toaster.create({
         title: t("aiStudio.prCreatedTitle", { number: prResponse.pull_request.number }),
         description: prResponse.pull_request.title,
@@ -653,6 +661,33 @@ export function AIResolutionStudio({
       setGitError(repositoryError(err));
     } finally {
       setGitBusy(null);
+    }
+  };
+
+  const lastAssistantText = assistantMessages[assistantMessages.length - 1]?.content?.trim() || "";
+
+  const handlePublishAiReview = async () => {
+    if (!pullNumber || !vmUuid || !repoPath || !lastAssistantText || postingReview) return;
+    setPostingReview(true);
+    try {
+      await submitPullRequestReview(vmUuid, pullNumber, {
+        path: repoPath,
+        event: reviewEvent,
+        body: `### AI Code Review\n\n${lastAssistantText}`,
+      });
+      setReviewPosted(true);
+      toaster.create({
+        title: t("aiStudio.reviewPublishedToast", { number: pullNumber }),
+        type: "success",
+      });
+      onSuccessRefresh?.();
+    } catch (err) {
+      toaster.create({
+        title: repositoryError(err),
+        type: "error",
+      });
+    } finally {
+      setPostingReview(false);
     }
   };
 
@@ -1004,6 +1039,37 @@ export function AIResolutionStudio({
         </div>
       )}
 
+      {/* Publish AI Review Directly to Pull Request */}
+      {!isStreaming && mode === "pr-review" && pullNumber && lastAssistantText && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-indigo-500/20 bg-indigo-500/5 px-4 py-3 sm:px-5">
+          <div className="text-xs">
+            <p className="font-semibold text-foreground">{t("aiStudio.publishReviewTitle")}</p>
+            <p className="text-muted-foreground">{t("aiStudio.publishReviewDesc")}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={reviewEvent}
+              onChange={(e) => setReviewEvent(e.target.value as "COMMENT" | "APPROVE" | "REQUEST_CHANGES")}
+              disabled={postingReview}
+              className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground outline-none"
+            >
+              <option value="COMMENT">{t("pullRequests.reviewEvents.comment")}</option>
+              <option value="APPROVE">{t("pullRequests.reviewEvents.approve")}</option>
+              <option value="REQUEST_CHANGES">{t("pullRequests.reviewEvents.requestChanges")}</option>
+            </select>
+            <Button
+              size="sm"
+              loading={postingReview}
+              onClick={() => void handlePublishAiReview()}
+              className="h-8 gap-1.5 bg-indigo-600 text-xs text-white hover:bg-indigo-700"
+            >
+              {reviewPosted ? <LuCheck className="h-3.5 w-3.5" /> : <LuSend className="h-3.5 w-3.5" />}
+              <span>{reviewPosted ? t("aiStudio.reviewPublishedBtn") : t("aiStudio.publishReviewBtn")}</span>
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Created Pull Request Banner */}
       {createdPr && (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-emerald-500/30 bg-emerald-500/10 px-4 py-3 sm:px-5">
@@ -1016,15 +1082,14 @@ export function AIResolutionStudio({
               <p className="text-emerald-600/90 dark:text-emerald-400/90">{createdPr.title}</p>
             </div>
           </div>
-          <a
-            href={createdPr.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition-colors hover:bg-emerald-700"
+          <Button
+            size="sm"
+            onClick={() => router.push(`/pull-requests?pr=${createdPr.number}`)}
+            className="h-8 gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-medium text-white shadow-xs hover:bg-emerald-700"
           >
+            <LuGitPullRequest className="h-3.5 w-3.5" />
             <span>{t("aiStudio.viewPr", { number: createdPr.number })}</span>
-            <LuExternalLink className="h-3.5 w-3.5" />
-          </a>
+          </Button>
         </div>
       )}
 
