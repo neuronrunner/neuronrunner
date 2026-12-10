@@ -5,7 +5,6 @@ import React, { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { usePathname, isKnownRoute } from "@/lib/navigation";
 import useNavbarStore from "@/stores/navbar";
-import useNewChatSendStore from "@/stores/new-chat-send";
 import {
   LuArrowLeft,
   LuFileCode2,
@@ -167,16 +166,12 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
     activePrimaryTab && !["chat", "files", "terminal", "git", "browser", "desktop"].includes(activePrimaryTab.type)
   );
   const primaryFileTab = isPanelRoute && isFileTab ? activePrimaryTab : undefined;
-  // The first message is already on screen while the route is still /new; treat it as a
-  // conversation so the header and its inset are there from the first frame (no later jump).
-  const isSendingFromNew = useNewChatSendStore((state) => state.isSendingFromNew);
-  const isNewChatScreen = isChatRoute && !hasActiveConversation && !primaryFileTab && !isSendingFromNew;
   const panelOpen = Boolean(isSplit && rightPanelTab && rightPanelTab.type !== "chat");
-  const showPanel = isPanelRoute && !isNewChatScreen && panelOpen;
+  const showPanel = isPanelRoute && panelOpen;
   const user = useAuthStore((state) => state.user);
   const token = useAuthStore((state) => state.token);
   const isLoggedIn = Boolean(user && token);
-  const showWorkspaceHeader = isLoggedIn && ((isChatRoute && !isNewChatScreen) || Boolean(primaryFileTab));
+  const showWorkspaceHeader = isLoggedIn && (isChatRoute || Boolean(primaryFileTab));
   const ActiveIcon = viewIcon(rightPanelTab);
   const [panelEntered, setPanelEntered] = React.useState(false);
   const lastTerminalId = React.useRef<string | null>(null);
@@ -337,25 +332,10 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
   return (
     <div ref={containerRef} className="workspace-screen relative flex h-full min-h-0 w-full flex-1 overflow-hidden bg-background select-text">
       <div className="relative min-w-0 flex-1 overflow-hidden">
-        {isNewChatScreen && !isSidebarOpen && (
-          <button
-            type="button"
-            aria-label={t("tabContainer.openSidebarAria")}
-            title={t("tabContainer.openSidebarTitle")}
-            onClick={toggleSidebar}
-            className="absolute left-3 top-2.5 z-40 inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
-          >
-            <LuPanelLeftOpen className="h-5 w-5" />
-          </button>
-        )}
         {showWorkspaceHeader && (
           <WorkspacePageHeader
             className={cn("absolute inset-x-0 top-0 z-40", !primaryFileTab && "border-b-0 bg-transparent backdrop-blur-none")}
-            actions={
-              isNewChatScreen
-                ? undefined
-                : <WorkspaceHeaderToolbar animate={false} />
-            }
+            actions={<WorkspaceHeaderToolbar animate={false} />}
           >
             <div className="flex min-w-0 flex-1 items-center">
               {!isSidebarOpen && (
