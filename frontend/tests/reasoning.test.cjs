@@ -59,6 +59,9 @@ function load(filename) {
     if (id === "@/i18n") {
       return { __esModule: true, default: { t: (k) => k } };
     }
+    if (id === "@/lib/request-stream") {
+      return load(path.resolve(__dirname, "../src/lib/request-stream.ts"));
+    }
     if (id === "openai") {
       return { __esModule: true, default: class {} };
     }

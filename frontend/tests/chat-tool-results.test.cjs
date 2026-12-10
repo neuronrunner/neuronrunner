@@ -8,9 +8,12 @@ global.localStorage = { getItem: key => key === 'token' ? 'test-token' : null, s
 global.window = { localStorage: global.localStorage };
 const sidebar = { conversations: [], setConversationTitle() {}, moveConversationToTop() {} };
 const projects = { currentSandbox: null, workspaceSandbox: null, linkConversationToSandbox() {}, fetchFiles() {} };
-let generate;
-class FakeOpenAI {
-  constructor() { this.chat = { completions: { create: () => generate() } }; }
+let driveStream;
+function mockSubscribeToRequest(options) {
+  queueMicrotask(() => {
+    if (driveStream) driveStream(options);
+  });
+  return { close() {}, requestSync() {} };
 }
 function load(filename) {
   const loaded = new Module(filename, module);
@@ -22,7 +25,7 @@ function load(filename) {
     if (id === '@/components/ui/toaster') return { toaster: { create() {} } };
     if (id === '@/lib/axios') return { workspaceHeaders: () => ({ 'X-Workspace-ID': 'test-workspace' }) };
     if (id === '@/i18n') return { __esModule: true, default: { t: k => k } };
-    if (id === 'openai') return { __esModule: true, default: FakeOpenAI };
+    if (id === '@/lib/request-stream') return { subscribeToRequest: mockSubscribeToRequest };
     if (id === './sidebar') return { __esModule: true, default: { getState: () => sidebar } };
     if (id === './sandbox-projects') return { __esModule: true, default: { getState: () => projects } };
     if (id === './workspace-tabs') return { __esModule: true, default: { getState: () => ({ openChatTab() {} }) } };
@@ -119,9 +122,20 @@ test('an older conversation fetch cannot restore activity after a newer fetch re
 });
 
 test('a failed stream stops the sidebar and cached activity while retaining its partial output', async () => {
-  generate = async function* () {
-    yield { choices: [{ index: 0, delta: { content: 'Partial output' }, finish_reason: null }] };
-    throw new Error('Request failed');
+  global.fetch = async (url) => {
+    if (String(url).includes('/chat/requests/')) {
+      return new Response(JSON.stringify({
+        request_id: 'req-fail-1',
+        conversation_id: conversation,
+        user_message_uuid: 'user-msg-1',
+        status: 'processing',
+      }), { status: 202, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ request: { status: 'failed' } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  driveStream = (opts) => {
+    opts.onDelta({ content_delta: 'Partial output', content_offset: 0 });
+    opts.onTerminal('failed', { error_message: 'Request failed' });
   };
   assert.equal(await store.getState().sendMessage('Run the request'), null);
   assert.equal(store.getState().generatingConversations[conversation], false);
@@ -158,17 +172,48 @@ test('polling normalizes raw backend tool calls and preserves failed and active 
 });
 
 test('streamed failures show an error while generation continues and empty results finish normally', async () => {
-  const chunk = (delta, finish_reason = null) => ({ choices: [{ index: 0, delta, finish_reason }] });
-  generate = async function* () {
-    yield chunk({ tool_calls: [{ id: 'one', function: { name: 'shell_exec', arguments: '{"command":"run"}' } }] });
-    yield chunk({ tool_calls: [{ id: 'one', result: { exit_code: -15, stderr: 'killed' } }] });
+  const finalToolCalls = [
+    { id: 'one', function: { name: 'shell_exec', arguments: '{"command":"run"}' }, result: { exit_code: -15, stderr: 'killed' } },
+    { id: 'two', function: { name: 'shell_exec', arguments: '{}' }, result: '' },
+  ];
+  global.fetch = async (url) => {
+    if (String(url).includes('/chat/requests/')) {
+      return new Response(JSON.stringify({
+        request_id: 'req-tools-1',
+        conversation_id: conversation,
+        user_message_uuid: 'user-msg-tools',
+        status: 'processing',
+      }), { status: 202, headers: { 'Content-Type': 'application/json' } });
+    }
+    return response({
+      active_request: null,
+      messages: [
+        { uuid: 'user-msg-tools', role: 'user', content: 'Run tools' },
+        { uuid: 'assistant-tools', role: 'assistant', parent: 'user-msg-tools', content: '', tool_calls: finalToolCalls },
+      ],
+    });
+  };
+  driveStream = (opts) => {
+    opts.onSnapshot({
+      status: 'processing',
+      model_type: 'text',
+      tool_calls: [{ id: 'one', function: { name: 'shell_exec', arguments: '{"command":"run"}' } }],
+    });
+    opts.onSnapshot({
+      status: 'processing',
+      model_type: 'text',
+      tool_calls: [{ id: 'one', function: { name: 'shell_exec', arguments: '{"command":"run"}' }, result: { exit_code: -15, stderr: 'killed' } }],
+    });
     assert.equal(store.getState().currentMessage.tool_calls[0].status, 'error');
     assert.equal(store.getState().isStreaming, true);
-    yield chunk({ tool_calls: [{ id: 'two', function: { name: 'shell_exec', arguments: '{}' } }] });
-    yield chunk({ tool_calls: [{ id: 'two', result: '' }] });
+    opts.onSnapshot({
+      status: 'processing',
+      model_type: 'text',
+      tool_calls: finalToolCalls,
+    });
     assert.equal(store.getState().currentMessage.tool_calls[1].status, 'done');
     assert.equal(store.getState().isStreaming, true);
-    yield chunk({}, 'stop');
+    opts.onTerminal('completed', { status: 'completed', tool_calls: finalToolCalls });
   };
   assert.equal(await store.getState().sendMessage('Run tools'), conversation);
   const calls = store.getState().messages.at(-1).tool_calls;

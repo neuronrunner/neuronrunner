@@ -42,6 +42,8 @@ import {
 } from "@/lib/repository-api";
 import { useRouter } from "@/lib/navigation";
 import { env } from "@/lib/env";
+import { subscribeToRequest } from "@/lib/request-stream";
+import { workspaceHeaders } from "@/lib/axios";
 import useChatStore, { type Message, type ToolCallInfo } from "@/stores/chat";
 import useGitAISessionsStore, {
   cancelGitAISession,
@@ -52,7 +54,7 @@ import useGitAISessionsStore, {
 } from "@/stores/git-ai-sessions";
 import useWorkspaceTabsStore from "@/stores/workspace-tabs";
 import { formatToolName } from "@/components/chat/tool-status";
-import { mergeRequestUpdateMessage } from "@/components/chat/normalize-tool-calls";
+import { applyRequestStreamDelta, mergeRequestUpdateMessage } from "@/components/chat/normalize-tool-calls";
 import { cn } from "@/lib/utils";
 
 export type { AIStudioMode };
@@ -271,20 +273,16 @@ export function AIResolutionStudio({
     void refreshRepoStatus();
   }, [sessionKey, targetConversationId, fetchConversation, refreshRepoStatus]);
 
-  // Reconnect WebSocket + 2s polling when viewing an active backend request (e.g. after browser reload)
+  // Reconnect realtime WebSocket when viewing an active backend request (e.g. after browser reload)
   useEffect(() => {
     if (!targetConversationId || !isStreaming) return;
     if (isGitAISessionRunnerActive(sessionKey) && isMatchingChat && isActivelyGenerating) return;
     if (isMatchingChat && abortController) return;
 
     const authToken = typeof window !== "undefined" ? localStorage.getItem("token") : null;
-    let ws: WebSocket | null = null;
-    let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
-    let stopped = false;
+    if (!effectiveActiveRequestId || !authToken) return;
 
     const handleTerminalStatus = (nextStatus: "completed" | "error" | "canceled", errMsg?: string | null) => {
-      if (stopped) return;
-      stopped = true;
       useChatStore.getState().setConversationGenerating(targetConversationId, false);
       useGitAISessionsStore.getState().updateSession(sessionKey, {
         status: nextStatus,
@@ -295,79 +293,63 @@ export function AIResolutionStudio({
       void refreshRepoStatus();
     };
 
-    if (effectiveActiveRequestId && authToken) {
-      const API_BASE = env.API_URL || (typeof window !== "undefined" ? window.location.origin : "");
-      const wsBase = API_BASE.replace(/^https/, "wss").replace(/^http/, "ws");
-      const wsUrl = `${wsBase}/ws/chat/request/${effectiveActiveRequestId}/`;
-
-      const connect = () => {
-        if (stopped) return;
-        ws = new WebSocket(wsUrl);
-        const socket = ws;
-        socket.onopen = () => socket.send(JSON.stringify({ type: "auth", token: authToken }));
-
-        socket.onmessage = (event) => {
-          try {
-            const msg = JSON.parse(event.data);
-            if (msg.type !== "request_update" || !msg.request) return;
-            const requestData = msg.request;
-            const status = requestData.status;
-            const partialContent = requestData.partial_content ?? "";
-            const partialThinking = requestData.partial_thinking ?? "";
-            const parentId = requestData.parent_uuid ?? null;
-            const modelType = requestData.model_type === "image" ? "image" : "text";
-
-            if ((status === "processing" || status === "pending") && modelType === "text") {
-              useChatStore.getState().setConversationGenerating(targetConversationId, true);
-              const store = useChatStore.getState();
-              if (store.conversationId === targetConversationId && !store.isActivelyGenerating && !store.abortController) {
-                const phases = requestData.phases || [];
-                const toolCalls = requestData.tool_calls || [];
-                if (partialContent || partialThinking || phases.length || toolCalls.length) {
-                  useChatStore.setState((state) => ({
-                    isStreaming: true,
-                    useModelStartingLoading: false,
-                    currentMessage: mergeRequestUpdateMessage(state.currentMessage, requestData),
-                  }));
-                }
-              }
-            } else if (status === "completed") {
-              handleTerminalStatus("completed");
-              socket.close();
-            } else if (status === "failed") {
-              handleTerminalStatus("error", requestData.error || t("aiStudio.agentError"));
-              socket.close();
-            } else if (status === "canceled") {
-              handleTerminalStatus("canceled");
-              socket.close();
-            }
-          } catch {
-            // ignore malformed frames
+    const subscription = subscribeToRequest({
+      requestId: effectiveActiveRequestId,
+      token: authToken,
+      apiUrl: env.API_URL,
+      headers: workspaceHeaders(),
+      onSnapshot: (requestData) => {
+        const modelType = requestData.model_type === "image" ? "image" : "text";
+        if (modelType !== "text") return;
+        useChatStore.getState().setConversationGenerating(targetConversationId, true);
+        const store = useChatStore.getState();
+        if (store.conversationId === targetConversationId && !store.isActivelyGenerating && !store.abortController) {
+          const partialContent = requestData.partial_content ?? "";
+          const partialThinking = requestData.partial_thinking ?? "";
+          const phases = requestData.phases || [];
+          const toolCalls = requestData.tool_calls || [];
+          if (partialContent || partialThinking || phases.length || toolCalls.length) {
+            useChatStore.setState((state) => ({
+              isStreaming: true,
+              useModelStartingLoading: false,
+              currentMessage: mergeRequestUpdateMessage(state.currentMessage, requestData),
+            }));
           }
-        };
-
-        socket.onclose = (event) => {
-          if (!stopped && event.code !== 1000 && event.code !== 1001) {
-            reconnectTimeout = setTimeout(connect, 3000);
-          }
-        };
-      };
-
-      connect();
-    }
-
-    const pollInterval = setInterval(() => {
-      const store = useChatStore.getState();
-      if (store.conversationId === targetConversationId && !store.isActivelyGenerating && !store.abortController) {
-        void fetchConversation(targetConversationId, { silent: true });
-      }
-    }, 2000);
+        }
+      },
+      onDelta: (streamData) => {
+        const modelType = streamData.model_type === "image" ? "image" : "text";
+        if (modelType !== "text") return false;
+        useChatStore.getState().setConversationGenerating(targetConversationId, true);
+        const store = useChatStore.getState();
+        if (store.conversationId === targetConversationId && !store.isActivelyGenerating && !store.abortController) {
+          let needsSync = false;
+          useChatStore.setState((state) => {
+            const res = applyRequestStreamDelta(state.currentMessage, streamData);
+            needsSync = res.needsSync;
+            return {
+              isStreaming: true,
+              useModelStartingLoading: false,
+              currentMessage: res.message,
+            };
+          });
+          return needsSync;
+        }
+        return false;
+      },
+      onTerminal: (status, requestData) => {
+        if (status === "completed") {
+          handleTerminalStatus("completed");
+        } else if (status === "failed") {
+          handleTerminalStatus("error", requestData?.error || requestData?.error_message || t("aiStudio.agentError"));
+        } else if (status === "canceled") {
+          handleTerminalStatus("canceled");
+        }
+      },
+    });
 
     return () => {
-      stopped = true;
-      clearInterval(pollInterval);
-      if (reconnectTimeout) clearTimeout(reconnectTimeout);
-      if (ws) ws.close();
+      subscription.close();
     };
   }, [
     targetConversationId,

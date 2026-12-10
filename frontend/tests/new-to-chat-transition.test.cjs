@@ -88,7 +88,7 @@ test("chat store assigns and preserves clientKey when user_message_uuid replaces
   assert.match(chatStoreSource, /clientKey\?: string;/);
   assert.match(chatStoreSource, /uuid: tempId,\s*\n\s*clientKey: tempId,/);
   assert.match(chatStoreSource, /const nextMessages = \(actualTrimmed \|\| actualHasFiles\) \? \[\.\.\.state\.messages, provisionalUser\] : state\.messages;/);
-  assert.match(chatStoreSource, /uuid: metadata\.user_message_uuid, clientKey: m\.clientKey \?\? m\.uuid/);
+  assert.match(chatStoreSource, /uuid: (?:metadata\.user_message_uuid|acceptedUserMsgId), clientKey: m\.clientKey \?\? m\.uuid/);
   assert.match(chatStoreSource, /existingClientKeys/);
 });
 
@@ -180,7 +180,9 @@ test("ChatWorkspace preserves activeSessionKey and renders user message immediat
     if (id === "@/components/prompt-input") return { __esModule: true, default: () => React.createElement("textarea", { "data-testid": "prompt-textarea" }) };
     if (id === "@/components/loading-dots") return { LoadingDots: stub("LoadingDots") };
     if (id === "@/components/chat/chat-message") return { __esModule: true, default: ({ message }) => React.createElement("div", { "data-testid": "chat-msg" }, message.content) };
-    if (id === "@/components/chat/normalize-tool-calls") return { mergeRequestUpdateMessage: (m) => m };
+    if (id === "@/components/chat/normalize-tool-calls") return { mergeRequestUpdateMessage: (m) => m, applyRequestStreamDelta: (m) => ({ message: m, needsSync: false }) };
+    if (id === "@/lib/request-stream") return { subscribeToRequest: () => ({ close: () => {}, requestSync: () => {} }) };
+    if (id === "@/lib/axios") return { workspaceHeaders: () => ({}) };
     if (id === "@/components/projects/chat-project-selector") return { __esModule: true, default: stub("ChatProjectSelector") };
     if (id === "@/components/chat/cloud-agent-selector") return { __esModule: true, default: stub("CloudAgentSelector") };
     if (id === "@/components/chat/ambient-glow") return { __esModule: true, default: stub("AmbientGlow") };

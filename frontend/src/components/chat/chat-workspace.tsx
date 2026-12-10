@@ -14,7 +14,9 @@ import useRecentModelsStore from "@/stores/recent-models";
 import PromptInput from "@/components/prompt-input";
 import { ChatLoadingDots } from "@/components/loading-dots";
 import ChatMessage from "@/components/chat/chat-message";
-import { mergeRequestUpdateMessage } from "@/components/chat/normalize-tool-calls";
+import { applyRequestStreamDelta, mergeRequestUpdateMessage } from "@/components/chat/normalize-tool-calls";
+import { subscribeToRequest } from "@/lib/request-stream";
+import { workspaceHeaders } from "@/lib/axios";
 import {
   animatePromptPosition,
   clearPromptTransition,
@@ -628,84 +630,61 @@ const ChatWorkspace = () => {
     const authToken = token || (typeof window !== "undefined" ? localStorage.getItem("token") : null);
     if (!authToken) return;
 
-    const API_BASE = env.API_URL || "";
-    const wsBase = API_BASE.replace(/^https/, "wss").replace(/^http/, "ws");
-    const wsUrl = `${wsBase}/ws/chat/request/${activeRequestId}/`;
-
-    let ws: WebSocket | null = null;
-    let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
-    let stopped = false;
-
-    const connect = () => {
-      if (stopped) return;
-      ws = new WebSocket(wsUrl);
-      const socket = ws;
-      socket.onopen = () => socket.send(JSON.stringify({ type: "auth", token: authToken }));
-
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.type === "request_update" && msg.request) {
-            const requestData = msg.request;
-            const status = requestData.status;
-            const partialContent = requestData.partial_content ?? "";
-            const partialThinking = requestData.partial_thinking ?? "";
-            const modelType = requestData.model_type === "image" ? "image" : "text";
-
-            if ((status === "processing" || status === "pending") && modelType === "text") {
-              useChatStore.getState().setConversationGenerating(conversationId, true);
-              const store = useChatStore.getState();
-              if (store.conversationId === conversationId && !(store.generatingConversations?.[conversationId] && (store.isActivelyGenerating || store.abortController))) {
-                const phases = requestData.phases || [];
-                const toolCalls = requestData.tool_calls || [];
-                if (partialContent || partialThinking || phases.length || toolCalls.length) {
-                  useChatStore.setState((state) => ({
-                    isStreaming: true,
-                    useModelStartingLoading: false,
-                    currentMessage: mergeRequestUpdateMessage(state.currentMessage, requestData),
-                  }));
-                }
-              }
-            }
-
-            if (status === "completed" || status === "failed" || status === "canceled") {
-              useChatStore.getState().setConversationGenerating(conversationId, false);
-              void fetchConversation(conversationId);
-              ws?.close();
-              stopped = true;
-            }
+    const subscription = subscribeToRequest({
+      requestId: activeRequestId,
+      token: authToken,
+      apiUrl: env.API_URL,
+      headers: workspaceHeaders(),
+      onSnapshot: (requestData) => {
+        const modelType = requestData.model_type === "image" ? "image" : "text";
+        if (modelType !== "text") return;
+        useChatStore.getState().setConversationGenerating(conversationId, true);
+        const store = useChatStore.getState();
+        if (store.conversationId === conversationId && !(store.generatingConversations?.[conversationId] && (store.isActivelyGenerating || store.abortController))) {
+          const partialContent = requestData.partial_content ?? "";
+          const partialThinking = requestData.partial_thinking ?? "";
+          const phases = requestData.phases || [];
+          const toolCalls = requestData.tool_calls || [];
+          if (partialContent || partialThinking || phases.length || toolCalls.length) {
+            useChatStore.setState((state) => ({
+              isStreaming: true,
+              useModelStartingLoading: false,
+              currentMessage: mergeRequestUpdateMessage(state.currentMessage, requestData),
+            }));
           }
-        } catch (err) {
-          console.error("Failed to parse request status WebSocket message:", err);
         }
-      };
-
-      ws.onclose = (event) => {
-        if (!stopped && event.code !== 1000 && event.code !== 1001) {
-          reconnectTimeout = setTimeout(connect, 3000);
+      },
+      onDelta: (streamData) => {
+        const modelType = streamData.model_type === "image" ? "image" : "text";
+        if (modelType !== "text") return false;
+        useChatStore.getState().setConversationGenerating(conversationId, true);
+        const store = useChatStore.getState();
+        if (store.conversationId === conversationId && !(store.generatingConversations?.[conversationId] && (store.isActivelyGenerating || store.abortController))) {
+          let needsSync = false;
+          useChatStore.setState((state) => {
+            const res = applyRequestStreamDelta(state.currentMessage, streamData);
+            needsSync = res.needsSync;
+            return {
+              isStreaming: true,
+              useModelStartingLoading: false,
+              currentMessage: res.message,
+            };
+          });
+          return needsSync;
         }
-      };
-
-      ws.onerror = (err) => {
-        console.error("Request status WebSocket error:", err);
-      };
-    };
-
-    connect();
-
-    const pollInterval = setInterval(() => {
-      const store = useChatStore.getState();
-      const ownsStream = Boolean(store.generatingConversations?.[conversationId]) && (store.isActivelyGenerating || Boolean(store.abortController));
-      if (!ownsStream && store.isStreaming && store.activeRequestId) {
+        return false;
+      },
+      onTitle: (title, convId) => {
+        useSidebarStore.getState().setConversationTitle(convId || conversationId, title);
+      },
+      onTerminal: () => {
+        useChatStore.getState().setConversationGenerating(conversationId, false);
         void fetchConversation(conversationId, { silent: true });
-      }
-    }, 2000);
+      },
+    });
 
     return () => {
-      stopped = true;
-      clearInterval(pollInterval);
-      if (reconnectTimeout) clearTimeout(reconnectTimeout);
-      if (ws) ws.close();
+      subscription.close();
     };
   }, [conversationId, activeRequestId, isStreaming, isActivelyGenerating, abortController, fetchConversation, setCurrentMessage, token]);
 

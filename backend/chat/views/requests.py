@@ -84,6 +84,35 @@ def get_request(request, request_id):
     return Response({"request": serialize_request(req)})
 
 
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_request_events(request, request_id):
+    """
+    HTTP fallback endpoint for clients when WebSocket is temporarily unavailable.
+    Returns sequence-numbered events after `after_seq`, plus a full request
+    snapshot on initial fetch, gap, or terminal state.
+    """
+    from chat.services.request_events import read_request_events
+
+    req = get_object_or_404(_request_queryset(request.user), uuid=request_id)
+    try:
+        after_seq = max(0, int(request.query_params.get('after_seq', 0)))
+    except (ValueError, TypeError):
+        after_seq = 0
+
+    events, has_gap, latest_seq = read_request_events(str(req.uuid), after_seq=after_seq)
+    is_terminal = req.status in ('completed', 'failed', 'canceled')
+    include_snapshot = (after_seq == 0) or has_gap or is_terminal
+
+    return Response({
+        "events": events,
+        "has_gap": has_gap,
+        "latest_seq": latest_seq,
+        "status": req.status,
+        "request": serialize_request(req) if include_snapshot else None,
+    })
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def cancel_request(request, request_id):

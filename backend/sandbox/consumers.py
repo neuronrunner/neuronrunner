@@ -481,7 +481,7 @@ class RequestStatusConsumer(AsyncWebsocketConsumer):
         if not self.authenticated:
             await self.close(code=4001)
 
-    async def _authenticate(self, token_str):
+    async def _authenticate(self, token_str, after_seq=None):
         user = await _get_user_from_token(token_str)
         if not user:
             await self.close(code=4001)
@@ -498,7 +498,7 @@ class RequestStatusConsumer(AsyncWebsocketConsumer):
         self.auth_token = token_str
         self.auth_timeout_task.cancel()
         self.validation_task = asyncio.create_task(self._validate_session())
-        await self.send_initial_status()
+        await self.send_sync(after_seq=after_seq)
 
     async def disconnect(self, code):
         if self.auth_timeout_task:
@@ -522,6 +522,15 @@ class RequestStatusConsumer(AsyncWebsocketConsumer):
 
     async def receive(self, text_data=None, bytes_data=None):
         if self.authenticated:
+            try:
+                if text_data and len(text_data) <= 1024:
+                    message = json.loads(text_data)
+                    if message.get("type") == "sync":
+                        raw_after = message.get("after_seq")
+                        after_seq = int(raw_after) if isinstance(raw_after, (int, float)) and raw_after > 0 else None
+                        await self.send_sync(after_seq=after_seq)
+            except (ValueError, TypeError):
+                pass
             return
         try:
             if not text_data or len(text_data) > 8192:
@@ -529,26 +538,81 @@ class RequestStatusConsumer(AsyncWebsocketConsumer):
             message = json.loads(text_data)
             if message.get("type") != "auth" or not isinstance(message.get("token"), str):
                 raise ValueError("Authentication required")
-            await self._authenticate(message["token"])
+            raw_after = message.get("after_seq")
+            after_seq = int(raw_after) if isinstance(raw_after, (int, float)) and raw_after > 0 else None
+            await self._authenticate(message["token"], after_seq=after_seq)
         except (ValueError, TypeError):
             await self.close(code=4001)
 
     async def request_update(self, event):
-        await self.send(text_data=json.dumps({
+        payload = {
             "type": "request_update",
             "request": event["request"],
+        }
+        if event.get("seq") is not None:
+            payload["seq"] = event["seq"]
+        await self.send(text_data=json.dumps(payload))
+
+    async def request_event(self, event):
+        await self.send(text_data=json.dumps({
+            "type": "request_event",
+            "event": event["event"],
         }))
 
-    async def send_initial_status(self):
+    async def request_stream(self, event):
+        await self.send(text_data=json.dumps({
+            "type": "request_stream",
+            "stream": event["stream"],
+        }))
+
+    async def send_sync(self, after_seq=None):
+        """
+        Replay missed sequence-numbered events when after_seq is provided and no
+        gap exists; otherwise send a full request_update snapshot tagged with
+        the current latest sequence number.
+        """
         try:
+            if after_seq is not None and after_seq > 0:
+                events, has_gap, latest_seq = await self._read_events(after_seq)
+                if not has_gap:
+                    for ev in events:
+                        await self.send(text_data=json.dumps({
+                            "type": "request_event",
+                            "event": ev,
+                        }))
+                    # If the request already finished while disconnected, also send terminal status.
+                    data = await self._get_serialized_request()
+                    if data and data.get("status") in ("completed", "failed", "canceled"):
+                        await self.send(text_data=json.dumps({
+                            "type": "request_update",
+                            "request": data,
+                            "seq": latest_seq,
+                        }))
+                    return
+
+            latest_seq = await self._get_latest_seq()
             data = await self._get_serialized_request()
             if data:
                 await self.send(text_data=json.dumps({
                     "type": "request_update",
                     "request": data,
+                    "seq": latest_seq,
                 }))
         except Exception as exc:
-            logger.error("Error sending initial request status: %s", exc, exc_info=True)
+            logger.error("Error syncing request status: %s", exc, exc_info=True)
+
+    async def send_initial_status(self):
+        await self.send_sync(after_seq=None)
+
+    @database_sync_to_async
+    def _read_events(self, after_seq):
+        from chat.services.request_events import read_request_events
+        return read_request_events(str(self.request_uuid), after_seq=after_seq)
+
+    @database_sync_to_async
+    def _get_latest_seq(self):
+        from chat.services.request_events import get_latest_request_seq
+        return get_latest_request_seq(str(self.request_uuid))
 
     @database_sync_to_async
     def _get_request_user_id(self):

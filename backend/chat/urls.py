@@ -30,9 +30,11 @@ urlpatterns = [
     path('memories/all/', views.delete_all_memories, name='delete_all_memories'),
     path('memories/<uuid:memory_id>/', views.delete_memory, name='delete_memory'),
     path('memories/<uuid:memory_id>/update/', views.update_memory, name='update_memory'),
+    path('chat/requests/', views.create_chat_request, name='create_chat_request'),
     path('requests/', views.list_requests, name='list_requests'),
     path('requests/stats/', views.get_request_stats, name='get_request_stats'),
     path('requests/<uuid:request_id>/', views.get_request, name='get_request'),
+    path('requests/<uuid:request_id>/events/', views.get_request_events, name='get_request_events'),
     path('requests/<uuid:request_id>/cancel/', views.cancel_request, name='cancel_request'),
     path('conversations/<uuid:conversation_id>/cancel/', views.cancel_conversation_active_request, name='cancel_conversation_active_request'),
 ]
