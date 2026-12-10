@@ -26,7 +26,7 @@ from chat.views.predict import (
 
 logger = logging.getLogger(__name__)
 
-def _handle_stateful_chat_completions(request, model_id=None):
+def _handle_stateful_chat_completions(request, model_id=None, async_mode=False):
     """
     Internal handler for stateful OpenAI-compatible chat completions.
     """
@@ -66,6 +66,9 @@ def _handle_stateful_chat_completions(request, model_id=None):
         return Response({"error": {"message": "Last message has no content", "type": "invalid_request_error"}}, status=status.HTTP_400_BAD_REQUEST)
 
     stream = request.data.get("stream", False) is True
+    delivery_ws = async_mode or request.data.get("delivery") == "websocket"
+    if delivery_ws:
+        stream = True
 
     try:
         # 1. Resolve and validate model
@@ -131,6 +134,20 @@ def _handle_stateful_chat_completions(request, model_id=None):
         # 5. Initialize stateful ChatService
         service = ChatService(model_obj, conversation, current_request, params, predict_start=predict_start)
 
+        if delivery_ws:
+            from .serializers import serialize_request
+            service.start_background_generation()
+            return Response(
+                {
+                    "request_id": str(current_request.uuid),
+                    "conversation_id": str(conversation.uuid),
+                    "user_message_uuid": str(user_msg.uuid) if user_msg else None,
+                    "status": current_request.status,
+                    "request": serialize_request(current_request),
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
         if stream:
             completion_id = f"chatcmpl-{uuid.uuid4().hex}"
             created_ts = int(time.time())
@@ -173,6 +190,17 @@ def stateful_openai_chat_completions(request, model_id=None):
     Public entry point for stateful OpenAI-compatible completions.
     """
     return _handle_stateful_chat_completions(request, model_id=model_id)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def create_chat_request(request):
+    """
+    Decoupled async entry point for web chat requests.
+    Creates the user message & Request, starts background generation, and returns
+    202 Accepted immediately so clients can subscribe via WebSocket.
+    """
+    return _handle_stateful_chat_completions(request, async_mode=True)
 
 
 def _openai_stateful_stream_wrapper(internal_stream, model_id: str, completion_id: str, created_ts: int, conversation_uuid, request_uuid, user_message_uuid=None):

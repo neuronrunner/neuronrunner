@@ -144,3 +144,174 @@ export function mergeRequestUpdateMessage(
     tool_calls: resolvedToolCalls,
   };
 }
+
+export interface RequestStreamPayload {
+  status?: string;
+  model_type?: string;
+  parent_uuid?: string | null;
+  content_delta?: string;
+  content_offset?: number;
+  content_replace?: string;
+  thinking_delta?: string;
+  thinking_offset?: number;
+  thinking_replace?: string;
+  tool_outputs?: Array<{ id: string; text: string; offset?: number }>;
+}
+
+/**
+ * Apply an incremental WebSocket `request_stream` delta onto `currentMessage`
+ * using byte/character offsets so reconnect snapshots and live deltas never
+ * duplicate or drop characters. Returns `needsSync: true` if a gap is detected.
+ */
+export function applyRequestStreamDelta(
+  prev: Message | null | undefined,
+  stream: RequestStreamPayload
+): { message: Message; needsSync: boolean } {
+  const base: Message = prev || {
+    role: "assistant",
+    content: "",
+    parent: stream.parent_uuid ?? null,
+    created_at: new Date().toISOString(),
+    type: "text",
+  };
+
+  let nextContent = base.content ?? "";
+  let nextThinking = base.thinking ?? "";
+  let nextPhases = base.phases ? [...base.phases] : [];
+  let nextToolCalls = base.tool_calls ? [...base.tool_calls] : undefined;
+  let needsSync = false;
+
+  const appendToPhase = (phaseType: "thinking" | "content", text: string) => {
+    if (!text) return;
+    if (phaseType === "content") {
+      for (let i = nextPhases.length - 1; i >= 0; i--) {
+        if (nextPhases[i].type === "thinking" && nextPhases[i].streaming) {
+          nextPhases[i] = { ...nextPhases[i], streaming: false };
+        }
+      }
+    }
+    const last = nextPhases[nextPhases.length - 1];
+    if (last && last.type === phaseType) {
+      nextPhases[nextPhases.length - 1] = {
+        ...last,
+        chunk: `${last.chunk ?? ""}${text}`,
+        streaming: true,
+      };
+    } else {
+      nextPhases.push({
+        type: phaseType,
+        label: phaseType === "thinking" ? "Thinking…" : "",
+        chunk: text,
+        streaming: true,
+      });
+    }
+  };
+
+  const replacePhase = (phaseType: "thinking" | "content", text: string) => {
+    if (phaseType === "content") {
+      for (let i = nextPhases.length - 1; i >= 0; i--) {
+        if (nextPhases[i].type === "thinking" && nextPhases[i].streaming) {
+          nextPhases[i] = { ...nextPhases[i], streaming: false };
+        }
+      }
+    }
+    for (let i = nextPhases.length - 1; i >= 0; i--) {
+      if (nextPhases[i].type === phaseType) {
+        if (text) {
+          nextPhases[i] = {
+            ...nextPhases[i],
+            chunk: text,
+            streaming: true,
+          };
+        } else {
+          nextPhases.splice(i, 1);
+        }
+        return;
+      }
+    }
+    if (text) {
+      nextPhases.push({
+        type: phaseType,
+        label: phaseType === "thinking" ? "Thinking…" : "",
+        chunk: text,
+        streaming: true,
+      });
+    }
+  };
+
+  if (typeof stream.thinking_replace === "string") {
+    nextThinking = stream.thinking_replace;
+    replacePhase("thinking", nextThinking);
+  } else if (typeof stream.thinking_delta === "string" && stream.thinking_delta.length > 0) {
+    const prevLen = nextThinking.length;
+    const offset = typeof stream.thinking_offset === "number" ? stream.thinking_offset : prevLen;
+    if (offset > prevLen) {
+      needsSync = true;
+    } else {
+      const overlap = prevLen - offset;
+      const tail = overlap > 0 ? stream.thinking_delta.slice(overlap) : stream.thinking_delta;
+      if (tail.length > 0) {
+        nextThinking += tail;
+        appendToPhase("thinking", tail);
+      }
+    }
+  }
+
+  if (typeof stream.content_replace === "string") {
+    nextContent = stream.content_replace;
+    replacePhase("content", nextContent);
+  } else if (typeof stream.content_delta === "string" && stream.content_delta.length > 0) {
+    const prevLen = nextContent.length;
+    const offset = typeof stream.content_offset === "number" ? stream.content_offset : prevLen;
+    if (offset > prevLen) {
+      needsSync = true;
+    } else {
+      const overlap = prevLen - offset;
+      const tail = overlap > 0 ? stream.content_delta.slice(overlap) : stream.content_delta;
+      if (tail.length > 0) {
+        nextContent += tail;
+        appendToPhase("content", tail);
+      }
+    }
+  }
+
+  if (Array.isArray(stream.tool_outputs) && stream.tool_outputs.length > 0) {
+    if (!nextToolCalls || nextToolCalls.length === 0) {
+      needsSync = true;
+    } else {
+      for (const item of stream.tool_outputs) {
+        const idx = nextToolCalls.findIndex((tc) => tc.id === item.id);
+        if (idx < 0) {
+          needsSync = true;
+          continue;
+        }
+        const tc = nextToolCalls[idx];
+        const prevOut = tc.output ?? "";
+        const offset = typeof item.offset === "number" ? item.offset : prevOut.length;
+        if (offset > prevOut.length) {
+          needsSync = true;
+          continue;
+        }
+        const overlap = prevOut.length - offset;
+        const tail = overlap > 0 ? item.text.slice(overlap) : item.text;
+        if (tail.length > 0) {
+          nextToolCalls[idx] = {
+            ...tc,
+            output: (prevOut + tail).slice(-65536),
+          };
+        }
+      }
+    }
+  }
+
+  return {
+    message: {
+      ...base,
+      content: nextContent,
+      thinking: nextThinking || undefined,
+      phases: nextPhases.length > 0 ? nextPhases : base.phases,
+      tool_calls: nextToolCalls,
+    },
+    needsSync,
+  };
+}

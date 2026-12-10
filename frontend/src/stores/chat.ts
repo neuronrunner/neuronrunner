@@ -1,6 +1,6 @@
 import { env } from "@/lib/env";
 import { workspaceHeaders, notifyInsufficientBalanceIfNeeded } from "@/lib/axios";
-import OpenAI from "openai";
+import { subscribeToRequest } from "@/lib/request-stream";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import useSidebarStore from "./sidebar";
@@ -20,10 +20,12 @@ import {
   type ReasoningTier,
 } from "@/lib/reasoning";
 import { toaster } from "@/components/ui/toaster";
-import { terminalOutputText } from "@/components/chat/terminal-output";
-import { hasToolResult, toolResultStatus, serializeToolResult, formatToolName } from "@/components/chat/tool-status";
-import { normalizeToolCalls } from "@/components/chat/normalize-tool-calls";
-import { normalizeMediaUrl } from "@/lib/media-url";
+import { formatToolName } from "@/components/chat/tool-status";
+import {
+  applyRequestStreamDelta,
+  mergeRequestUpdateMessage,
+  normalizeToolCalls,
+} from "@/components/chat/normalize-tool-calls";
 import i18n from "@/i18n";
 
 const fileToDataUrl = (file: File): Promise<string> =>
@@ -1313,12 +1315,8 @@ const useChatStore = create<ChatState>()(
             ...(selectedVmUuid ? { vm_uuid: selectedVmUuid } : {}),
           };
 
-          const isText = true;
-
           fullContent = '';
           fullThinking = '';
-          let lastPhaseEvent: string | null = null;
-          let currentRound = 0;
           let lastFlushTime = 0;
           const FLUSH_INTERVAL_MS = 35; // ~28fps throttle for high-frequency chunk updates
 
@@ -1349,9 +1347,9 @@ const useChatStore = create<ChatState>()(
               const targetCache = currentCache[targetConv] || {
                 messages: get().conversationId === targetConv ? get().messages : [],
                 selectedMessage: null,
-                activeRequestId: null,
-                activeRequestParentId: null,
-                activeRequestModelType: null,
+                activeRequestId: returnedRequestId || null,
+                activeRequestParentId: returnedUserMessageId || null,
+                activeRequestModelType: 'text' as const,
                 isStreaming: true,
                 updatedAt: Date.now(),
               };
@@ -1371,6 +1369,7 @@ const useChatStore = create<ChatState>()(
                   conversationCache: nextCache,
                   currentMessage: updatedWorkingMsg,
                   isStreaming: true,
+                  useModelStartingLoading: false,
                 });
               } else {
                 set({
@@ -1393,19 +1392,6 @@ const useChatStore = create<ChatState>()(
             applyStateUpdate();
           };
 
-          const addPhase = (phase: ThinkingPhase) => {
-            workingMessage.phases = [...(workingMessage.phases || []), phase];
-            flushWorkingMessage(true);
-          };
-
-          const clearToolTimeout = (id: string) => {
-            const state = get();
-            if (state.toolTimeouts[id]) {
-              clearTimeout(state.toolTimeouts[id]);
-              set(s => ({ toolTimeouts: { ...s.toolTimeouts, [id]: undefined as any } }));
-            }
-          };
-
           let desktopTabOpenedForTurn = false;
           const ensureDesktopPanelOpen = () => {
             try {
@@ -1418,673 +1404,211 @@ const useChatStore = create<ChatState>()(
             } catch {}
           };
 
-          const toolCallStartTimes = new Map<string, number>();
-
-          const addOrUpdateToolCall = (toolCall: any) => {
-            const existingToolCalls = workingMessage.tool_calls || [];
-            const toolId = toolCall.id || toolCall.toolCallId;
-            const toolName = toolCall.function_name || toolCall.name;
-            const existingIndex = existingToolCalls.findIndex(tc => tc.id === toolId || (!toolId && tc.name === toolName));
-            const effectiveToolName = toolName || (existingIndex >= 0 ? existingToolCalls[existingIndex].name : "");
-            if (effectiveToolName === "desktop") {
-              ensureDesktopPanelOpen();
-            }
-
-            if (existingIndex >= 0) {
-              clearToolTimeout(existingToolCalls[existingIndex].id);
-              const updatedToolCalls = [...existingToolCalls];
-              const prev = updatedToolCalls[existingIndex];
-              const incomingArgs = toolCall.function_arguments || toolCall.arguments;
-              let nextArgs = prev.arguments;
-              if (incomingArgs !== undefined && incomingArgs !== '') {
-                const strIncoming = typeof incomingArgs === 'string' ? incomingArgs : JSON.stringify(incomingArgs);
-                const prevStr = typeof prev.arguments === 'string' && prev.arguments !== '{}' ? prev.arguments : '';
-                if (prevStr && strIncoming === '{}') {
-                  nextArgs = prevStr;
-                } else if (!prevStr || strIncoming.startsWith(prevStr) || (strIncoming.startsWith('{') && strIncoming.endsWith('}'))) {
-                  nextArgs = strIncoming;
-                } else {
-                  nextArgs = prevStr + strIncoming;
-                }
-              }
-              const toolTitle = toolCall.title || toolCall.function_title;
-              const incomingDurationMs =
-                typeof toolCall.durationMs === "number"
-                  ? toolCall.durationMs
-                  : typeof toolCall.duration_ms === "number"
-                    ? toolCall.duration_ms
-                    : undefined;
-              const hasResult = hasToolResult(toolCall.result);
-              const startedAt = toolCallStartTimes.get(prev.id);
-              const resolvedDurationMs =
-                incomingDurationMs !== undefined
-                  ? incomingDurationMs
-                  : prev.durationMs !== undefined
-                    ? prev.durationMs
-                    : hasResult && startedAt !== undefined
-                      ? Math.max(1, Date.now() - startedAt)
-                      : undefined;
-              if (hasResult) {
-                toolCallStartTimes.delete(prev.id);
-              }
-              updatedToolCalls[existingIndex] = {
-                ...prev,
-                title: toolTitle || prev.title,
-                result: hasResult ? serializeToolResult(toolCall.result) : prev.result,
-                status: hasResult ? toolResultStatus(toolCall.result) : 'calling',
-                arguments: nextArgs,
-                ...(resolvedDurationMs !== undefined ? { durationMs: resolvedDurationMs } : {}),
-              };
-
-              let updatedContentBlocks = workingMessage.content_blocks || [];
-              let updatedImages = workingMessage.images || [];
-
-              if (hasToolResult(toolCall.result) && !["view_image", "image_search", "desktop"].includes(effectiveToolName)) {
-                try {
-                  const parsed = typeof toolCall.result === 'string' ? JSON.parse(toolCall.result) : toolCall.result;
-                  if (parsed && typeof parsed === 'object') {
-                    const rawUrl = parsed.content_url || parsed.image_url || parsed.url || (parsed.b64_image ? `data:image/png;base64,${parsed.b64_image}` : undefined) || (typeof parsed.image === 'string' ? parsed.image : undefined);
-                    const cUrl = rawUrl ? normalizeMediaUrl(String(rawUrl)) : '';
-                    if (cUrl && !updatedContentBlocks.some(b => b.content_url === cUrl)) {
-                      updatedContentBlocks = [
-                        ...updatedContentBlocks,
-                        {
-                          content_url: cUrl,
-                          mime: parsed.mime || 'image/png',
-                          return_type: parsed.return_type || 'image',
-                          size_bytes: parsed.size_bytes,
-                          execution_id: parsed.execution_id,
-                          cost_usd: parsed.cost_usd,
-                          title: toolName,
-                        }
-                      ];
-                      updatedImages = [
-                        ...updatedImages,
-                        {
-                          uuid: parsed.execution_id || `img_${Date.now()}`,
-                          image_uuid: parsed.execution_id || `img_${Date.now()}`,
-                          image_url: cUrl,
-                          prompt: toolCall.function_arguments || '',
-                          negative_prompt: '',
-                          width: 1024,
-                          height: 1024,
-                          seed: null,
-                          created_at: new Date().toISOString(),
-                        }
-                      ];
-                    }
-                  }
-                } catch {}
-              }
-
-              workingMessage.tool_calls = updatedToolCalls;
-              workingMessage.content_blocks = updatedContentBlocks.length > 0 ? updatedContentBlocks : undefined;
-              workingMessage.images = updatedImages.length > 0 ? updatedImages : workingMessage.images;
-              flushWorkingMessage(true);
-            } else {
-              const newId = toolId || `tc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-              const toolTitle = toolCall.title || toolCall.function_title;
-              const initialDurationMs =
-                typeof toolCall.durationMs === "number"
-                  ? toolCall.durationMs
-                  : typeof toolCall.duration_ms === "number"
-                    ? toolCall.duration_ms
-                    : undefined;
-              if (!hasToolResult(toolCall.result)) {
-                toolCallStartTimes.set(newId, Date.now());
-              }
-              const newToolCall: ToolCallInfo = {
-                id: newId,
-                name: toolName,
-                title: toolTitle,
-                arguments: toolCall.function_arguments || toolCall.arguments
-                  ? (typeof (toolCall.function_arguments || toolCall.arguments) === 'string'
-                      ? (toolCall.function_arguments || toolCall.arguments)
-                      : JSON.stringify(toolCall.function_arguments || toolCall.arguments))
-                  : '{}',
-                result: undefined,
-                status: 'calling',
-                ...(initialDurationMs !== undefined ? { durationMs: initialDurationMs } : {}),
-              };
-              const timeoutId = setTimeout(() => {
-                set(s => {
-                  if (!s.currentMessage?.tool_calls) return s;
-                  const tcIndex = s.currentMessage.tool_calls.findIndex(tc => tc.id === newId && tc.status === 'calling');
-                  if (tcIndex < 0) return s;
-                  if (s.currentMessage.tool_calls[tcIndex].name === "shell_exec" || s.currentMessage.tool_calls[tcIndex].name === "desktop") return s;
-                  const updated = [...s.currentMessage.tool_calls];
-                  updated[tcIndex] = { ...updated[tcIndex], status: 'error' };
-                  return {
-                    ...s,
-                    currentMessage: { ...s.currentMessage, tool_calls: updated },
-                    toolTimeouts: { ...s.toolTimeouts, [newId]: undefined as any },
-                  };
-                });
-              }, 60000);
-              set(s => ({ toolTimeouts: { ...s.toolTimeouts, [newId]: timeoutId } }));
-              workingMessage.tool_calls = [...existingToolCalls, newToolCall];
-              flushWorkingMessage(true);
-            }
-          };
-
-          let completed = false;
-          let thinkingPhaseStartTime: number | null = null;
-          let inThinkTag = false;
-
-          const finishActiveThinking = (phasesList: ThinkingPhase[]) => {
-            if (lastPhaseEvent === 'thinking' || phasesList.some(p => p.type === 'thinking' && p.streaming)) {
-              let durationMs: number | undefined;
-              let durationStr = '';
-              if (thinkingPhaseStartTime) {
-                durationMs = Date.now() - thinkingPhaseStartTime;
-                durationStr = durationMs >= 1000 ? `${(durationMs / 1000).toFixed(1)}s` : `${Math.round(durationMs)}ms`;
-                thinkingPhaseStartTime = null;
-              }
-              for (let i = phasesList.length - 1; i >= 0; i--) {
-                if (phasesList[i].type === 'thinking' && phasesList[i].streaming) {
-                  phasesList[i] = {
-                    ...phasesList[i],
-                    label: durationStr ? i18n.t("chat:execution.responseDetailsWithDuration", { duration: durationStr }) : i18n.t("chat:execution.responseDetails"),
-                    durationMs,
-                    streaming: false,
-                  };
-                }
-              }
-              if (!phasesList.some(p => p.type === 'thinking_done')) {
-                phasesList.push({ type: 'thinking_done', label: i18n.t("chat:store.done") });
-              }
-            }
-          };
-
           set({
             currentMessage: {
               ...workingMessage,
             },
           });
 
-          if (isText) {
-            const openai = new OpenAI({
-              apiKey: token || "dummy-token",
-              baseURL: `${env.API_URL}/v1`,
-              dangerouslyAllowBrowser: true,
-              defaultHeaders: workspaceHeaders(),
-              timeout: 30 * 60 * 1000,
-              maxRetries: 0,
-            });
+          payload.stateful = true;
+          const reqHeaders: Record<string, string> = {
+            "Content-Type": "application/json",
+            ...workspaceHeaders(),
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          };
 
-            const finalizeOpenAIStream = (msgUuid?: string, finalTitle?: string, fileDiff?: FileDiffData) => {
-              if (completed) return;
-              completed = true;
-              cancelPendingFlush();
+          const createResp = await fetch(`${env.API_URL}/chat/requests/`, {
+            method: "POST",
+            headers: reqHeaders,
+            body: JSON.stringify(payload),
+            signal: streamController.signal,
+          });
 
-              const currentToolCalls = workingMessage.tool_calls || get().currentMessage?.tool_calls || [];
-              const currentContentBlocks = workingMessage.content_blocks || get().currentMessage?.content_blocks || [];
-              const currentImages = workingMessage.images || get().currentMessage?.images || [];
-              let completedPhases = workingMessage.phases ? [...workingMessage.phases] : (get().currentMessage?.phases ? [...get().currentMessage!.phases!] : undefined);
-              if (completedPhases) {
-                finishActiveThinking(completedPhases);
-                completedPhases = completedPhases.map((p: ThinkingPhase) => ({ ...p, streaming: false }));
-              }
-              const hasThinking = completedPhases?.some((p: ThinkingPhase) => p.type === 'thinking') ?? false;
-              if (completedPhases && hasThinking && !completedPhases.some((p: ThinkingPhase) => p.type === 'thinking_done')) {
-                completedPhases = [...completedPhases, { type: 'thinking_done' as const, label: i18n.t("chat:store.done") }];
-              }
-
-              const completedMessage: Message = {
-                uuid: msgUuid || returnedRequestId || `msg_${Date.now()}`,
-                role: "assistant",
-                content: fullContent || '',
-                thinking: fullThinking || undefined,
-                thinkingSummary: workingMessage.thinkingSummary || get().currentMessage?.thinkingSummary,
-                thinkingSegments: workingMessage.thinkingSegments || get().currentMessage?.thinkingSegments || undefined,
-                thinkingTokens: workingMessage.thinkingTokens || get().currentMessage?.thinkingTokens,
-                totalDurationMs: Date.now() - streamStartTime,
-                phases: completedPhases,
-                parent: returnedUserMessageId || workingMessage.parent || get().currentMessage?.parent || tempId,
-                created_at: new Date().toISOString(),
-                model: modelToUse,
-                modelDisplayName: resolveModelDisplayName(modelToUse),
-                type: (currentImages.length > 0 && !fullContent) ? 'image' : 'text',
-                images: currentImages,
-                content_blocks: currentContentBlocks.length > 0 ? currentContentBlocks : undefined,
-                tool_calls: currentToolCalls.length > 0 ? currentToolCalls : undefined,
-                file_diff: fileDiff || (workingMessage as any).file_diff || undefined,
-              };
-
-              const conversationUuid = returnedConversationId || currentConversationId || effectiveConvId || get().conversationId;
-              if (conversationUuid) {
-                get().setConversationGenerating(conversationUuid, false);
-
-                const currentCache = get().conversationCache;
-                const targetEntry = currentCache[conversationUuid] || {
-                  messages: get().conversationId === conversationUuid ? get().messages : [],
-                  selectedMessage: null,
-                  activeRequestId: null,
-                  activeRequestParentId: null,
-                  activeRequestModelType: null,
-                  isStreaming: false,
-                  updatedAt: Date.now(),
-                };
-
-                // Strictly preserve and append chronologically: never drop existing messages!
-                const currentMessages = get().conversationId === conversationUuid ? get().messages : (targetEntry.messages || []);
-                const normalizedMessages = currentMessages.map(m => (m.uuid === tempId && returnedUserMessageId) ? { ...m, uuid: returnedUserMessageId, clientKey: m.clientKey ?? m.uuid } : m);
-                const updatedTargetMessages = normalizedMessages.some(m => m.uuid === completedMessage.uuid)
-                  ? normalizedMessages.map(m => m.uuid === completedMessage.uuid ? completedMessage : m)
-                  : [...normalizedMessages, completedMessage];
-
-                const nextCache = {
-                  ...currentCache,
-                  [conversationUuid]: {
-                    ...targetEntry,
-                    messages: updatedTargetMessages,
-                    currentMessage: null,
-                    isStreaming: false,
-                    activeRequestId: null,
-                    activeRequestParentId: null,
-                    activeRequestModelType: null,
-                    selectedMessage: completedMessage,
-                    updatedAt: Date.now(),
-                  }
-                };
-
-                if (get().conversationId === conversationUuid) {
-                  set(state => ({
-                    conversationCache: nextCache,
-                    messages: updatedTargetMessages,
-                    currentMessage: null,
-                    isStreaming: false,
-                    isActivelyGenerating: false,
-                    selectedMessage: completedMessage,
-                    useModelStartingLoading: false,
-                    abortController: null,
-                    activeRequestId: null,
-                    activeRequestParentId: null,
-                    activeRequestModelType: null,
-                    toolTimeouts: {},
-                  }));
-                } else {
-                  set({
-                    conversationCache: nextCache,
-                    abortController: null,
-                    isActivelyGenerating: false,
-                  });
-                }
-              } else {
-                set(state => ({
-                  messages: [...state.messages, completedMessage],
-                  currentMessage: null,
-                  isStreaming: false,
-                  isActivelyGenerating: false,
-                  selectedMessage: completedMessage,
-                  useModelStartingLoading: false,
-                  abortController: null,
-                  activeRequestId: null,
-                  activeRequestParentId: null,
-                  activeRequestModelType: null,
-                  toolTimeouts: {},
-                }));
-              }
-
-              if (conversationUuid) {
-                const titleToUse = finalTitle || returnedTitle;
-                if (titleToUse) {
-                  useSidebarStore.getState().setConversationTitle(conversationUuid, titleToUse);
-                } else {
-                  const sidebar = useSidebarStore.getState();
-                  const existingIndex = sidebar.conversations.findIndex(c => c.uuid === conversationUuid);
-                  if (existingIndex < 0) {
-                    sidebar.setConversationTitle(conversationUuid, i18n.t("chat:store.newConversation"));
-                  }
-                }
-              }
-            };
-
-            payload.stateful = true;
-
-            const stream = await openai.chat.completions.create({
-              ...payload,
-              stream: true,
-            } as any, {
-              signal: streamController.signal,
-            }) as any;
-
-            for await (const chunk of stream) {
-              if ((chunk as any)?.error) {
-                const errObj = (chunk as any).error;
-                const msg = errObj?.message || (typeof errObj === "string" ? errObj : JSON.stringify(errObj));
-                throw new Error(msg || i18n.t("chat:store.streamingError"));
-              }
-
-              const metadata = (chunk as any).neuronrunner_metadata;
-              if (metadata) {
-                if (branchForRequest && metadata.conversation_id) {
-                  // The server accepted the branch; the chat now owns its checkout.
-                  useChatBranchStore.getState().setPending(null);
-                  branchForRequest = null;
-                }
-                if (metadata.conversation_id && !currentConversationId && returnedConversationId !== metadata.conversation_id) {
-                  const oldId = returnedConversationId || effectiveConvId;
-                  returnedConversationId = metadata.conversation_id;
-                  linkToActiveProject(metadata.conversation_id);
-                  if (oldId && oldId !== metadata.conversation_id) {
-                    get().setConversationGenerating(oldId, false);
-                  }
-                  get().setConversationGenerating(metadata.conversation_id, true);
-                  if (get().conversationId === oldId || !get().conversationId) {
-                    set({
-                      conversationId: metadata.conversation_id,
-                      skipFetchConversationId: metadata.conversation_id
-                    });
-                  }
-                  const sidebar = useSidebarStore.getState();
-                  const existingIndex = sidebar.conversations.findIndex(c => c.uuid === metadata.conversation_id);
-                  const previewTitle = actualTrimmed.slice(0, 40) || i18n.t("chat:store.newConversation");
-                  if (existingIndex < 0) {
-                    sidebar.setConversationTitle(
-                      metadata.conversation_id,
-                      previewTitle
-                    );
-                  }
-                  try {
-                    useWorkspaceTabsStore.getState().openChatTab(metadata.conversation_id, previewTitle);
-                  } catch {}
-                  const resolver = get().newConversationResolver;
-                  if (resolver) {
-                    resolver(metadata.conversation_id);
-                    set({ newConversationResolver: null });
-                  }
-                }
-                if (metadata.request_id && returnedRequestId !== metadata.request_id) {
-                  returnedRequestId = metadata.request_id;
-                  set({ activeRequestId: metadata.request_id });
-                }
-                if (metadata.user_message_uuid && returnedUserMessageId !== metadata.user_message_uuid) {
-                  returnedUserMessageId = metadata.user_message_uuid;
-                  set(state => {
-                    const updatedMessages = state.messages.map(m => m.uuid === tempId ? { ...m, uuid: metadata.user_message_uuid, clientKey: m.clientKey ?? m.uuid } : m);
-                    const convId = returnedConversationId || state.conversationId;
-                    const updatedCache = { ...state.conversationCache };
-                    if (convId && updatedCache[convId]) {
-                      updatedCache[convId] = {
-                        ...updatedCache[convId],
-                        messages: updatedMessages,
-                        selectedMessage: state.selectedMessage?.uuid === tempId
-                          ? { ...state.selectedMessage, uuid: metadata.user_message_uuid }
-                          : state.selectedMessage,
-                      };
-                    }
-                    return {
-                      messages: updatedMessages,
-                      conversationCache: updatedCache,
-                      selectedMessage: state.selectedMessage?.uuid === tempId
-                        ? { ...state.selectedMessage, uuid: metadata.user_message_uuid }
-                        : state.selectedMessage,
-                      currentMessage: state.currentMessage ? { ...state.currentMessage, parent: metadata.user_message_uuid } : null,
-                      activeRequestParentId: metadata.user_message_uuid,
-                    };
-                  });
-                }
-                if (metadata.file_diff) {
-                  (workingMessage as any).file_diff = metadata.file_diff;
-                }
-                if (metadata.title) {
-                  returnedTitle = metadata.title;
-                  const convId = returnedConversationId || get().conversationId;
-                  if (convId) {
-                    useSidebarStore.getState().setConversationTitle(convId, metadata.title);
-                  }
-                }
-              }
-
-              const choice = chunk.choices?.[0];
-              if (choice) {
-                const delta = choice.delta;
-
-                let rawChunkStr = delta.content || '';
-                let reasoningContent = (delta as any).reasoning_content || (delta as any).reasoning || (delta as any).thinking || '';
-
-                // Streaming <think> tag parser (for Ollama, DeepSeek-R1, vLLM models outputting <think> in content)
-                let chunkStr = '';
-                if (rawChunkStr) {
-                  let buffer = rawChunkStr;
-                  while (buffer.length > 0) {
-                    if (!inThinkTag) {
-                      const thinkOpenIdx = buffer.indexOf('<think>');
-                      if (thinkOpenIdx !== -1) {
-                        chunkStr += buffer.slice(0, thinkOpenIdx);
-                        buffer = buffer.slice(thinkOpenIdx + 7);
-                        inThinkTag = true;
-                      } else {
-                        chunkStr += buffer;
-                        buffer = '';
-                      }
-                    } else {
-                      const thinkCloseIdx = buffer.indexOf('</think>');
-                      if (thinkCloseIdx !== -1) {
-                        reasoningContent += buffer.slice(0, thinkCloseIdx);
-                        buffer = buffer.slice(thinkCloseIdx + 8);
-                        inThinkTag = false;
-                      } else {
-                        reasoningContent += buffer;
-                        buffer = '';
-                      }
-                    }
-                  }
-                }
-
-                // Handle tool calls
-                if (delta.tool_calls) {
-                  for (const tc of delta.tool_calls) {
-                    const outputText = terminalOutputText(tc.output);
-                    if (outputText && tc.id) {
-                      const calls = workingMessage.tool_calls || [];
-                      const index = calls.findIndex(call => call.id === tc.id);
-                      if (index >= 0) {
-                        clearToolTimeout(tc.id);
-                        const updated = [...calls];
-                        updated[index] = { ...updated[index], output: (terminalOutputText(updated[index].output) + outputText).slice(-65536), status: "calling" };
-                        workingMessage.tool_calls = updated;
-                        flushWorkingMessage();
-                      }
-                    }
-                    const toolName = tc.function?.name;
-                    const toolCallId = tc.id;
-
-                    if (toolName || hasToolResult(tc.result)) {
-                      if (lastPhaseEvent === 'thinking') {
-                        const phases = workingMessage.phases ? [...workingMessage.phases] : [];
-                        finishActiveThinking(phases);
-                        workingMessage.phases = phases;
-                      }
-                      addOrUpdateToolCall({
-                        id: toolCallId,
-                        function_name: toolName,
-                        function_arguments: tc.function?.arguments || '',
-                        result: tc.result,
-                        title: tc.title,
-                        duration_ms: (tc as any).duration_ms ?? (tc as any).durationMs,
-                      });
-                      const hasToolPhase = toolCallId
-                        ? (workingMessage.phases || []).some(phase => phase.toolCallId === toolCallId)
-                        : lastPhaseEvent === 'tool_call';
-                      if (toolName && !hasToolPhase) {
-                        currentRound++;
-                        if (workingMessage.phases) {
-                          const phases = [...workingMessage.phases];
-                          const lastP = phases[phases.length - 1];
-                          if (lastP && lastP.type === 'content') {
-                            phases[phases.length - 1] = { ...lastP, streaming: false };
-                            workingMessage.phases = phases;
-                          }
-                        }
-                        addPhase({ type: "tool_call", label: formatToolName(toolName) || '…', toolName, toolCallId, round: currentRound });
-                        lastPhaseEvent = 'tool_call';
-                      }
-                      if (hasToolResult(tc.result)) {
-                        if (workingMessage.phases) {
-                          const phases = [...workingMessage.phases];
-                          const idx = phases.findIndex(p => p.toolCallId === toolCallId);
-                          if (idx >= 0) {
-                            const label = `${formatToolName(phases[idx].toolName || '')} - ${toolResultStatus(tc.result) === "error" ? "Failed" : "Done"}`;
-                            phases[idx] = {
-                              ...phases[idx],
-                              type: 'tool_result',
-                              label,
-                            };
-                            workingMessage.phases = phases;
-                          }
-                        }
-                        flushWorkingMessage(true);
-                        try {
-                          const sandboxStore = useSandboxProjectsStore.getState();
-                          const targetUuid = sandboxStore.workspaceSandbox?.uuid || sandboxStore.currentSandbox?.uuid;
-                          if (targetUuid) {
-                            sandboxStore.fetchFiles(targetUuid);
-                          }
-                        } catch (e) {
-                          console.error("Failed to fetch files on tool result:", e);
-                        }
-                      }
-                    } else if (tc.function?.arguments) {
-                      const toolCalls = workingMessage.tool_calls || [];
-                      const targetIndex = tc.id
-                        ? toolCalls.findIndex(call => call.id === tc.id)
-                        : (tc.index != null && toolCalls[tc.index] ? tc.index : toolCalls.length - 1);
-                      if (targetIndex >= 0 && toolCalls[targetIndex]) {
-                        const prev = toolCalls[targetIndex];
-                        const prevArgs = typeof prev.arguments === 'string' && prev.arguments !== '{}' ? prev.arguments : '';
-                        const incoming = tc.function.arguments;
-                        if (!(prevArgs && incoming === '{}')) {
-                          const nextArgs = prevArgs && incoming.startsWith(prevArgs) ? incoming : (prevArgs + incoming);
-                          const updated = [...toolCalls];
-                          updated[targetIndex] = {
-                            ...prev,
-                            arguments: nextArgs,
-                          };
-                          workingMessage.tool_calls = updated;
-                          flushWorkingMessage();
-                        }
-                      }
-                    }
-                  }
-                }
-
-                // Handle reasoning_content / reasoning
-                let phaseToAdd: ThinkingPhase | null = null;
-                const prevPhaseEvent = lastPhaseEvent;
-                if (reasoningContent) {
-                  fullThinking += reasoningContent;
-                  if (lastPhaseEvent !== 'thinking') {
-                    thinkingPhaseStartTime = Date.now();
-                    // If a whitespace-only content phase was added before thinking started, clean it up
-                    if (workingMessage.phases) {
-                      workingMessage.phases = workingMessage.phases.filter(
-                        p => !(p.type === 'content' && !(p.chunk || '').trim())
-                      );
-                    }
-                    currentRound++;
-                    phaseToAdd = {
-                      type: "thinking",
-                      label: i18n.t("chat:store.thinking"),
-                      round: currentRound,
-                      chunk: reasoningContent,
-                      streaming: true,
-                    };
-                    lastPhaseEvent = 'thinking';
-                  }
-                }
-
-                // Handle content
-                if (chunkStr) {
-                  fullContent += chunkStr;
-                }
-
-                if (chunkStr && lastPhaseEvent === 'thinking') {
-                  const phases = workingMessage.phases ? [...workingMessage.phases] : [];
-                  finishActiveThinking(phases);
-                  workingMessage.phases = phases;
-                }
-
-                let isNewContentRound = false;
-                if (chunkStr) {
-                  if (lastPhaseEvent !== 'content') {
-                    currentRound++;
-                    lastPhaseEvent = 'content';
-                    isNewContentRound = true;
-                  }
-                }
-
-                if (reasoningContent || chunkStr) {
-                  let segments = workingMessage.thinkingSegments;
-                  if (reasoningContent) {
-                    segments = [...(segments || [])];
-                    if (prevPhaseEvent !== 'thinking') {
-                      segments.push(reasoningContent);
-                    } else {
-                      segments[segments.length - 1] += reasoningContent;
-                    }
-                  }
-
-                  let phases = workingMessage.phases ? [...workingMessage.phases] : [];
-                  if (phaseToAdd) {
-                    phases.push(phaseToAdd);
-                  } else if (reasoningContent && lastPhaseEvent === 'thinking' && phases.length > 0) {
-                    const lastPhase = phases[phases.length - 1];
-                    if (lastPhase && lastPhase.type === 'thinking' && lastPhase.round === currentRound) {
-                      phases[phases.length - 1] = {
-                        ...lastPhase,
-                        chunk: (lastPhase.chunk || '') + reasoningContent,
-                        streaming: true,
-                      };
-                    }
-                  }
-
-                  if (chunkStr) {
-                    const lastPhase = phases[phases.length - 1];
-                    if (!isNewContentRound && lastPhase && lastPhase.type === 'content' && lastPhase.round === currentRound) {
-                      phases[phases.length - 1] = {
-                        ...lastPhase,
-                        chunk: (lastPhase.chunk || '') + chunkStr,
-                        streaming: true,
-                      };
-                    } else {
-                      phases.push({
-                        type: 'content',
-                        label: '',
-                        chunk: chunkStr,
-                        round: currentRound,
-                        streaming: true,
-                      });
-                    }
-                  }
-
-                  workingMessage.content = fullContent;
-                  workingMessage.thinking = fullThinking || undefined;
-                  workingMessage.thinkingSegments = segments;
-                  workingMessage.phases = phases;
-                  workingMessage.lastChunk = chunkStr || reasoningContent || undefined;
-
-                  flushWorkingMessage(false);
-                }
-
-                // Handle finish reason
-                if (choice.finish_reason === "stop") {
-                  const msgUuid = metadata?.message_uuid;
-                  const finishTitle = metadata?.title || returnedTitle;
-                  const finishDiff = metadata?.file_diff || (workingMessage as any).file_diff;
-                  flushWorkingMessage(true);
-                  finalizeOpenAIStream(msgUuid, finishTitle || undefined, finishDiff);
-                }
-              }
-            }
-
-            flushWorkingMessage(true);
-            finalizeOpenAIStream(undefined, returnedTitle || undefined, (workingMessage as any).file_diff);
+          const createBody = await createResp.json().catch(() => ({}));
+          if (!createResp.ok) {
+            const errMsg =
+              createBody?.error?.message ||
+              createBody?.detail ||
+              createBody?.message ||
+              i18n.t("chat:store.sendMessageFailed");
+            const apiErr: any = new Error(errMsg);
+            apiErr.status = createResp.status;
+            apiErr.error = createBody?.error || createBody;
+            throw apiErr;
           }
 
-          if (!completed) {
-            throw new Error(i18n.t("chat:store.requestFailedBeforeCompletion"));
+          const acceptedConvId: string = createBody.conversation_id || currentConversationId || effectiveConvId;
+          const acceptedReqId: string = createBody.request_id;
+          const acceptedUserMsgId: string | null = createBody.user_message_uuid || null;
+
+          if (!acceptedReqId || !acceptedConvId) {
+            throw new Error(i18n.t("chat:store.conversationCreationFailed"));
+          }
+
+          if (branchForRequest) {
+            // The server accepted the branch; the chat now owns its checkout.
+            useChatBranchStore.getState().setPending(null);
+            branchForRequest = null;
+          }
+
+          if (!currentConversationId && returnedConversationId !== acceptedConvId) {
+            const oldId = returnedConversationId || effectiveConvId;
+            returnedConversationId = acceptedConvId;
+            linkToActiveProject(acceptedConvId);
+            if (oldId && oldId !== acceptedConvId) {
+              get().setConversationGenerating(oldId, false);
+            }
+            get().setConversationGenerating(acceptedConvId, true);
+            if (get().conversationId === oldId || !get().conversationId) {
+              set({
+                conversationId: acceptedConvId,
+                skipFetchConversationId: acceptedConvId,
+              });
+            }
+            const sidebar = useSidebarStore.getState();
+            const existingIndex = sidebar.conversations.findIndex(c => c.uuid === acceptedConvId);
+            const previewTitle = actualTrimmed.slice(0, 40) || i18n.t("chat:store.newConversation");
+            if (existingIndex < 0) {
+              sidebar.setConversationTitle(acceptedConvId, previewTitle);
+            }
+            try {
+              useWorkspaceTabsStore.getState().openChatTab(acceptedConvId, previewTitle);
+            } catch {}
+            const resolver = get().newConversationResolver;
+            if (resolver) {
+              resolver(acceptedConvId);
+              set({ newConversationResolver: null });
+            }
+          } else {
+            returnedConversationId = acceptedConvId;
+            get().setConversationGenerating(acceptedConvId, true);
+          }
+
+          returnedRequestId = acceptedReqId;
+          set({ activeRequestId: acceptedReqId, activeRequestModelType: 'text' });
+
+          if (acceptedUserMsgId) {
+            returnedUserMessageId = acceptedUserMsgId;
+            workingMessage.parent = acceptedUserMsgId;
+            set(state => {
+              const updatedMessages = state.messages.map(m =>
+                m.uuid === tempId ? { ...m, uuid: acceptedUserMsgId, clientKey: m.clientKey ?? m.uuid } : m
+              );
+              const updatedCache = { ...state.conversationCache };
+              if (updatedCache[acceptedConvId]) {
+                updatedCache[acceptedConvId] = {
+                  ...updatedCache[acceptedConvId],
+                  messages: updatedMessages,
+                  activeRequestId: acceptedReqId,
+                  activeRequestParentId: acceptedUserMsgId,
+                  activeRequestModelType: 'text',
+                  selectedMessage: state.selectedMessage?.uuid === tempId
+                    ? { ...state.selectedMessage, uuid: acceptedUserMsgId }
+                    : state.selectedMessage,
+                };
+              }
+              return {
+                messages: updatedMessages,
+                conversationCache: updatedCache,
+                selectedMessage: state.selectedMessage?.uuid === tempId
+                  ? { ...state.selectedMessage, uuid: acceptedUserMsgId }
+                  : state.selectedMessage,
+                currentMessage: state.currentMessage ? { ...state.currentMessage, parent: acceptedUserMsgId } : null,
+                activeRequestParentId: acceptedUserMsgId,
+              };
+            });
+          }
+
+          const streamResult = await new Promise<{ status: "completed" | "failed" | "canceled"; payload: any }>((resolve, reject) => {
+            let settled = false;
+            const cleanupAbort = () => {
+              streamController.signal.removeEventListener("abort", onAbort);
+            };
+            const onAbort = () => {
+              if (settled) return;
+              settled = true;
+              subscription.close();
+              cleanupAbort();
+              const abortErr: any = new Error("Generation canceled by user.");
+              abortErr.name = "AbortError";
+              reject(abortErr);
+            };
+            streamController.signal.addEventListener("abort", onAbort);
+
+            const subscription = subscribeToRequest({
+              requestId: acceptedReqId,
+              token: token || "",
+              apiUrl: env.API_URL,
+              headers: workspaceHeaders(),
+              onSnapshot: (requestData) => {
+                if (settled) return;
+                if (Array.isArray(requestData?.tool_calls) && requestData.tool_calls.some((tc: any) => (tc?.name || tc?.function_name || tc?.function?.name) === "desktop")) {
+                  ensureDesktopPanelOpen();
+                }
+                workingMessage = mergeRequestUpdateMessage(workingMessage, requestData);
+                fullContent = workingMessage.content || "";
+                fullThinking = workingMessage.thinking || "";
+                flushWorkingMessage(true);
+              },
+              onDelta: (deltaData) => {
+                if (settled) return false;
+                const res = applyRequestStreamDelta(workingMessage, deltaData);
+                workingMessage = res.message;
+                fullContent = workingMessage.content || "";
+                fullThinking = workingMessage.thinking || "";
+                flushWorkingMessage(false);
+                return res.needsSync;
+              },
+              onTitle: (title, convId) => {
+                returnedTitle = title;
+                useSidebarStore.getState().setConversationTitle(convId || acceptedConvId, title);
+              },
+              onTerminal: (status, requestData) => {
+                if (settled) return;
+                settled = true;
+                cleanupAbort();
+                if (requestData && (requestData.partial_content || requestData.partial_thinking || requestData.tool_calls?.length || requestData.phases?.length)) {
+                  workingMessage = mergeRequestUpdateMessage(workingMessage, requestData);
+                  fullContent = workingMessage.content || "";
+                  fullThinking = workingMessage.thinking || "";
+                  flushWorkingMessage(true);
+                }
+                resolve({ status, payload: requestData });
+              },
+            });
+          });
+
+          cancelPendingFlush();
+
+          if (streamResult.status === "failed") {
+            const errMsg =
+              streamResult.payload?.error_message ||
+              streamResult.payload?.error ||
+              i18n.t("chat:store.streamingError");
+            throw new Error(errMsg);
+          }
+
+          if (streamResult.status === "canceled") {
+            const abortErr: any = new Error("Generation canceled by user.");
+            abortErr.name = "AbortError";
+            throw abortErr;
+          }
+
+          get().setConversationGenerating(acceptedConvId, false);
+          set(state => ({
+            isActivelyGenerating: false,
+            abortController: null,
+            activeRequestId: state.conversationId === acceptedConvId ? null : state.activeRequestId,
+            activeRequestParentId: state.conversationId === acceptedConvId ? null : state.activeRequestParentId,
+            activeRequestModelType: state.conversationId === acceptedConvId ? null : state.activeRequestModelType,
+            toolTimeouts: {},
+          }));
+
+          // Hydrate the final persisted assistant message (file_diff, content_blocks, images, exact UUID)
+          await get().fetchConversation(acceptedConvId, { silent: true });
+
+          if (returnedTitle) {
+            useSidebarStore.getState().setConversationTitle(acceptedConvId, returnedTitle);
           }
 
           const resolvedConversationId = returnedConversationId || currentConversationId || effectiveConvId;

@@ -271,6 +271,37 @@ class TerminalSecurityTests(TransactionTestCase):
         with patch.object(RequestStatusConsumer, "_get_request_user_id", new_callable=AsyncMock, return_value=self.user.pk), patch.object(RequestStatusConsumer, "_get_serialized_request", new_callable=AsyncMock, return_value={"status": "processing"}):
             asyncio.run(run())
 
+    def test_request_status_streams_deltas_and_supports_sync(self):
+        from channels.layers import get_channel_layer
+        from sandbox.consumers import RequestStatusConsumer
+        app = URLRouter([re_path(r"^ws/chat/request/(?P<request_uuid>[a-zA-Z0-9_-]+)/$", RequestStatusConsumer.as_asgi())])
+        async def run():
+            socket = WebsocketCommunicator(app, "/ws/chat/request/stream-req/")
+            self.assertTrue((await socket.connect())[0])
+            await socket.send_json_to({"type": "auth", "token": str(self.access)})
+            initial = await socket.receive_json_from()
+            self.assertEqual(initial["type"], "request_update")
+
+            channel_layer = get_channel_layer()
+            await channel_layer.group_send(
+                "request_stream-req",
+                {
+                    "type": "request_stream",
+                    "stream": {"content_delta": "Hello", "content_offset": 0, "status": "processing"},
+                },
+            )
+            delta_msg = await socket.receive_json_from()
+            self.assertEqual(delta_msg["type"], "request_stream")
+            self.assertEqual(delta_msg["stream"]["content_delta"], "Hello")
+
+            await socket.send_json_to({"type": "sync"})
+            synced = await socket.receive_json_from()
+            self.assertEqual(synced["type"], "request_update")
+            await socket.disconnect()
+
+        with patch.object(RequestStatusConsumer, "_get_request_user_id", new_callable=AsyncMock, return_value=self.user.pk), patch.object(RequestStatusConsumer, "_get_serialized_request", new_callable=AsyncMock, return_value={"status": "processing", "partial_content": "Hello"}):
+            asyncio.run(run())
+
     def test_member_removal_stops_shared_runtime_before_revoking_access(self):
         WorkspaceMembership.objects.create(workspace=self.workspace, user=self.owner, role="owner")
         self.project.sandbox_object_id = "sb-test"

@@ -20,6 +20,7 @@ function load(filename) {
     if (id === '@/components/ui/toaster') return { toaster: { create() {} } };
     if (id === '@/lib/axios') return { workspaceHeaders: () => ({ 'X-Workspace-ID': 'test-workspace' }) };
     if (id === '@/i18n') return { __esModule: true, default: { t: k => k } };
+    if (id === '@/lib/request-stream') return load(path.resolve(__dirname, '../src/lib/request-stream.ts'));
     if (id === 'openai') return { __esModule: true, default: class {} };
     if (id === './sidebar') return { __esModule: true, default: { getState: () => sidebar } };
     if (id === './sandbox-projects') return { __esModule: true, default: { getState: () => projects } };

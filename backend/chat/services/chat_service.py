@@ -45,6 +45,8 @@ from .title_generation import save_generated_title, title_generation_available
 logger = logging.getLogger(__name__)
 CANCEL_CHECK_INTERVAL_SECONDS = 0.5
 PARTIAL_SAVE_INTERVAL_SECONDS = 2.0
+STREAM_BROADCAST_INTERVAL_SECONDS = 0.08
+STREAM_CACHE_INTERVAL_SECONDS = 0.25
 
 
 class GenerationCanceledError(Exception):
@@ -130,6 +132,12 @@ class ChatService:
         self._start_memory_thread = Thread(target=self._start_memory_job, daemon=True)
         self._last_cancel_check = 0.0
         self._last_partial_save = 0.0
+        self._last_cache_save = 0.0
+        self._last_stream_broadcast = 0.0
+        self._last_broadcast_content = ""
+        self._last_broadcast_thinking = ""
+        self._last_broadcast_tool_outputs = {}
+        self._broadcast_lock = Lock()
         self._partial_save_in_flight = False
         self._partial_save_lock = Lock()
         self._cached_tokens = 0
@@ -727,21 +735,131 @@ class ChatService:
         tool_calls: list | None = None,
         force: bool = False,
     ) -> None:
-        """Persist partial stream state for refresh/resume rendering."""
+        """Broadcast live stream deltas over WebSocket and persist partial state for refresh/resume."""
         now = time.monotonic()
-        if not force and (now - self._last_partial_save < PARTIAL_SAVE_INTERVAL_SECONDS):
+        cur_content = content or ""
+        cur_thinking = thinking or ""
+        cur_tool_calls = tool_calls or []
+
+        last_broadcast = getattr(self, '_last_stream_broadcast', 0.0)
+        last_cache = getattr(self, '_last_cache_save', 0.0)
+        last_db = getattr(self, '_last_partial_save', 0.0)
+
+        should_broadcast = force or (now - last_broadcast >= STREAM_BROADCAST_INTERVAL_SECONDS)
+        should_cache = force or (now - last_cache >= STREAM_CACHE_INTERVAL_SECONDS)
+        should_db = force or (now - last_db >= PARTIAL_SAVE_INTERVAL_SECONDS)
+
+        if not (should_broadcast or should_cache or should_db):
+            return
+
+        compacted_phases = None
+        if should_cache or should_db or force:
+            compacted_phases = self._compact_timeline(phases) if phases else []
+
+        if should_cache or should_db:
+            self._last_cache_save = now
+            from utils.cache import set_request_stream_state
+            stream_data = {
+                "content": cur_content,
+                "thinking": cur_thinking,
+                "phases": compacted_phases,
+                "tool_calls": cur_tool_calls,
+            }
+            set_request_stream_state(str(self.current_request.uuid), stream_data)
+
+        if should_broadcast:
+            self._last_stream_broadcast = now
+            from chat.services.request_events import emit_request_event
+
+            prev_content = getattr(self, '_last_broadcast_content', "")
+            prev_thinking = getattr(self, '_last_broadcast_thinking', "")
+            prev_tool_outputs = getattr(self, '_last_broadcast_tool_outputs', None)
+            if prev_tool_outputs is None:
+                prev_tool_outputs = {}
+                self._last_broadcast_tool_outputs = prev_tool_outputs
+
+            user_msg = getattr(self, 'user_msg', None)
+            parent_uuid = str(user_msg.uuid) if user_msg is not None and getattr(user_msg, 'uuid', None) else None
+            model_type = getattr(getattr(self, 'model_tag', None), 'model_type', None) or "text"
+
+            if force:
+                self._last_broadcast_content = cur_content
+                self._last_broadcast_thinking = cur_thinking
+                for tc in cur_tool_calls:
+                    if isinstance(tc, dict) and tc.get("id") and isinstance(tc.get("output"), str):
+                        prev_tool_outputs[tc["id"]] = len(tc["output"])
+                emit_request_event(
+                    str(self.current_request.uuid),
+                    "snapshot",
+                    {
+                        "uuid": str(self.current_request.uuid),
+                        "status": self.current_request.status or "processing",
+                        "partial_content": cur_content,
+                        "partial_thinking": cur_thinking,
+                        "phases": compacted_phases if compacted_phases is not None else [],
+                        "tool_calls": cur_tool_calls,
+                        "parent_uuid": parent_uuid,
+                        "model_type": model_type,
+                    },
+                )
+            else:
+                delta_payload: dict = {
+                    "status": self.current_request.status or "processing",
+                    "model_type": model_type,
+                }
+                if parent_uuid:
+                    delta_payload["parent_uuid"] = parent_uuid
+                has_delta = False
+
+                if cur_content != prev_content:
+                    if cur_content.startswith(prev_content):
+                        delta_payload["content_delta"] = cur_content[len(prev_content):]
+                        delta_payload["content_offset"] = len(prev_content)
+                    else:
+                        delta_payload["content_replace"] = cur_content
+                        delta_payload["content_offset"] = 0
+                    self._last_broadcast_content = cur_content
+                    has_delta = True
+
+                if cur_thinking != prev_thinking:
+                    if cur_thinking.startswith(prev_thinking):
+                        delta_payload["thinking_delta"] = cur_thinking[len(prev_thinking):]
+                        delta_payload["thinking_offset"] = len(prev_thinking)
+                    else:
+                        delta_payload["thinking_replace"] = cur_thinking
+                        delta_payload["thinking_offset"] = 0
+                    self._last_broadcast_thinking = cur_thinking
+                    has_delta = True
+
+                tool_outputs = []
+                for tc in cur_tool_calls:
+                    if not isinstance(tc, dict):
+                        continue
+                    tc_id = tc.get("id")
+                    tc_out = tc.get("output")
+                    if tc_id and isinstance(tc_out, str):
+                        prev_len = prev_tool_outputs.get(tc_id, 0)
+                        if len(tc_out) > prev_len:
+                            tool_outputs.append({
+                                "id": tc_id,
+                                "text": tc_out[prev_len:],
+                                "offset": prev_len,
+                            })
+                            prev_tool_outputs[tc_id] = len(tc_out)
+                if tool_outputs:
+                    delta_payload["tool_outputs"] = tool_outputs
+                    has_delta = True
+
+                if has_delta:
+                    emit_request_event(
+                        str(self.current_request.uuid),
+                        "delta",
+                        delta_payload,
+                    )
+
+        if not should_db:
             return
         self._last_partial_save = now
-
-        from utils.cache import set_request_stream_state
-        compacted_phases = self._compact_timeline(phases) if phases else []
-        stream_data = {
-            "content": content or "",
-            "thinking": thinking or "",
-            "phases": compacted_phases,
-            "tool_calls": tool_calls or [],
-        }
-        set_request_stream_state(str(self.current_request.uuid), stream_data)
 
         save_lock = getattr(self, '_partial_save_lock', None)
         if save_lock is None:
@@ -752,14 +870,14 @@ class ChatService:
             close_old_connections()
             try:
                 with save_lock:
-                    self.current_request.partial_content = content or None
-                    self.current_request.partial_thinking = thinking or None
+                    self.current_request.partial_content = cur_content or None
+                    self.current_request.partial_thinking = cur_thinking or None
                     self.current_request.partial_phases = compacted_phases or None
                     update_fields = ['partial_content', 'partial_thinking', 'partial_phases']
                     # Tool calls only change on tool events, which save with force=True.
                     # Rewriting the whole JSONB on every content chunk bloated Postgres.
                     if force:
-                        self.current_request.partial_tool_calls = tool_calls or None
+                        self.current_request.partial_tool_calls = cur_tool_calls or None
                         update_fields.append('partial_tool_calls')
                     self.current_request.save(update_fields=update_fields)
             except Exception as e:
@@ -1023,8 +1141,18 @@ class ChatService:
                 title = save_generated_title(
                     self.conversation, raw_title, original_title=original_title,
                 )
-                if title and on_title:
-                    on_title(title)
+                if title:
+                    from chat.services.request_events import emit_request_event
+                    emit_request_event(
+                        str(self.current_request.uuid),
+                        "title",
+                        {
+                            "title": title,
+                            "conversation_id": str(self.conversation.uuid),
+                        },
+                    )
+                    if on_title:
+                        on_title(title)
             except Exception:
                 logger.exception("Title generation failed for conversation %s", self.conversation.uuid)
             finally:
@@ -1033,6 +1161,45 @@ class ChatService:
         thread = Thread(target=worker, daemon=True)
         thread.start()
         return thread
+
+    def start_background_generation(self) -> Thread:
+        """
+        Run generation in a decoupled background worker thread without holding
+        an HTTP streaming connection open. Progress and terminal state are
+        emitted via RequestEventBus / WebSocket and persisted to Redis + DB.
+        """
+        def _worker():
+            close_old_connections()
+            try:
+                with RequestHeartbeat(self.current_request):
+                    title_thread = self._start_title_generation()
+                    for _event in self._generate_stream_events():
+                        pass
+                    if title_thread:
+                        title_thread.join(timeout=0.5)
+                    final_title = self._ensure_title()
+                    if final_title:
+                        from chat.services.request_events import emit_request_event
+                        emit_request_event(
+                            str(self.current_request.uuid),
+                            "title",
+                            {
+                                "title": final_title,
+                                "conversation_id": str(self.conversation.uuid),
+                            },
+                        )
+            except Exception as exc:
+                logger.exception("Background generation worker error for request %s: %s", self.current_request.uuid, exc)
+                try:
+                    self._fail_request(str(exc) or "Internal generation error")
+                except Exception:
+                    pass
+            finally:
+                close_old_connections()
+
+        worker_thread = Thread(target=_worker, daemon=True)
+        worker_thread.start()
+        return worker_thread
 
     def generate_streaming(self):
         """

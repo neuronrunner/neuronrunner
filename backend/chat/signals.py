@@ -4,33 +4,11 @@ Signal to auto-update Message search_vector on save.
 import asyncio.constants
 asyncio.constants.SSL_SHUTDOWN_TIMEOUT = 0.1
 
-from concurrent.futures import ThreadPoolExecutor
 from django.contrib.postgres.search import SearchVector
 from django.db.models.signals import post_save, pre_save
 from django.dispatch import receiver
 
 from .models import Message, Request
-
-_broadcast_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="broadcast_worker")
-
-
-def _safe_broadcast_request(instance_uuid, data):
-    from asgiref.sync import async_to_sync
-    from channels.layers import get_channel_layer
-
-    channel_layer = get_channel_layer()
-    if channel_layer:
-        group_name = f"request_{str(instance_uuid)}"
-        try:
-            async_to_sync(channel_layer.group_send)(
-                group_name,
-                {
-                    "type": "request_update",
-                    "request": data
-                }
-            )
-        except Exception:
-            pass
 
 
 def clean_null_bytes(data):
@@ -85,10 +63,18 @@ def broadcast_request_update(sender, instance, update_fields=None, **kwargs):
         if partial_only:
             return
 
+    from .services.request_events import enqueue_group_message, get_latest_request_seq
     from .views.serializers import serialize_request
 
     try:
         data = serialize_request(instance)
-        _broadcast_executor.submit(_safe_broadcast_request, instance.uuid, data)
+        enqueue_group_message(
+            instance.uuid,
+            {
+                "type": "request_update",
+                "request": data,
+                "seq": get_latest_request_seq(str(instance.uuid)),
+            },
+        )
     except Exception:
         pass

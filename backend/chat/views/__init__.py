@@ -18,10 +18,10 @@ from .memory_tools import (
     note_remove,
     note_replace,
 )
-from .openai_completions import stateful_openai_chat_completions
+from .openai_completions import create_chat_request, stateful_openai_chat_completions
 from .predict import predict
 from .recent import recent_models
-from .requests import cancel_conversation_active_request, cancel_request, get_request, get_request_stats, list_requests
+from .requests import cancel_conversation_active_request, cancel_request, get_request, get_request_events, get_request_stats, list_requests
 from .tool_executor import execute_tool, execute_tool_stream
 
 __all__ = [
@@ -39,6 +39,7 @@ __all__ = [
     'update_memory',
     'list_requests',
     'get_request',
+    'get_request_events',
     'cancel_request',
     'cancel_conversation_active_request',
     'get_request_stats',
@@ -48,4 +49,5 @@ __all__ = [
     'execute_tool_stream',
     'byos_mcp_bridge',
     'stateful_openai_chat_completions',
+    'create_chat_request',
 ]

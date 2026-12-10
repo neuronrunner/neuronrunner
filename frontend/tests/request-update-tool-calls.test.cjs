@@ -33,7 +33,7 @@ function load(filename) {
   return loaded.exports;
 }
 
-const { normalizeToolCalls, mergeRequestUpdateMessage } = load(
+const { normalizeToolCalls, mergeRequestUpdateMessage, applyRequestStreamDelta } = load(
   path.resolve(__dirname, '../src/components/chat/normalize-tool-calls.ts')
 );
 const { buildStreamFromMessage } = load(
@@ -194,4 +194,82 @@ test('mergeRequestUpdateMessage preserves durationMs on tool_calls and phases', 
 
   assert.equal(next.phases[0].durationMs, 650);
   assert.equal(next.tool_calls[0].durationMs, 822);
+});
+
+test('applyRequestStreamDelta appends deltas, deduplicates overlaps, and flags gaps for sync', () => {
+  const step1 = applyRequestStreamDelta(null, {
+    parent_uuid: 'parent-1',
+    thinking_delta: 'Let me ',
+    thinking_offset: 0,
+  });
+  assert.equal(step1.needsSync, false);
+  assert.equal(step1.message.thinking, 'Let me ');
+  assert.equal(step1.message.phases.length, 1);
+  assert.equal(step1.message.phases[0].type, 'thinking');
+  assert.equal(step1.message.phases[0].chunk, 'Let me ');
+
+  // Overlapping delta (e.g. after initial snapshot) does not duplicate text
+  const step2 = applyRequestStreamDelta(step1.message, {
+    thinking_delta: 'me check.',
+    thinking_offset: 4,
+  });
+  assert.equal(step2.needsSync, false);
+  assert.equal(step2.message.thinking, 'Let me check.');
+  assert.equal(step2.message.phases[0].chunk, 'Let me check.');
+
+  // Content delta finishes thinking phase streaming and appends content phase
+  const step3 = applyRequestStreamDelta(step2.message, {
+    content_delta: 'Hello ',
+    content_offset: 0,
+  });
+  assert.equal(step3.needsSync, false);
+  assert.equal(step3.message.content, 'Hello ');
+  assert.equal(step3.message.phases[0].streaming, false);
+  assert.equal(step3.message.phases[1].type, 'content');
+  assert.equal(step3.message.phases[1].chunk, 'Hello ');
+
+  // Gap in offset flags needsSync without corrupting content
+  const stepGap = applyRequestStreamDelta(step3.message, {
+    content_delta: 'world!',
+    content_offset: 20,
+  });
+  assert.equal(stepGap.needsSync, true);
+  assert.equal(stepGap.message.content, 'Hello ');
+
+  // Live tool output delta updates matching tool call
+  const withTool = mergeRequestUpdateMessage(step3.message, {
+    partial_content: 'Hello ',
+    tool_calls: [{ id: 'tc-1', function: { name: 'shell_exec', arguments: '{"command":"ls"}' } }],
+  });
+  const stepOut = applyRequestStreamDelta(withTool, {
+    tool_outputs: [{ id: 'tc-1', text: 'line1\n', offset: 0 }],
+  });
+  assert.equal(stepOut.needsSync, false);
+  assert.equal(stepOut.message.tool_calls[0].output, 'line1\n');
+});
+
+test('applyRequestStreamDelta replaces phase text without duplicating on content_replace/thinking_replace', () => {
+  const initial = {
+    role: 'assistant',
+    content: 'Old draft',
+    thinking: 'Old thought',
+    phases: [
+      { type: 'thinking', label: 'Thinking…', chunk: 'Old thought', streaming: true },
+      { type: 'content', label: '', chunk: 'Old draft', streaming: true },
+    ],
+  };
+
+  const replaced = applyRequestStreamDelta(initial, {
+    thinking_replace: 'Revised thought',
+    content_replace: 'Revised final',
+  });
+  assert.equal(replaced.needsSync, false);
+  assert.equal(replaced.message.thinking, 'Revised thought');
+  assert.equal(replaced.message.content, 'Revised final');
+  const thinkingPhases = replaced.message.phases.filter((p) => p.type === 'thinking');
+  const contentPhases = replaced.message.phases.filter((p) => p.type === 'content');
+  assert.equal(thinkingPhases.length, 1);
+  assert.equal(thinkingPhases[0].chunk, 'Revised thought');
+  assert.equal(contentPhases.length, 1);
+  assert.equal(contentPhases[0].chunk, 'Revised final');
 });
