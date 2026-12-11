@@ -814,25 +814,31 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                             />
                           </button>
                           <LuFolderCode className={cn("h-4 w-4 shrink-0", isProjectActive ? "text-primary" : "text-muted-foreground")} />
-                          <span className="flex-auto min-w-[3rem] truncate font-medium" title={p.repo_full_name || p.filesystem_path}>
-                            {p.display_name}
-                          </span>
-                          {setupStatusDotClass(p.setup_status) && (
+                          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                            {/* The name keeps its full width and only gives way once the machine badge has shrunk to its minimum. */}
                             <span
-                              title={p.setup_status}
-                              className={cn("h-1.5 w-1.5 shrink-0 rounded-full", setupStatusDotClass(p.setup_status))}
-                            />
-                          )}
-                          {vmName && (
-                            <span
-                              title={t("sidebar.machineTooltip", { name: vmName })}
-                              className="ml-auto inline-flex min-w-0 max-w-[110px] shrink-[4] items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] leading-none bg-muted/80 text-muted-foreground border border-border/50 truncate transition-transform duration-200 ease-out translate-x-[30px] group-hover/project:translate-x-0 group-has-[[data-state=open]]/project:translate-x-0"
+                              className={cn("shrink-0 truncate font-medium", vmName ? "max-w-[calc(100%-3.5rem)]" : "max-w-full")}
+                              title={p.repo_full_name || p.filesystem_path}
                             >
-                              <LuServer className="h-3 w-3 shrink-0" />
-                              <span className="truncate">{vmName}</span>
+                              {p.display_name}
                             </span>
-                          )}
-                          <div className="opacity-0 translate-x-1 pointer-events-none group-hover/project:opacity-100 group-hover/project:translate-x-0 group-hover/project:pointer-events-auto group-has-[[data-state=open]]/project:opacity-100 group-has-[[data-state=open]]/project:translate-x-0 group-has-[[data-state=open]]/project:pointer-events-auto [&:has([data-state=open])]:opacity-100 [&:has([data-state=open])]:translate-x-0 [&:has([data-state=open])]:pointer-events-auto transition-all duration-200 ease-out shrink-0">
+                            {setupStatusDotClass(p.setup_status) && (
+                              <span
+                                title={p.setup_status}
+                                className={cn("h-1.5 w-1.5 shrink-0 rounded-full", setupStatusDotClass(p.setup_status))}
+                              />
+                            )}
+                            {vmName && (
+                              <span
+                                title={t("sidebar.machineTooltip", { name: vmName })}
+                                className="ml-auto inline-flex min-w-[2.25rem] max-w-[110px] items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] leading-none bg-muted/80 text-muted-foreground border border-border/50 overflow-hidden"
+                              >
+                                <LuServer className="h-3 w-3 shrink-0" />
+                                <span className="truncate">{vmName}</span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="w-0 -ml-1.5 overflow-hidden opacity-0 pointer-events-none group-hover/project:w-6 group-hover/project:ml-0 group-hover/project:opacity-100 group-hover/project:pointer-events-auto group-has-[[data-state=open]]/project:w-6 group-has-[[data-state=open]]/project:ml-0 group-has-[[data-state=open]]/project:opacity-100 group-has-[[data-state=open]]/project:pointer-events-auto focus-within:w-6 focus-within:ml-0 focus-within:opacity-100 focus-within:pointer-events-auto transition-all duration-200 ease-out shrink-0">
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
                                 <button
