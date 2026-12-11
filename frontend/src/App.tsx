@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { Provider } from "@/app/provider";
@@ -85,6 +85,14 @@ function useKeepUsableModel(enabled: boolean): void {
   }, [current]);
 }
 
+/** Workspace-only pages; signed-out visitors go back to the landing page. */
+function RequireSignedIn({ children }: { children: ReactNode }) {
+  const user = useAuthStore((state) => state.user);
+  const token = useAuthStore((state) => state.token);
+  if (!user || !token) return <Navigate replace to="/" />;
+  return <>{children}</>;
+}
+
 function ChatWorkspaceRoute() {
   const user = useAuthStore((state) => state.user);
   const token = useAuthStore((state) => state.token);
@@ -134,8 +142,8 @@ export default function App() {
           ) : (
             <Route path="/docs/*" element={<Navigate to="/" replace />} />
           )}
-          <Route path="/issues" element={<Issues />} />
-          <Route path="/pull-requests" element={<PullRequests />} />
+          <Route path="/issues" element={<RequireSignedIn><Issues /></RequireSignedIn>} />
+          <Route path="/pull-requests" element={<RequireSignedIn><PullRequests /></RequireSignedIn>} />
           <Route path="/integrations/oauth/callback" element={<MCPOAuthCallback />} />
           <Route path="/connectors/oauth/callback" element={<LegacyConnectorsRedirect to="/integrations/oauth/callback" />} />
           <Route path="/integrations" element={<Integrations />} />

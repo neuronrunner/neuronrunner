@@ -40,7 +40,8 @@
   "status": {
     "open": "Abierto",
     "closed": "Cerrado",
-    "merged": "Fusionado"
+    "merged": "Fusionado",
+    "draft": "Borrador"
   },
   "timestamps": {
     "createdPrefix": "Creado ",
@@ -404,7 +405,8 @@
       "all": "All",
       "agent": "Agent assigned",
       "urgent": "High / Urgent"
-    }
+    },
+    "boardShowMore": "Mostrar {{count}} más"
   },
   "pullRequests": {
     "title": "Pull requests",
@@ -458,8 +460,6 @@
     "fixWithAi": "Corregir / Resolver con IA",
     "fixingWithAi": "Corrigiendo con IA…",
     "prNumber": "Pull Request #{{number}}",
-    "cleanMergeable": "Listo para fusionar sin conflictos",
-    "conflictsExist": "Existen conflictos",
     "wantsToMergeInto": "quiere fusionar en",
     "fromBranch": "desde",
     "copyBranchTitle": "Haz clic para copiar el nombre de la rama",
@@ -597,7 +597,30 @@
     "loadingCheckLogs": "Loading check output & logs…",
     "annotationsTitle": "Check Annotations",
     "logsTruncatedNotice": "Showing the latest 24 KB of job logs.",
-    "noLogsAvailable": "No detailed log output was attached to this check run."
+    "noLogsAvailable": "No detailed log output was attached to this check run.",
+    "signals": {
+      "conflicts": "Conflictos",
+      "checksFailing": "Comprobaciones fallidas",
+      "checksPending": "Comprobaciones en curso",
+      "checksPassing": "Comprobaciones superadas",
+      "approved": "Aprobado",
+      "changesRequested": "Cambios solicitados",
+      "reviewRequired": "Revisión requerida"
+    },
+    "mergeState": {
+      "clean": "Listo para fusionar",
+      "conflicts": "Existen conflictos",
+      "blocked": "Fusión bloqueada",
+      "unstable": "Las comprobaciones no pasan",
+      "behind": "Por detrás de la rama base",
+      "draft": "Borrador: no está listo",
+      "unknown": "Comprobando si se puede fusionar…"
+    },
+    "checksBreakdown": {
+      "failed": "{{failed}} de {{total}} comprobaciones fallaron",
+      "pending": "{{pending}} de {{total}} comprobaciones en curso",
+      "passed": "Las {{total}} comprobaciones pasaron"
+    }
   },
   "githubAccount": {
     "title": "Cuenta de GitHub",

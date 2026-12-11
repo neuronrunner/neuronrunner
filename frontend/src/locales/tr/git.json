@@ -40,7 +40,8 @@
   "status": {
     "open": "Açık",
     "closed": "Kapalı",
-    "merged": "Birleştirildi"
+    "merged": "Birleştirildi",
+    "draft": "Taslak"
   },
   "timestamps": {
     "createdPrefix": "Oluşturuldu: ",
@@ -445,7 +446,8 @@
       "all": "Tümü",
       "agent": "Ajana atanmış",
       "urgent": "Yüksek / Acil"
-    }
+    },
+    "boardShowMore": "{{count}} tane daha göster"
   },
   "pullRequests": {
     "title": "Pull Request'ler",
@@ -499,8 +501,6 @@
     "fixWithAi": "AI ile Düzelt / Çöz",
     "fixingWithAi": "AI ile düzeltiliyor…",
     "prNumber": "Pull Request #{{number}}",
-    "cleanMergeable": "Sorunsuz birleştirilebilir",
-    "conflictsExist": "Çakışmalar var",
     "wantsToMergeInto": "hedef branch:",
     "fromBranch": "kaynak:",
     "copyBranchTitle": "Branch adını kopyalamak için tıklayın",
@@ -638,7 +638,30 @@
     "loadingCheckLogs": "Kontrol çıktısı ve loglar yükleniyor…",
     "annotationsTitle": "Kontrol Hata Notları",
     "logsTruncatedNotice": "İş loglarının son 24 KB'lık bölümü gösteriliyor.",
-    "noLogsAvailable": "Bu kontrol çalışmasına ait detaylı log çıktısı bulunamadı."
+    "noLogsAvailable": "Bu kontrol çalışmasına ait detaylı log çıktısı bulunamadı.",
+    "signals": {
+      "conflicts": "Çakışma var",
+      "checksFailing": "Kontroller başarısız",
+      "checksPending": "Kontroller çalışıyor",
+      "checksPassing": "Kontroller geçti",
+      "approved": "Onaylandı",
+      "changesRequested": "Değişiklik istendi",
+      "reviewRequired": "İnceleme bekliyor"
+    },
+    "mergeState": {
+      "clean": "Birleştirmeye hazır",
+      "conflicts": "Çakışmalar var",
+      "blocked": "Birleştirme engellendi",
+      "unstable": "Kontroller geçmiyor",
+      "behind": "Hedef dalın gerisinde",
+      "draft": "Taslak — hazır değil",
+      "unknown": "Birleştirilebilirlik kontrol ediliyor…"
+    },
+    "checksBreakdown": {
+      "failed": "{{total}} kontrolden {{failed}} tanesi başarısız",
+      "pending": "{{total}} kontrolden {{pending}} tanesi çalışıyor",
+      "passed": "{{total}} kontrolün tümü geçti"
+    }
   },
   "githubAccount": {
     "title": "GitHub hesabı",

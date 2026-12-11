@@ -40,7 +40,8 @@
   "status": {
     "open": "Aberto",
     "closed": "Fechado",
-    "merged": "Mesclado"
+    "merged": "Mesclado",
+    "draft": "Rascunho"
   },
   "timestamps": {
     "createdPrefix": "Criado em ",
@@ -404,7 +405,8 @@
       "all": "All",
       "agent": "Agent assigned",
       "urgent": "High / Urgent"
-    }
+    },
+    "boardShowMore": "Mostrar mais {{count}}"
   },
   "pullRequests": {
     "title": "Pull requests",
@@ -458,8 +460,6 @@
     "fixWithAi": "Corrigir / Resolver com IA",
     "fixingWithAi": "Corrigindo com IA…",
     "prNumber": "Pull Request #{{number}}",
-    "cleanMergeable": "Sem conflitos para merge",
-    "conflictsExist": "Existem conflitos",
     "wantsToMergeInto": "quer fazer merge em",
     "fromBranch": "de",
     "copyBranchTitle": "Clique para copiar o nome da branch",
@@ -597,7 +597,30 @@
     "loadingCheckLogs": "Loading check output & logs…",
     "annotationsTitle": "Check Annotations",
     "logsTruncatedNotice": "Showing the latest 24 KB of job logs.",
-    "noLogsAvailable": "No detailed log output was attached to this check run."
+    "noLogsAvailable": "No detailed log output was attached to this check run.",
+    "signals": {
+      "conflicts": "Conflitos",
+      "checksFailing": "Verificações falhando",
+      "checksPending": "Verificações em execução",
+      "checksPassing": "Verificações aprovadas",
+      "approved": "Aprovado",
+      "changesRequested": "Alterações solicitadas",
+      "reviewRequired": "Revisão necessária"
+    },
+    "mergeState": {
+      "clean": "Pronto para merge",
+      "conflicts": "Existem conflitos",
+      "blocked": "Merge bloqueado",
+      "unstable": "Verificações não passando",
+      "behind": "Atrás da branch base",
+      "draft": "Rascunho — não está pronto",
+      "unknown": "Verificando possibilidade de merge…"
+    },
+    "checksBreakdown": {
+      "failed": "{{failed}} de {{total}} verificações falharam",
+      "pending": "{{pending}} de {{total}} verificações em execução",
+      "passed": "Todas as {{total}} verificações passaram"
+    }
   },
   "githubAccount": {
     "title": "Conta do GitHub",

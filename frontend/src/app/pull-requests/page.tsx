@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Trans, useTranslation } from "react-i18next";
 import {
@@ -9,6 +9,7 @@ import {
   LuCheck,
   LuCircleAlert,
   LuCircleCheck,
+  LuCircleDot,
   LuCircleX,
   LuCopy,
   LuExternalLink,
@@ -21,11 +22,11 @@ import {
   LuLoaderCircle,
   LuMessageSquare,
   LuPencil,
+  LuEye,
   LuPlus,
   LuRefreshCw,
   LuSearch,
   LuSend,
-  LuServer,
   LuSparkles,
   LuTrash2,
   LuUser,
@@ -42,6 +43,10 @@ import { RepositoryPicker } from "@/components/git/repository-picker";
 import {
   BranchComparison,
   PullStatus,
+  PullSignals,
+  labelChipStyle,
+  mergeReadiness,
+  type MergeReadiness,
   RepositoryEmptyState,
   RepositoryLoading,
   RepositoryTimestamp,
@@ -93,6 +98,7 @@ import {
 } from "@/lib/repository-api";
 import { useCloseRightPanelOnMount } from "@/hooks/use-close-right-panel";
 import { useLoadMoreOnScroll } from "@/hooks/use-load-more-on-scroll";
+import { usePullRequestStatuses } from "@/hooks/use-pull-request-statuses";
 import { readListCache, writeListCache } from "@/lib/list-cache";
 import useWorkspaceTabsStore from "@/stores/workspace-tabs";
 import { cn } from "@/lib/utils";
@@ -110,17 +116,21 @@ const pullsCacheKey = (uuid?: string, path?: string, filter?: string) =>
 const countsCacheKey = (uuid?: string, path?: string) =>
   uuid && path ? `pr-counts:${uuid}:${path}` : null;
 
+const MERGE_STATE_LABELS = {
+  clean: "pullRequests.mergeState.clean",
+  conflicts: "pullRequests.mergeState.conflicts",
+  blocked: "pullRequests.mergeState.blocked",
+  unstable: "pullRequests.mergeState.unstable",
+  behind: "pullRequests.mergeState.behind",
+  draft: "pullRequests.mergeState.draft",
+  unknown: "pullRequests.mergeState.unknown",
+} as const satisfies Record<MergeReadiness, string>;
+
 export default function PullRequestsPage() {
   const { t } = useTranslation("git");
   useCloseRightPanelOnMount();
   const browser = useWorkspaceRepositories();
   const removeRepository = browser.removeRepository;
-  const vms: Array<{ uuid: string; name: string; status: string }> = [];
-  const selectVM = async (_uuid: string) => {};
-  const setCreateModalOpen = (_open: boolean) => {};
-  const selectedVM = null as { uuid: string; name: string; status: string } | null;
-  const isVMRunning = true;
-  const isVMStarting = false;
 
   const [searchParams, setSearchParams] = useSearchParams();
   const urlState = searchParams.get("state");
@@ -166,6 +176,18 @@ export default function PullRequestsPage() {
   const aiSessions = useGitAISessionsStore((state) => state.sessions);
 
   useSyncGitAISessions(repoKey || undefined);
+
+  // CI / review / conflict badges for open rows; the list endpoint doesn't carry them.
+  const openPullNumbers = useMemo(
+    () => pulls.filter((pull) => pull.state === "open" || pull.state === "draft").map((pull) => pull.number),
+    [pulls]
+  );
+  const pullStatuses = usePullRequestStatuses(
+    browser.uuid,
+    path,
+    openPullNumbers,
+    Boolean(browser.repository?.github_repository)
+  );
 
   // Support deep-link ?newPr=1&head=branch&title=...&body=... (e.g. from IssueDetail)
   useEffect(() => {
@@ -219,18 +241,26 @@ export default function PullRequestsPage() {
     setLoadMoreError(null);
     setLoading(false);
 
-    const currentRepoId = `${browser.uuid || ""}:${path || ""}:${browser.repository?.github_repository || ""}`;
-    if (prevRepoRef.current !== null && prevRepoRef.current !== currentRepoId) {
-      setSelected(null);
-      if (searchParams.get("pr")) {
-        const next = new URLSearchParams(searchParams);
-        next.delete("pr");
-        setSearchParams(next, { replace: true });
+    // Only compare fully resolved repos: while the repository list is still
+    // loading the id is partial, and treating partial -> resolved as a repo
+    // switch would wipe a deep-linked ?pr= before it could open.
+    const repoResolved = Boolean(browser.uuid && path && browser.repository?.github_repository);
+    const currentRepoId = repoResolved
+      ? `${browser.uuid}:${path}:${browser.repository?.github_repository}`
+      : null;
+    if (currentRepoId !== null) {
+      if (prevRepoRef.current !== null && prevRepoRef.current !== currentRepoId) {
+        setSelected(null);
+        if (searchParams.get("pr")) {
+          const next = new URLSearchParams(searchParams);
+          next.delete("pr");
+          setSearchParams(next, { replace: true });
+        }
       }
+      prevRepoRef.current = currentRepoId;
     }
-    prevRepoRef.current = currentRepoId;
 
-    if (!isVMRunning || !browser.uuid || !path || !browser.repository?.github_repository) {
+    if (!browser.uuid || !path || !browser.repository?.github_repository) {
       viewKeyRef.current = null;
       setPulls([]);
       setHasNext(false);
@@ -279,7 +309,6 @@ export default function PullRequestsPage() {
       });
     return () => controller.abort();
   }, [
-    isVMRunning,
     browser.uuid,
     path,
     browser.repository?.github_repository,
@@ -298,7 +327,7 @@ export default function PullRequestsPage() {
       return;
     }
 
-    if (!isVMRunning || !browser.uuid || !path || !browser.repository?.github_repository) return;
+    if (!browser.uuid || !path || !browser.repository?.github_repository) return;
     const controller = new AbortController();
     repositoryRequest<PullRequestDetailResponse>(
       browser.uuid,
@@ -317,7 +346,6 @@ export default function PullRequestsPage() {
     targetPrNumber,
     selected?.number,
     pulls,
-    isVMRunning,
     browser.uuid,
     path,
     browser.repository?.github_repository,
@@ -351,7 +379,6 @@ export default function PullRequestsPage() {
     if (
       loadMoreInFlight.current ||
       !hasNext ||
-      !isVMRunning ||
       !uuid ||
       !path ||
       !browser.repository?.github_repository
@@ -388,7 +415,6 @@ export default function PullRequestsPage() {
     browser.uuid,
     path,
     browser.repository?.github_repository,
-    isVMRunning,
     hasNext,
     page,
     filter,
@@ -433,7 +459,7 @@ export default function PullRequestsPage() {
     else store.openGitTab();
   };
 
-  const canCreatePr = Boolean(isVMRunning && browser.uuid && path && browser.repository?.github_repository);
+  const canCreatePr = Boolean(browser.uuid && path && browser.repository?.github_repository);
 
   return (
     <main className="workspace-page relative flex h-full min-h-0 min-w-0 flex-col bg-background">
@@ -455,7 +481,7 @@ export default function PullRequestsPage() {
               <Button
                 variant="outline"
                 size="sm"
-                disabled={refreshing || !isVMRunning}
+                disabled={refreshing}
                 onClick={refresh}
                 aria-label={t("pullRequests.refreshAriaLabel")}
                 className="rounded-lg"
@@ -478,53 +504,6 @@ export default function PullRequestsPage() {
             </div>
           </div>
 
-          {!isVMRunning ? (
-            <div
-              className="workspace-page-enter flex flex-col items-center rounded-xl border border-dashed border-border bg-card/50 px-5 py-12 text-center"
-              style={{ animationDelay: "90ms" }}
-              role="status"
-            >
-              <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-background text-muted-foreground">
-                {isVMStarting ? (
-                  <LuLoaderCircle className="h-5 w-5 motion-safe:animate-spin" />
-                ) : (
-                  <LuServer className="h-5 w-5" />
-                )}
-              </span>
-              <h3 className="text-sm font-semibold">
-                {isVMStarting
-                  ? t("common.startingVm", { name: selectedVM?.name || "" })
-                  : t("pullRequests.vmSelectTitle")}
-              </h3>
-              <p className="mt-2 max-w-sm text-xs leading-relaxed text-muted-foreground">
-                {isVMStarting
-                  ? t("pullRequests.vmStartingDesc")
-                  : vms.length > 0
-                    ? t("pullRequests.vmAvailableDesc")
-                    : t("pullRequests.vmNoneDesc")}
-              </p>
-              {!isVMStarting && (
-                <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-                  {vms.map((vm) => (
-                    <Button
-                      key={vm.uuid}
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void selectVM(vm.uuid)}
-                      className="gap-1.5 text-xs"
-                    >
-                      <LuServer className="h-3.5 w-3.5" />
-                      <span>{t("common.connectVm", { name: vm.name })}</span>
-                    </Button>
-                  ))}
-                  <Button size="sm" onClick={() => setCreateModalOpen(true)} className="gap-1.5 text-xs">
-                    <LuPlus className="h-3.5 w-3.5" />
-                    <span>{t("common.createMachine")}</span>
-                  </Button>
-                </div>
-              )}
-            </div>
-          ) : (
             <>
               {browser.repositories.length > 0 && (
                 <div
@@ -534,11 +513,6 @@ export default function PullRequestsPage() {
                   <div className="min-w-0 flex-1 sm:max-w-sm">
                     <RepositoryPicker repositories={browser.repositories} value={path} onChange={changeRepository} />
                   </div>
-                  {browser.repository?.github_repository && (
-                    <span className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-muted/50 px-2.5 py-1 font-mono text-xs text-muted-foreground">
-                      {browser.repository.github_repository}
-                    </span>
-                  )}
                 </div>
               )}
 
@@ -757,7 +731,7 @@ export default function PullRequestsPage() {
                                     <button
                                       type="button"
                                       onClick={() => selectPull(pull)}
-                                      className="group relative flex w-full min-w-0 items-start gap-3 px-4 py-4 text-left transition-colors before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-indigo-500 before:opacity-0 before:transition-opacity hover:bg-muted/40 hover:before:opacity-100 focus-visible:bg-muted/40 focus-visible:before:opacity-100 focus-visible:outline-offset-[-2px] sm:gap-4 sm:px-5"
+                                      className="group relative flex w-full min-w-0 items-start gap-3 px-4 py-3 text-left transition-colors before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-indigo-500 before:opacity-0 before:transition-opacity hover:bg-muted/40 hover:before:opacity-100 focus-visible:bg-muted/40 focus-visible:before:opacity-100 focus-visible:outline-offset-[-2px] sm:gap-4 sm:px-5"
                                     >
                                       <span
                                         className={cn(
@@ -803,21 +777,21 @@ export default function PullRequestsPage() {
                                           />
                                         </span>
 
-                                        <span className="mt-2.5 block">
+                                        <span className="mt-1.5 flex flex-wrap items-center gap-2">
                                           <BranchComparison head={pull.head} base={pull.base} />
+                                          <PullSignals
+                                            status={pullStatuses[String(pull.number)]}
+                                            draft={pull.state === "draft" || Boolean(pull.draft && pull.state === "open")}
+                                          />
                                         </span>
 
                                         {pull.labels && pull.labels.length > 0 && (
-                                          <span className="mt-2.5 flex flex-wrap gap-1.5">
+                                          <span className="mt-2 flex flex-wrap gap-1.5">
                                             {pull.labels.map((label) => (
                                               <span
                                                 key={label.name}
                                                 className="inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-medium"
-                                                style={{
-                                                  backgroundColor: `#${label.color}15`,
-                                                  borderColor: `#${label.color}35`,
-                                                  color: `#${label.color}`,
-                                                }}
+                                                style={labelChipStyle(label.color)}
                                               >
                                                 {label.name}
                                               </span>
@@ -825,8 +799,8 @@ export default function PullRequestsPage() {
                                           </span>
                                         )}
 
-                                        <span className="mt-2 flex flex-wrap items-center gap-2 sm:hidden">
-                                          <PullStatus state={pull.state} />
+                                        <span className="mt-2 flex flex-wrap items-center gap-2 empty:hidden sm:hidden">
+                                          {filter === "closed" && <PullStatus state={pull.state} />}
                                           <GitAISessionBadge session={aiSession} />
                                         </span>
                                       </span>
@@ -858,7 +832,7 @@ export default function PullRequestsPage() {
                                         )}
 
                                         <GitAISessionBadge session={aiSession} />
-                                        <PullStatus state={pull.state} />
+                                        {filter === "closed" && <PullStatus state={pull.state} />}
                                         <LuArrowRight
                                           aria-hidden
                                           className="h-4 w-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
@@ -912,7 +886,6 @@ export default function PullRequestsPage() {
                 )
               )}
             </>
-          )}
         </div>
       </div>
 
@@ -956,6 +929,7 @@ function PullRequestDetail({
   const { t } = useTranslation("git");
   const [activeTab, setActiveTab] = useState<"overview" | "files" | "commits" | "checks">("overview");
   const [checkingOut, setCheckingOut] = useState(false);
+  const [reviewComposerOpen, setReviewComposerOpen] = useState(false);
   const [detailRefreshTick, setDetailRefreshTick] = useState(0);
 
   const sessionKey = buildGitAISessionKey("pr", repoKey || repoPath || "", pull.number);
@@ -999,6 +973,7 @@ function PullRequestDetail({
   const [checks, setChecks] = useState<PullRequestCheck[]>([]);
   const [loadingChecks, setLoadingChecks] = useState(false);
   const [checksError, setChecksError] = useState<string | null>(null);
+  const [checksHeadSha, setChecksHeadSha] = useState<string | null>(null);
 
   // Copy states
   const [copiedBranch, setCopiedBranch] = useState(false);
@@ -1122,6 +1097,7 @@ function PullRequestDetail({
     )
       .then((res) => {
         setChecks(res.checks || []);
+        setChecksHeadSha(res.head_sha || null);
       })
       .catch((err) => {
         setChecksError(repositoryError(err));
@@ -1372,6 +1348,19 @@ function PullRequestDetail({
   const totalChangedFiles = detail?.changed_files ?? files.length;
   const totalCommitsCount = detail?.commits_count ?? commits.length;
 
+  const checkCounts = checks.reduce(
+    (acc, check) => {
+      if (check.status !== "completed") acc.pending += 1;
+      else if (["failure", "timed_out", "cancelled", "action_required"].includes(check.conclusion || "")) acc.failed += 1;
+      else acc.passed += 1;
+      return acc;
+    },
+    { failed: 0, pending: 0, passed: 0 }
+  );
+  const mergeState = currentPull.state === "open" || currentPull.state === "draft"
+    ? mergeReadiness(detail?.mergeable, detail?.mergeable_state)
+    : null;
+
   const tabs = [
     {
       id: "overview" as const,
@@ -1416,18 +1405,26 @@ function PullRequestDetail({
 
           <div className="flex flex-wrap items-center gap-2">
             {!editingPr && (
-              <Button variant="outline" size="sm" onClick={startEditingPr} className="gap-1.5 text-xs">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={startEditingPr}
+                title={t("issues.edit")}
+                aria-label={t("issues.edit")}
+                className="gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+              >
                 <LuPencil className="h-3.5 w-3.5" />
-                <span>{t("issues.edit")}</span>
+                <span className="hidden xl:inline">{t("issues.edit")}</span>
               </Button>
             )}
 
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
               disabled={checkingOut}
               onClick={() => void handleCheckoutBranch()}
               title={t("pullRequests.checkoutBranchTitle", { branch: currentPull.head })}
+              aria-label={t("pullRequests.checkoutBranch")}
               className="gap-1.5 text-xs text-muted-foreground hover:text-foreground"
             >
               {checkingOut ? (
@@ -1435,8 +1432,21 @@ function PullRequestDetail({
               ) : (
                 <LuGitBranch className="h-3.5 w-3.5" />
               )}
-              <span>{t("pullRequests.checkoutBranch")}</span>
+              <span className="hidden xl:inline">{t("pullRequests.checkoutBranch")}</span>
             </Button>
+
+            {vmUuid && repoPath && (
+              <Button
+                variant="outline"
+                size="sm"
+                aria-expanded={reviewComposerOpen}
+                onClick={() => setReviewComposerOpen((value) => !value)}
+                className="gap-1.5 text-xs font-medium"
+              >
+                <LuEye className="h-3.5 w-3.5" />
+                <span>{t("pullRequests.submitReviewBtn")}</span>
+              </Button>
+            )}
 
             <Button
               variant="outline"
@@ -1483,6 +1493,8 @@ function PullRequestDetail({
           repoPath={repoPath}
           pullNumber={currentPull.number}
           headSha={currentPull.head_sha}
+          open={reviewComposerOpen}
+          onOpenChange={setReviewComposerOpen}
           onReviewSubmitted={(rev) => {
             setReviews((prev) => [...prev, rev]);
             refreshAllDetail();
@@ -1525,16 +1537,20 @@ function PullRequestDetail({
             <span className="font-mono text-xs text-muted-foreground">
               {t("pullRequests.prNumber", { number: currentPull.number })}
             </span>
-            {detail?.mergeable !== undefined && detail?.mergeable !== null && (
+            {mergeState && (
               <span
                 className={cn(
                   "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium",
-                  detail.mergeable
+                  mergeState === "clean"
                     ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                    : "border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                    : mergeState === "conflicts" || mergeState === "blocked"
+                      ? "border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400"
+                      : mergeState === "unknown" || mergeState === "draft"
+                        ? "border-border bg-muted/50 text-muted-foreground"
+                        : "border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400"
                 )}
               >
-                {detail.mergeable ? t("pullRequests.cleanMergeable") : t("pullRequests.conflictsExist")}
+                {t(MERGE_STATE_LABELS[mergeState])}
               </span>
             )}
             <a
@@ -1632,6 +1648,35 @@ function PullRequestDetail({
                   : t("pullRequests.commitsCountOther", { count: totalCommitsCount })}
               </span>
             </span>
+            {checks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("checks")}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors hover:brightness-95",
+                  checkCounts.failed > 0
+                    ? "bg-rose-500/10 text-rose-700 dark:text-rose-400"
+                    : checkCounts.pending > 0
+                      ? "bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                      : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                )}
+              >
+                {checkCounts.failed > 0 ? (
+                  <LuCircleX aria-hidden className="h-3.5 w-3.5" />
+                ) : checkCounts.pending > 0 ? (
+                  <LuCircleDot aria-hidden className="h-3.5 w-3.5 motion-safe:animate-pulse" />
+                ) : (
+                  <LuCircleCheck aria-hidden className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {checkCounts.failed > 0
+                    ? t("pullRequests.checksBreakdown.failed", { failed: checkCounts.failed, total: checks.length })
+                    : checkCounts.pending > 0
+                      ? t("pullRequests.checksBreakdown.pending", { pending: checkCounts.pending, total: checks.length })
+                      : t("pullRequests.checksBreakdown.passed", { total: checks.length })}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1654,7 +1699,12 @@ function PullRequestDetail({
               >
                 <Icon className={cn("h-4 w-4", isActive ? "text-primary" : "text-muted-foreground")} />
                 <span>{tab.label}</span>
-                {typeof tab.count === "number" && tab.count > 0 && (
+                {tab.id === "checks" && checkCounts.failed > 0 ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/10 px-1.5 font-mono text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                    <LuCircleX aria-hidden className="h-3 w-3" />
+                    {checkCounts.failed}/{tab.count}
+                  </span>
+                ) : typeof tab.count === "number" && tab.count > 0 && (
                   <span
                     className={cn(
                       "rounded-full px-1.5 py-0.2 font-mono text-[10px]",
@@ -1739,7 +1789,7 @@ function PullRequestDetail({
                       </div>
                     </div>
                   ) : (
-                    <div className="min-w-0 break-words rounded-xl border border-border/70 bg-card p-4 text-sm leading-7 sm:p-5 [&_a]:text-primary [&_a]:underline [&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-primary/30 [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_h1]:mb-3 [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:mb-3 [&_h2]:mt-5 [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:font-semibold [&_hr]:my-5 [&_hr]:border-border [&_li]:my-1 [&_ol]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-4 [&_pre]:my-4 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-border [&_pre]:bg-muted/50 [&_pre]:p-4 [&_td]:border [&_td]:border-border [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:border-border [&_th]:bg-muted/50 [&_th]:px-3 [&_th]:py-2 [&_ul]:mb-4 [&_ul]:list-disc [&_ul]:pl-5">
+                    <div className="min-w-0 break-words rounded-xl border border-border/70 bg-card p-4 text-sm leading-7 sm:p-5 [&_a]:text-primary [&_a]:underline [&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-primary/30 [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_h1]:mb-3 [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:mb-3 [&_h2]:mt-5 [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:font-semibold [&_hr]:my-5 [&_hr]:border-border [&_li]:my-1 [&_ol]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-4 [&_pre]:my-4 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-border [&_pre]:bg-muted/50 [&_pre]:p-4 [&_td]:border [&_td]:border-border [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:border-border [&_th]:bg-muted/50 [&_th]:px-3 [&_th]:py-2 [&_ul]:mb-4 [&_ul]:list-disc [&_ul]:pl-5 [&_ul.contains-task-list]:list-none [&_ul.contains-task-list]:pl-1 [&_li.task-list-item]:list-none [&_li.task-list-item_input]:mr-2">
                       <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>
                         {currentPull.body || t("common.noDescription")}
                       </ReactMarkdown>
@@ -2089,7 +2139,7 @@ function PullRequestDetail({
                     vmUuid={vmUuid}
                     repoPath={repoPath}
                     pullNumber={currentPull.number}
-                    headSha={currentPull.head_sha}
+                    headSha={currentPull.head_sha || checksHeadSha || undefined}
                     files={files}
                     expandedFiles={expandedFiles}
                     onToggleFile={toggleFile}
@@ -2188,7 +2238,7 @@ function PullRequestDetail({
                 repoPath={repoPath}
                 pullNumber={currentPull.number}
                 headRef={currentPull.head}
-                headSha={currentPull.head_sha}
+                headSha={currentPull.head_sha || checksHeadSha || undefined}
                 checks={checks}
                 loading={loadingChecks}
                 error={checksError}

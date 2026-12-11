@@ -24,7 +24,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { toaster } from "@/components/ui/toaster";
 import { WorkspaceSidebarToggle } from "@/components/workspace-page-header";
-import { RepositoryEmptyState, RepositoryLoading, RepositoryTimestamp } from "@/components/git/repository-ui";
+import { PullSignals, RepositoryEmptyState, RepositoryLoading, RepositoryTimestamp } from "@/components/git/repository-ui";
 import { RepositoryPicker } from "@/components/git/repository-picker";
 import { CreateIssueDialog } from "@/components/issues/create-issue-dialog";
 import { ImportIssuesDialog } from "@/components/issues/import-issues-dialog";
@@ -49,6 +49,8 @@ import {
 import { readListCache, writeListCache } from "@/lib/list-cache";
 import { useCloseRightPanelOnMount } from "@/hooks/use-close-right-panel";
 import useSandboxProjectsStore from "@/stores/sandbox-projects";
+import { useEnsureSandboxes } from "@/hooks/use-ensure-sandboxes";
+import { usePullRequestStatuses } from "@/hooks/use-pull-request-statuses";
 import { cn } from "@/lib/utils";
 
 interface IssuesCache {
@@ -63,13 +65,17 @@ const countsCacheKey = (environmentId: string | null) =>
 const PAGE_SIZE = 50;
 const BOARD_PAGE_SIZE = 100;
 const SEARCH_DEBOUNCE_MS = 250;
-const BOARD_COLUMNS: IssueStatus[] = ["todo", "in_progress", "in_review", "done"];
+const BOARD_COLUMNS: IssueStatus[] = ["todo", "in_progress", "in_review", "done", "cancelled"];
+/** Closed columns grow forever; show the most recent few until expanded. */
+const BOARD_CLOSED_PREVIEW = 8;
 
 export default function IssuesPage() {
   const { t } = useTranslation("git");
   useCloseRightPanelOnMount();
   const sandboxes = useSandboxProjectsStore((state) => state.sandboxes);
   const currentSandbox = useSandboxProjectsStore((state) => state.currentSandbox);
+  const sandboxesReady = useEnsureSandboxes();
+  const workspaceSandboxUuid = useSandboxProjectsStore((state) => state.workspaceSandbox?.uuid);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const filter: IssueStateFilter = searchParams.get("state") === "closed" ? "closed" : "open";
@@ -114,6 +120,7 @@ export default function IssuesPage() {
   const [syncingRepo, setSyncingRepo] = useState(false);
   const [draggingNumber, setDraggingNumber] = useState<number | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<IssueStatus | null>(null);
+  const [expandedColumns, setExpandedColumns] = useState<Partial<Record<IssueStatus, boolean>>>({});
 
   const loadMoreRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -275,6 +282,18 @@ export default function IssuesPage() {
   const environmentName = environment ? environment.display_name || environment.slug : "";
   const hasQuery = Boolean(debouncedQuery.trim()) || quickFilter !== "all";
 
+  // Live CI / review state of the PR an issue is linked to.
+  const linkedPullNumbers = useMemo(
+    () => issues.filter((issue) => issue.state === "open" && issue.pr_number).map((issue) => issue.pr_number as number),
+    [issues]
+  );
+  const linkedPullStatuses = usePullRequestStatuses(
+    workspaceSandboxUuid,
+    environment?.filesystem_path,
+    linkedPullNumbers,
+    Boolean(environment)
+  );
+
   const visibleIssues = useMemo(() => {
     if (quickFilter === "agent") return issues.filter((i) => i.assigned_to_agent);
     if (quickFilter === "urgent") return issues.filter((i) => i.priority === "high" || i.priority === "urgent");
@@ -334,7 +353,7 @@ export default function IssuesPage() {
         <div
           className={cn(
             "mx-auto w-full space-y-6 px-4 pb-6 pt-14 sm:px-8 sm:pb-9",
-            viewMode === "board" && selectedNumber === null ? "max-w-7xl" : "max-w-5xl"
+            viewMode === "board" && selectedNumber === null ? "max-w-[100rem]" : "max-w-5xl"
           )}
         >
           <div className="workspace-page-enter flex items-start justify-between gap-4">
@@ -364,7 +383,9 @@ export default function IssuesPage() {
             </div>
           </div>
 
-          {!environment ? (
+          {!environment && !sandboxesReady ? (
+            <RepositoryLoading label={t("issues.loading")} />
+          ) : !environment ? (
             <RepositoryEmptyState
               title={t("issues.noEnvironmentsTitle")}
               description={t("issues.noEnvironmentsDesc")}
@@ -590,10 +611,13 @@ export default function IssuesPage() {
                   ) : !error && dataLoaded ? (
                     viewMode === "board" ? (
                       /* KANBAN BOARD VIEW */
-                      <div className="workspace-page-enter grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+                      <div className="workspace-page-enter grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-5">
                         {BOARD_COLUMNS.map((colStatus) => {
                           const { icon: ColIcon } = STATUS_STYLE[colStatus];
                           const colIssues = visibleIssues.filter((i) => i.status === colStatus);
+                          const isClosedColumn = colStatus === "done" || colStatus === "cancelled";
+                          const collapsed = isClosedColumn && !expandedColumns[colStatus] && colIssues.length > BOARD_CLOSED_PREVIEW;
+                          const shownIssues = collapsed ? colIssues.slice(0, BOARD_CLOSED_PREVIEW) : colIssues;
                           const isOver = dragOverColumn === colStatus;
                           return (
                             <div
@@ -612,7 +636,8 @@ export default function IssuesPage() {
                                 setDraggingNumber(null);
                               }}
                               className={cn(
-                                "flex min-h-[26rem] flex-col rounded-2xl border bg-muted/20 p-3 transition-colors",
+                                "flex flex-col rounded-2xl border bg-muted/20 p-3 transition-colors",
+                                isClosedColumn ? "min-h-[10rem]" : "min-h-[26rem]",
                                 isOver ? "border-indigo-500/60 bg-indigo-500/5" : "border-border"
                               )}
                             >
@@ -627,7 +652,7 @@ export default function IssuesPage() {
                               </div>
 
                               <div className="flex-1 space-y-2.5">
-                                {colIssues.map((issue) => {
+                                {shownIssues.map((issue) => {
                                   const cl = countChecklistItems(issue.body || "");
                                   return (
                                     <div
@@ -701,6 +726,15 @@ export default function IssuesPage() {
                                     </div>
                                   );
                                 })}
+                                {collapsed && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedColumns((prev) => ({ ...prev, [colStatus]: true }))}
+                                    className="w-full rounded-lg border border-dashed border-border py-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+                                  >
+                                    {t("issues.boardShowMore", { count: colIssues.length - BOARD_CLOSED_PREVIEW })}
+                                  </button>
+                                )}
                               </div>
                             </div>
                           );
@@ -796,6 +830,9 @@ export default function IssuesPage() {
                                             <LuGitPullRequest className="h-3 w-3" />
                                             PR #{issue.pr_number}
                                           </span>
+                                        )}
+                                        {issue.pr_number && issue.state === "open" && (
+                                          <PullSignals status={linkedPullStatuses[String(issue.pr_number)]} />
                                         )}
                                       </span>
                                       {issue.labels.length > 0 && (

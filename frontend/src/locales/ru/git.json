@@ -40,7 +40,8 @@
   "status": {
     "open": "Открыт",
     "closed": "Закрыт",
-    "merged": "Слит"
+    "merged": "Слит",
+    "draft": "Черновик"
   },
   "timestamps": {
     "createdPrefix": "Создано ",
@@ -404,7 +405,8 @@
       "all": "All",
       "agent": "Agent assigned",
       "urgent": "High / Urgent"
-    }
+    },
+    "boardShowMore": "Показать ещё {{count}}"
   },
   "pullRequests": {
     "title": "Pull Requests",
@@ -458,8 +460,6 @@
     "fixWithAi": "Исправить с помощью ИИ",
     "fixingWithAi": "Исправление с ИИ…",
     "prNumber": "Pull Request #{{number}}",
-    "cleanMergeable": "Без конфликтов слияния",
-    "conflictsExist": "Есть конфликты",
     "wantsToMergeInto": "хочет влить изменения в",
     "fromBranch": "из",
     "copyBranchTitle": "Нажмите, чтобы скопировать имя ветки",
@@ -597,7 +597,30 @@
     "loadingCheckLogs": "Loading check output & logs…",
     "annotationsTitle": "Check Annotations",
     "logsTruncatedNotice": "Showing the latest 24 KB of job logs.",
-    "noLogsAvailable": "No detailed log output was attached to this check run."
+    "noLogsAvailable": "No detailed log output was attached to this check run.",
+    "signals": {
+      "conflicts": "Конфликты",
+      "checksFailing": "Проверки не пройдены",
+      "checksPending": "Проверки выполняются",
+      "checksPassing": "Проверки пройдены",
+      "approved": "Одобрено",
+      "changesRequested": "Запрошены изменения",
+      "reviewRequired": "Нужно ревью"
+    },
+    "mergeState": {
+      "clean": "Готово к слиянию",
+      "conflicts": "Есть конфликты",
+      "blocked": "Слияние заблокировано",
+      "unstable": "Проверки не проходят",
+      "behind": "Отстаёт от базовой ветки",
+      "draft": "Черновик — не готово",
+      "unknown": "Проверка возможности слияния…"
+    },
+    "checksBreakdown": {
+      "failed": "Не пройдено проверок: {{failed}} из {{total}}",
+      "pending": "Выполняется проверок: {{pending}} из {{total}}",
+      "passed": "Все проверки пройдены ({{total}})"
+    }
   },
   "githubAccount": {
     "title": "Аккаунт GitHub",

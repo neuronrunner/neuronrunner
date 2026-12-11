@@ -30,6 +30,8 @@ import {
   EnvironmentChip,
   IssueLabelChip,
   IssueMarkdown,
+  toggleTaskInMarkdown,
+  countTaskItems,
   IssuePriorityMark,
   IssueStatusChip,
   parseLabelInput,
@@ -70,10 +72,7 @@ import { cn } from "@/lib/utils";
 const POLL_MS = 5000;
 
 export function countChecklistItems(markdown: string): { done: number; total: number } {
-  const matches = markdown.match(/^[ \t]*[-*+]\s+\[([ xX])\]/gm);
-  if (!matches || matches.length === 0) return { done: 0, total: 0 };
-  const done = matches.filter((m) => /\[[xX]\]/.test(m)).length;
-  return { done, total: matches.length };
+  return countTaskItems(markdown);
 }
 
 interface IssueDetailProps {
@@ -597,10 +596,7 @@ export function IssueDetail({
               {issue.creator.type === "agent" ? <LuBot className="h-3.5 w-3.5" /> : <LuUser className="h-3.5 w-3.5" />}
               {issue.creator.name || t("common.unknownAuthor")}
             </span>
-            <span className="text-muted-foreground/40" aria-hidden>
-              {t("common.openedThis")}
-            </span>
-            <RepositoryTimestamp value={issue.created_at} prefix={t("timestamps.createdPrefix")} />
+            <RepositoryTimestamp value={issue.created_at} prefix={t("timestamps.openedPrefix")} />
             <span className="text-muted-foreground/40" aria-hidden>
               ·
             </span>
@@ -673,7 +669,15 @@ export function IssueDetail({
                 </div>
               ) : (
                 <div className="rounded-xl border border-border/70 bg-card p-4 sm:p-5">
-                  <IssueMarkdown>{issue.body || t("common.noDescription")}</IssueMarkdown>
+                  <IssueMarkdown
+                    onToggleTask={
+                      issue.body
+                        ? (index, checked) => void applyUpdate({ body: toggleTaskInMarkdown(issue.body, index, checked) })
+                        : undefined
+                    }
+                  >
+                    {issue.body || t("common.noDescription")}
+                  </IssueMarkdown>
                 </div>
               )}
             </div>

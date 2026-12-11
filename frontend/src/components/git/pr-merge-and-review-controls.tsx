@@ -234,7 +234,7 @@ export function PullRequestMergeSection({
               <div>
                 <p className="font-semibold text-foreground">
                   {hasConflicts
-                    ? t("pullRequests.conflictsExist")
+                    ? t("pullRequests.mergeState.conflicts")
                     : failingChecksCount > 0
                       ? t("pullRequests.checksFailingBanner", { count: failingChecksCount })
                       : t("pullRequests.readyToMergeTitle")}
@@ -372,6 +372,9 @@ interface PullRequestReviewComposerProps {
   pullNumber: number;
   headSha?: string;
   onReviewSubmitted: (review: PullRequestReview) => void;
+  /** Control visibility from outside (the trigger button is then not rendered). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 export function PullRequestReviewComposer({
@@ -380,14 +383,24 @@ export function PullRequestReviewComposer({
   pullNumber,
   headSha,
   onReviewSubmitted,
+  open: controlledOpen,
+  onOpenChange,
 }: PullRequestReviewComposerProps) {
   const { t } = useTranslation("git");
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : uncontrolledOpen;
+  const setOpen = (next: boolean | ((value: boolean) => boolean)) => {
+    const value = typeof next === "function" ? next(open) : next;
+    if (!isControlled) setUncontrolledOpen(value);
+    onOpenChange?.(value);
+  };
   const [event, setEvent] = useState<"COMMENT" | "APPROVE" | "REQUEST_CHANGES">("APPROVE");
   const [body, setBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   if (!vmUuid || !repoPath) return null;
+  if (isControlled && !open) return null;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -417,20 +430,22 @@ export function PullRequestReviewComposer({
 
   return (
     <div className="relative">
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={() => setOpen((v) => !v)}
-        className="gap-1.5 text-xs font-medium"
-      >
-        <LuEye className="h-3.5 w-3.5" />
-        <span>{t("pullRequests.submitReviewBtn")}</span>
-      </Button>
+      {!isControlled && (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setOpen((v) => !v)}
+          className="gap-1.5 text-xs font-medium"
+        >
+          <LuEye className="h-3.5 w-3.5" />
+          <span>{t("pullRequests.submitReviewBtn")}</span>
+        </Button>
+      )}
 
       {open && (
         <form
           onSubmit={submit}
-          className="mt-3 space-y-3 rounded-xl border border-border bg-card p-4 shadow-md"
+          className={cn("space-y-3 rounded-xl border border-border bg-card p-4 shadow-md", !isControlled && "mt-3")}
         >
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-semibold text-foreground">{t("pullRequests.submitReviewTitle")}</h4>

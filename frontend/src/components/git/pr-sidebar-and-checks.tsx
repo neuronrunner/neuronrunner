@@ -20,7 +20,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button } from "@/components/ui/button";
 import { toaster } from "@/components/ui/toaster";
-import { RepositoryLoading, RepositoryTimestamp } from "@/components/git/repository-ui";
+import { labelChipStyle, RepositoryLoading, RepositoryTimestamp } from "@/components/git/repository-ui";
 import {
   getGithubRepositoryMetadata,
   getPullRequestCheckDetail,
@@ -442,11 +442,7 @@ export function PullRequestSidebar({
               <span
                 key={label.name}
                 className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium"
-                style={{
-                  backgroundColor: `#${label.color || "666666"}15`,
-                  borderColor: `#${label.color || "666666"}35`,
-                  color: `#${label.color || "666666"}`,
-                }}
+                style={labelChipStyle(label.color || "666666")}
                 title={label.description || label.name}
               >
                 <span>{label.name}</span>

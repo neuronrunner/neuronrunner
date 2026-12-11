@@ -40,7 +40,8 @@
   "status": {
     "open": "オープン",
     "closed": "クローズ",
-    "merged": "マージ済み"
+    "merged": "マージ済み",
+    "draft": "ドラフト"
   },
   "timestamps": {
     "createdPrefix": "作成: ",
@@ -404,7 +405,8 @@
       "all": "All",
       "agent": "Agent assigned",
       "urgent": "High / Urgent"
-    }
+    },
+    "boardShowMore": "さらに {{count}} 件表示"
   },
   "pullRequests": {
     "title": "プルリクエスト",
@@ -458,8 +460,6 @@
     "fixWithAi": "AI で修正 / 解決",
     "fixingWithAi": "AI で修正中…",
     "prNumber": "Pull Request #{{number}}",
-    "cleanMergeable": "コンフリクトなしでマージ可能",
-    "conflictsExist": "コンフリクトがあります",
     "wantsToMergeInto": "がマージをリクエスト:",
     "fromBranch": "元ブランチ:",
     "copyBranchTitle": "クリックしてブランチ名をコピー",
@@ -597,7 +597,30 @@
     "loadingCheckLogs": "Loading check output & logs…",
     "annotationsTitle": "Check Annotations",
     "logsTruncatedNotice": "Showing the latest 24 KB of job logs.",
-    "noLogsAvailable": "No detailed log output was attached to this check run."
+    "noLogsAvailable": "No detailed log output was attached to this check run.",
+    "signals": {
+      "conflicts": "コンフリクト",
+      "checksFailing": "チェック失敗",
+      "checksPending": "チェック実行中",
+      "checksPassing": "チェック成功",
+      "approved": "承認済み",
+      "changesRequested": "変更要求あり",
+      "reviewRequired": "レビュー待ち"
+    },
+    "mergeState": {
+      "clean": "マージ可能",
+      "conflicts": "コンフリクトがあります",
+      "blocked": "マージがブロックされています",
+      "unstable": "チェックが通っていません",
+      "behind": "ベースブランチより遅れています",
+      "draft": "ドラフト（未完成）",
+      "unknown": "マージ可否を確認中…"
+    },
+    "checksBreakdown": {
+      "failed": "{{total}} 件中 {{failed}} 件のチェックが失敗",
+      "pending": "{{total}} 件中 {{pending}} 件のチェックが実行中",
+      "passed": "{{total}} 件すべてのチェックが成功"
+    }
   },
   "githubAccount": {
     "title": "GitHub アカウント",
