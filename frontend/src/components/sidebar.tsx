@@ -814,7 +814,7 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                             />
                           </button>
                           <LuFolderCode className={cn("h-4 w-4 shrink-0", isProjectActive ? "text-primary" : "text-muted-foreground")} />
-                          <span className="flex-1 min-w-0 truncate font-medium" title={p.repo_full_name || p.filesystem_path}>
+                          <span className="flex-auto min-w-[3rem] truncate font-medium" title={p.repo_full_name || p.filesystem_path}>
                             {p.display_name}
                           </span>
                           {setupStatusDotClass(p.setup_status) && (
@@ -826,7 +826,7 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                           {vmName && (
                             <span
                               title={t("sidebar.machineTooltip", { name: vmName })}
-                              className="inline-flex max-w-[150px] shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-xs leading-none bg-muted/80 text-muted-foreground border border-border/50 truncate transition-transform duration-200 ease-out translate-x-[30px] group-hover/project:translate-x-0 group-has-[[data-state=open]]/project:translate-x-0"
+                              className="ml-auto inline-flex min-w-0 max-w-[110px] shrink-[4] items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] leading-none bg-muted/80 text-muted-foreground border border-border/50 truncate transition-transform duration-200 ease-out translate-x-[30px] group-hover/project:translate-x-0 group-has-[[data-state=open]]/project:translate-x-0"
                             >
                               <LuServer className="h-3 w-3 shrink-0" />
                               <span className="truncate">{vmName}</span>
