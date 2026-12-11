@@ -140,3 +140,18 @@ test('partial deletion refreshes the actual tree and retains the storage error',
   assert.deepEqual(store.getState().files, [sibling]);
   assert.equal(store.getState().errorMessage, 'Permission denied');
 });
+
+test('file mutations from a selected project target the workspace root that the tree is listed from', async () => {
+  const project = 'project-one';
+  axios.patch = async (url, body) => { requests.push({ method: 'PATCH', url, body }); return { data: { success: true } }; };
+  await store.getState().createFileOrFolder(project, '/workspace/app/new.txt', false, { refresh: false });
+  await store.getState().uploadFile(project, new File(['x'], 'x.py'), '/workspace/app/x.py', { refresh: false });
+  await store.getState().renameFile(project, '/workspace/app/çalışma?.txt', '/workspace/app/b.txt');
+  await store.getState().deleteFile(project, '/workspace/app/new.txt');
+  const mutations = requests.filter(request => request.method !== 'GET');
+  assert.equal(mutations.length, 4);
+  for (const request of requests) assert.match(request.url, /\/sandboxes\/workspace-root\/files\//);
+  const renameId = mutations[2].url.split('/files/')[1].replace(/\/$/, '');
+  assert.doesNotMatch(renameId, /[+/]/);
+  assert.equal(new TextDecoder().decode(Buffer.from(renameId.replace(/-/g, '+').replace(/_/g, '/'), 'base64')), '/workspace/app/çalışma?.txt');
+});

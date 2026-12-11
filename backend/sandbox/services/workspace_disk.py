@@ -18,12 +18,14 @@ def relative_path(path):
     return PurePosixPath(raw).as_posix() if raw else ''
 
 
-def operation(project, action, path='/workspace', new_path=None, data=None):
+def operation(project, action, path='/workspace', new_path=None, data=None, exclusive=False):
     from .sandbox_session import get_sandbox_manager
     # Validate before waking a VM, including a stored project directory.
     root = (project.filesystem_path or f'/workspace/{project.slug}').rstrip('/')
     relative_path(root)
     request = {'root': root, 'action': action, 'path': relative_path(path)}
+    if exclusive:
+        request['exclusive'] = True
     if new_path is not None:
         request['new_path'] = relative_path(new_path)
     if action in ('remove', 'rename') and not request['path']:
@@ -59,10 +61,10 @@ def read_file(project, path):
     return base64.b64decode(result['data']) if 'data' in result else None
 
 
-def write_file(project, path, data):
+def write_file(project, path, data, exclusive=False):
     if isinstance(data, str):
         data = data.encode()
-    operation(project, 'write', path, data=data)
+    operation(project, 'write', path, data=data, exclusive=exclusive)
 
 
 def mkdir(project, path):

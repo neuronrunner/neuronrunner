@@ -24,7 +24,19 @@ def operate(request):
             raise ValueError('Path is outside the project directory')
         return path
 
-    path = target(request['path'])
+    def entry(relative):
+        # Resolve only the parent so the final component (possibly a symlink)
+        # is operated on itself rather than on whatever it points to.
+        if not relative:
+            return root
+        lexical = root / relative
+        path = target(lexical.parent.relative_to(root)) / lexical.name
+        if not path.parent.is_relative_to(root):
+            raise ValueError('Path is outside the project directory')
+        return path
+
+    action = request['action']
+    path = entry(request['path']) if action in ('remove', 'rename') else target(request['path'])
     action = request['action']
     if action == 'list':
         entries = [{'path': '/workspace', 'is_dir': True, 'size': 0, 'mtime': int(root.stat().st_mtime)}]
@@ -52,6 +64,8 @@ def operate(request):
             raise ValueError('This file is too large to read through the workspace API')
         return {'data': base64.b64encode(path.read_bytes()).decode()}
     if action == 'write':
+        if request.get('exclusive') and (path.exists() or path.is_symlink()):
+            raise ValueError('A file or folder with this name already exists')
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.nr-write-')
         try:
@@ -66,15 +80,17 @@ def operate(request):
     elif action == 'remove':
         if path == root:
             raise ValueError('The workspace root cannot be deleted')
-        if path.is_dir():
+        if path.is_symlink():
+            path.unlink()
+        elif path.is_dir():
             shutil.rmtree(path)
         else:
             path.unlink(missing_ok=True)
     elif action == 'rename':
-        destination = target(request['new_path'])
+        destination = entry(request['new_path'])
         if path == root or destination == root:
             raise ValueError('The workspace root cannot be renamed or replaced')
-        if destination.exists():
+        if destination.exists() or destination.is_symlink():
             raise ValueError('The destination already exists')
         destination.parent.mkdir(parents=True, exist_ok=True)
         path.rename(destination)

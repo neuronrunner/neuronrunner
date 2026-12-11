@@ -804,10 +804,12 @@ class SandboxFileListCreateView(APIView):
                     return Response({"error": resp["error"]}, status=500)
             else:
                 from sandbox.services.volume_tools import write_file
-                write_file(project, path, b"")
+                write_file(project, path, b"", exclusive=True)
 
             # Sync files so frontend is updated
             sandbox_manager._sync_file_tree_to_db(project)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=400)
         except Exception as exc:
             logger.exception("Failed to create file/folder in workspace")
             return Response({"error": f"Failed to create file/folder: {exc}"}, status=500)
@@ -848,7 +850,9 @@ class SandboxFileDetailView(APIView):
             return _no_vm_response()
         import base64
         try:
-            file_path = base64.b64decode(file_id).decode('utf-8')
+            # Accept both URL-safe ("-_") and legacy standard ("+/") alphabets.
+            normalized = file_id.replace('-', '+').replace('_', '/')
+            file_path = base64.b64decode(normalized + '=' * (-len(normalized) % 4), validate=True).decode('utf-8')
         except Exception:
             return Response({"error": "Invalid file ID"}, status=400)
 

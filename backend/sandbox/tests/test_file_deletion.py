@@ -86,3 +86,41 @@ class FileDeletionTests(TestCase):
         (target / "file.py").write_text("unicode")
         self.assertEqual(self.delete("/workspace/çalışma-資料").status_code, 204)
         self.assertFalse(target.exists())
+
+    def test_rename_decodes_url_safe_unicode_file_id(self):
+        source = self.folder.with_name("çalışma?>")
+        source.write_text("rename me")
+        encoded = base64.urlsafe_b64encode(f"/workspace/{source.name}".encode()).decode()
+        self.assertRegex(encoded, "[-_]")
+        response = self.client.patch(f"/sandbox/sandboxes/{self.root.uuid}/files/{encoded}/", {"new_path": "/workspace/renamed.txt"}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(source.exists())
+        self.assertEqual((self.disk_root / "renamed.txt").read_text(), "rename me")
+
+    def test_deleting_symlinks_removes_only_the_link(self):
+        outside = TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        (self.disk_root / "to-folder").symlink_to(self.folder)
+        (self.disk_root / "to-outside").symlink_to(outside.name)
+        (self.disk_root / "broken").symlink_to(self.disk_root / "missing")
+        for name in ("to-folder", "to-outside", "broken"):
+            with self.subTest(name=name):
+                self.assertEqual(self.delete(f"/workspace/{name}").status_code, 204)
+                self.assertFalse((self.disk_root / name).is_symlink())
+        self.assertTrue((self.folder / "nested" / "hello.py").exists())
+        self.assertTrue(Path(outside.name).exists())
+
+    def create(self, path, is_directory=False):
+        return self.client.post(f"/sandbox/sandboxes/{self.root.uuid}/files/", {"path": path, "is_directory": is_directory}, format="json")
+
+    def test_creating_files_and_folders(self):
+        self.assertEqual(self.create("/workspace/folder/new.py").status_code, 201)
+        self.assertEqual((self.folder / "new.py").read_text(), "")
+        self.assertEqual(self.create("/workspace/folder/a/b", is_directory=True).status_code, 201)
+        self.assertTrue((self.folder / "a" / "b").is_dir())
+
+    def test_creating_an_existing_file_does_not_overwrite_it(self):
+        response = self.create("/workspace/folder/nested/hello.py")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("already exists", response.json()["error"])
+        self.assertEqual((self.folder / "nested" / "hello.py").read_text(), "print('hello')")
