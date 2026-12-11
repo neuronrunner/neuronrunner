@@ -83,6 +83,9 @@ const resolveWorkspaceUuid = async (workspaceUuid?: string) => {
 };
 const fileTreeVersions = new Map<string, number>();
 const invalidateFileTree = (uuid: string) => fileTreeVersions.set(uuid, (fileTreeVersions.get(uuid) || 0) + 1);
+// URL-safe base64 of a UTF-8 path, used as the `file_id` segment of file detail URLs.
+const encodeFileId = (path: string) => btoa(String.fromCharCode(...new TextEncoder().encode(path)))
+  .replace(/\+/g, "-").replace(/\//g, "_");
 
 export interface IFileContent {
   uuid: string;
@@ -618,6 +621,8 @@ const useSandboxProjectsStore = create<SandboxState>()(
   },
 
   fetchFiles: async (sandboxUuid, parentPath) => {
+    // The explorer shows the whole /workspace tree, so its paths are rooted at the
+    // workspace filesystem; every file mutation below must target the same sandbox.
     sandboxUuid = get().workspaceSandbox?.uuid || sandboxUuid;
     const treeVersion = fileTreeVersions.get(sandboxUuid) || 0;
     try {
@@ -719,12 +724,12 @@ const useSandboxProjectsStore = create<SandboxState>()(
   },
 
   deleteFile: async (sandboxUuid, filePath) => {
+    sandboxUuid = get().workspaceSandbox?.uuid || sandboxUuid;
     invalidateFileTree(sandboxUuid);
     set({ isLoading: true, errorMessage: null });
     let reconciled = false;
     try {
-      const encodedId = btoa(String.fromCharCode(...new TextEncoder().encode(filePath)))
-        .replace(/\+/g, "-").replace(/\//g, "_");
+      const encodedId = encodeFileId(filePath);
       await authedAxios.delete(
         `${API_BASE}/sandbox/sandboxes/${sandboxUuid}/files/${encodedId}/`
       );
@@ -767,6 +772,7 @@ const useSandboxProjectsStore = create<SandboxState>()(
   },
 
   uploadFile: async (sandboxUuid, file, filename, options) => {
+    sandboxUuid = get().workspaceSandbox?.uuid || sandboxUuid;
     set({ isUploading: true, errorMessage: null });
     try {
       const formData = new FormData();
@@ -794,9 +800,11 @@ const useSandboxProjectsStore = create<SandboxState>()(
   },
 
   renameFile: async (sandboxUuid, filePath, newPath) => {
+    sandboxUuid = get().workspaceSandbox?.uuid || sandboxUuid;
+    invalidateFileTree(sandboxUuid);
     set({ isLoading: true, errorMessage: null });
     try {
-      const encodedId = btoa(filePath);
+      const encodedId = encodeFileId(filePath);
       await authedAxios.patch(
         `${API_BASE}/sandbox/sandboxes/${sandboxUuid}/files/${encodedId}/`,
         { new_path: newPath }
@@ -815,6 +823,8 @@ const useSandboxProjectsStore = create<SandboxState>()(
   },
 
   createFileOrFolder: async (sandboxUuid, path, isDirectory, options) => {
+    sandboxUuid = get().workspaceSandbox?.uuid || sandboxUuid;
+    invalidateFileTree(sandboxUuid);
     set({ isLoading: true, errorMessage: null });
     try {
       await authedAxios.post(

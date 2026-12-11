@@ -39,9 +39,9 @@ def mv_via_daemon(project, old_workspace_path: str, new_workspace_path: str) -> 
     return workspace_disk.rename(project, old_workspace_path, new_workspace_path)
 
 
-def write_file(project, workspace_path: str, data: bytes) -> None:
-    """Write (or overwrite) a file on the workspace VM disk."""
-    workspace_disk.write_file(project, workspace_path, data)
+def write_file(project, workspace_path: str, data: bytes, exclusive: bool = False) -> None:
+    """Write (or overwrite) a file on the workspace VM disk; ``exclusive`` refuses existing paths."""
+    workspace_disk.write_file(project, workspace_path, data, exclusive=exclusive)
 
 
 def read_file(project, workspace_path: str) -> bytes | None:
