@@ -82,6 +82,9 @@ class RuntimeHooks:
     get_project_runtime_uuid: Callable[[Any], str | None] = lambda sandbox: None
     resolve_selected_runtime: Callable[..., Any] = lambda workspace, runtime_uuid: None
     touch_active_runtime: Callable[[str], None] = lambda object_id: None
+    # False when a remote runtime still exists but was stopped (a suspended cloud VM still answers and wakes on
+    # exec): a cached connection to it must not be reused, so the next use starts it through create_remote_runtime.
+    is_runtime_active: Callable[[str], bool] = lambda object_id: True
     sync_secrets_to_runtimes: Callable[..., int | None] | None = None
     resolve_secret_target: Callable[..., Any] = lambda workspace, target_id: None
     create_direct_terminal: Callable[..., Any] | None = None

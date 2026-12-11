@@ -125,6 +125,20 @@ def _session_key(project: "Sandbox") -> str:
     return f"workspace:{project.workspace_id or f'user-{project.user_id}'}"
 
 
+def _runtime_active(object_id: str | None) -> bool:
+    """False for a remote runtime that was stopped; such a connection must not be reused."""
+    from core.extensions import registry as ext_registry
+    from sandbox.services.runtime_provider import is_remote_runtime_id
+
+    if not is_remote_runtime_id(object_id):
+        return True
+    try:
+        return bool(ext_registry.runtime.is_runtime_active(object_id))
+    except Exception:
+        logger.warning("Could not read the state of runtime %s", object_id, exc_info=True)
+        return True
+
+
 def _workspace_projects(project):
     if project.workspace_id:
         return Sandbox.objects.filter(workspace_id=project.workspace_id)
@@ -383,7 +397,7 @@ class SandboxSessionManager:
                     self._sessions.pop(session_key, None)
             return None
         try:
-            if handle.sandbox.poll() is None:
+            if handle.sandbox.poll() is None and _runtime_active(handle.object_id):
                 handle.project = project
                 self._record_activity(handle)
                 ext_registry.runtime.touch_active_runtime(handle.object_id)
@@ -414,7 +428,7 @@ class SandboxSessionManager:
             if project.sandbox_object_id and is_remote_runtime_id(project.sandbox_object_id):
                 try:
                     candidate = connect_runtime(project.sandbox_object_id, start=False)
-                    if candidate.poll() is None:
+                    if candidate.poll() is None and _runtime_active(project.sandbox_object_id):
                         sandbox = candidate
                 except Exception:
                     sandbox = None
@@ -463,7 +477,7 @@ class SandboxSessionManager:
             if project.sandbox_object_id and is_remote_runtime_id(project.sandbox_object_id):
                 try:
                     candidate = connect_runtime(project.sandbox_object_id, start=False)
-                    if candidate.poll() is None:
+                    if candidate.poll() is None and _runtime_active(project.sandbox_object_id):
                         sandbox = candidate
                 except Exception:
                     sandbox = None
