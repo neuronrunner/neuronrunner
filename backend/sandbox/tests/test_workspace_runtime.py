@@ -259,3 +259,28 @@ class WorkspaceRuntimeTests(TestCase):
                 release_a.set()
                 t.join(timeout=5)
         self.assertEqual(errors, [])
+
+    @override_settings(SANDBOX_PROVIDER="sprites")
+    def test_cached_connection_to_a_stopped_remote_runtime_is_not_reused(self):
+        from core.extensions import registry
+
+        manager = SandboxSessionManager()
+        stale = self.fake_runtime("sprite-nrvm-stopped")
+        fresh = self.fake_runtime("sprite-nrvm-stopped")
+        active = {"value": True}
+        with patch.object(registry.runtime, "is_remote_runtime_id", lambda object_id: bool(object_id)), \
+                patch.object(registry.runtime, "is_runtime_active", lambda object_id: active["value"]), \
+                patch.object(registry.runtime, "connect_runtime", return_value=stale):
+            self.spawn(manager, self.project, stale)
+            # The VM is suspended: its sprite still answers poll(), but the next use must start it again.
+            active["value"] = False
+            Sandbox.objects.filter(workspace=self.workspace).update(sandbox_object_id="")
+            self.project.refresh_from_db()
+
+            def restart(project, region=None):
+                active["value"] = True
+                return fresh
+
+            with patch.object(manager, "_create_sandbox", side_effect=restart) as create:
+                self.assertIs(manager.get_or_create(self.project), fresh)
+                create.assert_called_once()
