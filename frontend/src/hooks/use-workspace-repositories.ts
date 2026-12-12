@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { create } from "zustand";
 import useSandboxProjectsStore from "@/stores/sandbox-projects";
+import { useEnsureSandboxes } from "@/hooks/use-ensure-sandboxes";
 import { isNoActiveVM, repositoryError, repositoryRequest, type WorkspaceRepository } from "@/lib/repository-api";
 
 const useSelection = create<{ paths: Record<string, string>; select: (uuid: string, path: string) => void }>((set) => ({
@@ -27,6 +28,7 @@ function repositoriesEqual(a: WorkspaceRepository[], b: WorkspaceRepository[]): 
 }
 
 export function useWorkspaceRepositories() {
+  const sandboxesReady = useEnsureSandboxes();
   const uuid = useSandboxProjectsStore((state) => state.workspaceSandbox?.uuid);
   const projectPath = useSandboxProjectsStore((state) => state.currentSandbox?.filesystem_path);
   const files = useSandboxProjectsStore((state) => state.files);
@@ -89,7 +91,7 @@ export function useWorkspaceRepositories() {
     uuid,
     repositories,
     repository,
-    isLoading: (loading && !hasCachedForUuid) || Boolean(uuid && result.uuid !== uuid),
+    isLoading: (!uuid && !sandboxesReady) || (loading && !hasCachedForUuid) || Boolean(uuid && result.uuid !== uuid),
     isRefreshing: loading,
     error: result.uuid === uuid ? result.error : null,
     selectRepository: (path: string) => { if (uuid) select(selectionKey, path); },

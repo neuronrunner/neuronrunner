@@ -40,7 +40,8 @@
   "status": {
     "open": "ओपन",
     "closed": "क्लोज़्ड",
-    "merged": "मर्ज्ड"
+    "merged": "मर्ज्ड",
+    "draft": "ड्राफ़्ट"
   },
   "timestamps": {
     "createdPrefix": "बनाया गया ",
@@ -262,7 +263,6 @@
   },
   "issues": {
     "title": "Issues",
-    "eyebrow": "वर्कस्पेस / Issue ट्रैकिंग",
     "subtitle": "अपनी रिपॉज़िटरीज़ के बग रिपोर्ट्स, टास्क और फ़ीचर रिक्वेस्ट ट्रैक करें।",
     "refreshAriaLabel": "Issues रिफ़्रेश करें",
     "vmSelectTitle": "Issues देखने के लिए एक मशीन चुनें",
@@ -404,11 +404,11 @@
       "all": "All",
       "agent": "Agent assigned",
       "urgent": "High / Urgent"
-    }
+    },
+    "boardShowMore": "{{count}} और दिखाएँ"
   },
   "pullRequests": {
     "title": "Pull Requests",
-    "eyebrow": "वर्कस्पेस / कोड रिव्यू",
     "subtitle": "अपनी टीम के बदलावों से अपडेट रहें, फ़ाइल Diff रिव्यू करें और CI चेक देखें।",
     "refreshAriaLabel": "Pull Requests रिफ़्रेश करें",
     "vmSelectTitle": "Pull Requests देखने के लिए एक मशीन चुनें",
@@ -458,8 +458,6 @@
     "fixWithAi": "AI से फ़िक्स / सॉल्व करें",
     "fixingWithAi": "AI से फ़िक्स हो रहा है…",
     "prNumber": "Pull Request #{{number}}",
-    "cleanMergeable": "बिना कॉन्फ़्लिक्ट के मर्ज करने योग्य",
-    "conflictsExist": "कॉन्फ़्लिक्ट्स मौजूद हैं",
     "wantsToMergeInto": "मर्ज करना चाहता है",
     "fromBranch": "से",
     "copyBranchTitle": "ब्रांच का नाम कॉपी करने के लिए क्लिक करें",
@@ -597,7 +595,30 @@
     "loadingCheckLogs": "Loading check output & logs…",
     "annotationsTitle": "Check Annotations",
     "logsTruncatedNotice": "Showing the latest 24 KB of job logs.",
-    "noLogsAvailable": "No detailed log output was attached to this check run."
+    "noLogsAvailable": "No detailed log output was attached to this check run.",
+    "signals": {
+      "conflicts": "कॉन्फ़्लिक्ट",
+      "checksFailing": "चेक विफल",
+      "checksPending": "चेक चल रहे हैं",
+      "checksPassing": "चेक सफल",
+      "approved": "स्वीकृत",
+      "changesRequested": "बदलाव का अनुरोध",
+      "reviewRequired": "रिव्यू आवश्यक"
+    },
+    "mergeState": {
+      "clean": "मर्ज के लिए तैयार",
+      "conflicts": "कॉन्फ़्लिक्ट्स मौजूद हैं",
+      "blocked": "मर्ज अवरुद्ध",
+      "unstable": "चेक पास नहीं हो रहे",
+      "behind": "बेस ब्रांच से पीछे",
+      "draft": "ड्राफ़्ट — तैयार नहीं",
+      "unknown": "मर्ज क्षमता जाँची जा रही है…"
+    },
+    "checksBreakdown": {
+      "failed": "{{total}} में से {{failed}} चेक विफल",
+      "pending": "{{total}} में से {{pending}} चेक चल रहे हैं",
+      "passed": "सभी {{total}} चेक सफल"
+    }
   },
   "githubAccount": {
     "title": "GitHub खाता",

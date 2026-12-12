@@ -40,7 +40,8 @@
   "status": {
     "open": "Ouvert",
     "closed": "Fermé",
-    "merged": "Fusionné"
+    "merged": "Fusionné",
+    "draft": "Brouillon"
   },
   "timestamps": {
     "createdPrefix": "Créé ",
@@ -262,7 +263,6 @@
   },
   "issues": {
     "title": "Issues",
-    "eyebrow": "Espace de travail / Suivi des issues",
     "subtitle": "Suivez les rapports de bugs, les tâches et les demandes de fonctionnalités de vos dépôts.",
     "refreshAriaLabel": "Actualiser les issues",
     "vmSelectTitle": "Sélectionnez une machine pour voir les issues",
@@ -404,11 +404,11 @@
       "all": "All",
       "agent": "Agent assigned",
       "urgent": "High / Urgent"
-    }
+    },
+    "boardShowMore": "Afficher {{count}} de plus"
   },
   "pullRequests": {
     "title": "Pull Requests",
-    "eyebrow": "Espace de travail / Revue de code",
     "subtitle": "Suivez les modifications de votre équipe, examinez les diffs de fichiers et inspectez les vérifications CI.",
     "refreshAriaLabel": "Actualiser les Pull Requests",
     "vmSelectTitle": "Sélectionnez une machine pour voir les Pull Requests",
@@ -458,8 +458,6 @@
     "fixWithAi": "Corriger / Résoudre avec l'IA",
     "fixingWithAi": "Correction par IA…",
     "prNumber": "Pull Request #{{number}}",
-    "cleanMergeable": "Fusion sans conflit possible",
-    "conflictsExist": "Des conflits existent",
     "wantsToMergeInto": "veut fusionner dans",
     "fromBranch": "depuis",
     "copyBranchTitle": "Cliquer pour copier le nom de la branche",
@@ -597,7 +595,30 @@
     "loadingCheckLogs": "Loading check output & logs…",
     "annotationsTitle": "Check Annotations",
     "logsTruncatedNotice": "Showing the latest 24 KB of job logs.",
-    "noLogsAvailable": "No detailed log output was attached to this check run."
+    "noLogsAvailable": "No detailed log output was attached to this check run.",
+    "signals": {
+      "conflicts": "Conflits",
+      "checksFailing": "Vérifications en échec",
+      "checksPending": "Vérifications en cours",
+      "checksPassing": "Vérifications réussies",
+      "approved": "Approuvée",
+      "changesRequested": "Modifications demandées",
+      "reviewRequired": "Revue requise"
+    },
+    "mergeState": {
+      "clean": "Prête à fusionner",
+      "conflicts": "Des conflits existent",
+      "blocked": "Fusion bloquée",
+      "unstable": "Vérifications non réussies",
+      "behind": "En retard sur la branche de base",
+      "draft": "Brouillon — pas prête",
+      "unknown": "Vérification de la fusion…"
+    },
+    "checksBreakdown": {
+      "failed": "{{failed}} vérification(s) sur {{total}} en échec",
+      "pending": "{{pending}} vérification(s) sur {{total}} en cours",
+      "passed": "Les {{total}} vérifications ont réussi"
+    }
   },
   "githubAccount": {
     "title": "Compte GitHub",

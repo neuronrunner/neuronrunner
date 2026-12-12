@@ -517,6 +517,96 @@ class RepositoryPullRequestCountsView(APIView):
         return Response({"repository": repo, "counts": counts})
 
 
+_PR_STATUS_MAX = 50
+_CHECK_ROLLUP_STATES = {
+    "SUCCESS": "success",
+    "FAILURE": "failure",
+    "ERROR": "failure",
+    "PENDING": "pending",
+    "EXPECTED": "pending",
+}
+_REVIEW_DECISIONS = {
+    "APPROVED": "approved",
+    "CHANGES_REQUESTED": "changes_requested",
+    "REVIEW_REQUIRED": "review_required",
+}
+
+
+def _parse_pull_numbers(raw: str) -> list[int] | None:
+    numbers: list[int] = []
+    for part in (raw or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if not part.isdigit():
+            return None
+        value = int(part)
+        if value <= 0:
+            return None
+        if value not in numbers:
+            numbers.append(value)
+    return numbers[:_PR_STATUS_MAX]
+
+
+class RepositoryPullRequestStatusesView(APIView):
+    """CI rollup, review decision and conflict state for a batch of pull requests.
+
+    The REST list endpoint carries none of these, so the list page asks for them
+    separately in one GraphQL round-trip. Missing data comes back as null so the
+    UI can simply hide the badge.
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, sandbox_uuid):
+        numbers = _parse_pull_numbers(request.query_params.get("numbers", ""))
+        if numbers is None:
+            return Response({"error": "Invalid pull request numbers."}, status=400)
+        repo, headers, error_response = _get_github_repo_context(request.user, sandbox_uuid, request)
+        if error_response:
+            return error_response
+        # GraphQL needs an authenticated token; anonymous callers just get no badges.
+        if not repo or not numbers or "Authorization" not in headers or "/" not in repo:
+            return Response({"repository": repo, "statuses": {}})
+        owner, name = repo.split("/", 1)
+        fields = (
+            "number reviewDecision mergeable "
+            "commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }"
+        )
+        selections = " ".join(f"pr{number}: pullRequest(number: {number}) {{ {fields} }}" for number in numbers)
+        query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {selections} }} }}"
+        try:
+            response = requests.post(
+                "https://api.github.com/graphql",
+                headers=headers,
+                json={"query": query, "variables": {"owner": owner, "name": name}},
+                timeout=15,
+                allow_redirects=False,
+            )
+            if response.status_code != 200:
+                return _handle_github_error(response)
+            payload = response.json()
+            repository = (payload.get("data") or {}).get("repository") or {}
+            statuses: dict[str, dict] = {}
+            for number in numbers:
+                node = repository.get(f"pr{number}")
+                if not isinstance(node, dict):
+                    continue
+                commit_nodes = ((node.get("commits") or {}).get("nodes") or [])
+                rollup = None
+                if commit_nodes and isinstance(commit_nodes[-1], dict):
+                    rollup = ((commit_nodes[-1].get("commit") or {}).get("statusCheckRollup") or {}).get("state")
+                mergeable = node.get("mergeable")
+                statuses[str(number)] = {
+                    "checks": _CHECK_ROLLUP_STATES.get(rollup or ""),
+                    "review": _REVIEW_DECISIONS.get(node.get("reviewDecision") or ""),
+                    "conflicts": True if mergeable == "CONFLICTING" else False if mergeable == "MERGEABLE" else None,
+                }
+            return Response({"repository": repo, "statuses": statuses})
+        except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+            return Response({"error": "Pull request statuses could not be loaded from GitHub."}, status=502)
+
+
 def _extract_github_error_message(response, fallback: str) -> str:
     try:
         err_json = response.json()

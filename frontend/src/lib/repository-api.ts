@@ -57,6 +57,15 @@ export interface PullRequest {
   assignees?: IssueAssignee[];
   comments?: number;
 }
+export interface PullRequestStatusSummary {
+  checks: "success" | "failure" | "pending" | null;
+  review: "approved" | "changes_requested" | "review_required" | null;
+  conflicts: boolean | null;
+}
+export interface PullRequestStatusesResponse {
+  repository: string | null;
+  statuses: Record<string, PullRequestStatusSummary>;
+}
 export interface PullRequestsResponse {
   repository: string | null;
   pull_requests: PullRequest[];
@@ -337,6 +346,15 @@ export function deletePullRequestComment(
     path: input.path,
     type: input.type || "issue_comment",
   });
+}
+
+export function listPullRequestStatuses(
+  uuid: string,
+  repoPath: string,
+  numbers: number[],
+  signal?: AbortSignal
+): Promise<PullRequestStatusesResponse> {
+  return repositoryRequest(uuid, "github/pull-requests/statuses", { path: repoPath, numbers: numbers.join(",") }, signal);
 }
 
 export function listPullRequestReviews(

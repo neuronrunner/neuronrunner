@@ -40,7 +40,8 @@
   "status": {
     "open": "Open",
     "closed": "Closed",
-    "merged": "Merged"
+    "merged": "Merged",
+    "draft": "Draft"
   },
   "timestamps": {
     "createdPrefix": "Created ",
@@ -303,7 +304,6 @@
   },
   "issues": {
     "title": "Issues",
-    "eyebrow": "Workspace / Issue tracking",
     "subtitle": "Track bug reports, tasks, and feature requests for your repositories.",
     "refreshAriaLabel": "Refresh issues",
     "vmSelectTitle": "Select a machine to view issues",
@@ -445,11 +445,11 @@
       "all": "All",
       "agent": "Agent assigned",
       "urgent": "High / Urgent"
-    }
+    },
+    "boardShowMore": "Show {{count}} more"
   },
   "pullRequests": {
     "title": "Pull requests",
-    "eyebrow": "Workspace / Code review",
     "subtitle": "Keep up with your team's changes, review file diffs, and inspect CI checks.",
     "refreshAriaLabel": "Refresh pull requests",
     "vmSelectTitle": "Select a machine to view pull requests",
@@ -499,8 +499,6 @@
     "fixWithAi": "Fix / Resolve with AI",
     "fixingWithAi": "Fixing with AI…",
     "prNumber": "Pull Request #{{number}}",
-    "cleanMergeable": "Clean mergeable",
-    "conflictsExist": "Conflicts exist",
     "wantsToMergeInto": "wants to merge into",
     "fromBranch": "from",
     "copyBranchTitle": "Click to copy branch name",
@@ -638,7 +636,30 @@
     "loadingCheckLogs": "Loading check output & logs…",
     "annotationsTitle": "Check Annotations",
     "logsTruncatedNotice": "Showing the latest 24 KB of job logs.",
-    "noLogsAvailable": "No detailed log output was attached to this check run."
+    "noLogsAvailable": "No detailed log output was attached to this check run.",
+    "signals": {
+      "conflicts": "Conflicts",
+      "checksFailing": "Checks failing",
+      "checksPending": "Checks running",
+      "checksPassing": "Checks passing",
+      "approved": "Approved",
+      "changesRequested": "Changes requested",
+      "reviewRequired": "Review required"
+    },
+    "mergeState": {
+      "clean": "Ready to merge",
+      "conflicts": "Conflicts exist",
+      "blocked": "Merge blocked",
+      "unstable": "Checks not passing",
+      "behind": "Behind base branch",
+      "draft": "Draft — not ready",
+      "unknown": "Checking mergeability…"
+    },
+    "checksBreakdown": {
+      "failed": "{{failed}} of {{total}} checks failed",
+      "pending": "{{pending}} of {{total}} checks running",
+      "passed": "All {{total}} checks passed"
+    }
   },
   "githubAccount": {
     "title": "GitHub account",

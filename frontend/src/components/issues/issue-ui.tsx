@@ -19,6 +19,9 @@ import {
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { IssueLabel, IssuePriority, IssueStatus } from "@/lib/issues-api";
+import { labelChipStyle } from "@/lib/git-display";
+
+export { countTaskItems, toggleTaskInMarkdown } from "@/lib/git-display";
 import { cn } from "@/lib/utils";
 
 type IconType = ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
@@ -93,15 +96,15 @@ export function IssueLabelChip({
   onRemove?: () => void;
   size?: "sm" | "xs";
 }) {
-  const color = label.color ? `#${label.color}` : null;
+  const style = labelChipStyle(label.color);
   return (
     <span
       className={cn(
         "inline-flex items-center gap-1 rounded-md border font-medium",
         size === "xs" ? "px-2 py-0.5 text-[10px]" : "px-2 py-0.5 text-xs",
-        !color && "border-border bg-muted/50 text-muted-foreground"
+        !style && "border-border bg-muted/50 text-muted-foreground"
       )}
-      style={color ? { backgroundColor: `${color}15`, borderColor: `${color}35`, color } : undefined}
+      style={style}
     >
       {label.name}
       {onRemove && (
@@ -119,10 +122,22 @@ export function IssueLabelChip({
 }
 
 const MARKDOWN_CLASSES =
-  "min-w-0 break-words text-sm leading-7 [&_a]:text-primary [&_a]:underline [&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-primary/30 [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_h1]:mb-3 [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:mb-3 [&_h2]:mt-5 [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:font-semibold [&_li]:my-1 [&_ol]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-4 [&_p:last-child]:mb-0 [&_pre]:my-4 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-border [&_pre]:bg-muted/50 [&_pre]:p-4 [&_ul]:mb-4 [&_ul]:list-disc [&_ul]:pl-5 [&_td]:border [&_td]:border-border [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:border-border [&_th]:bg-muted/50 [&_th]:px-3 [&_th]:py-2 [&_hr]:my-5 [&_hr]:border-border";
+  "min-w-0 break-words text-sm leading-7 [&_a]:text-primary [&_a]:underline [&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-primary/30 [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:font-mono [&_code]:text-xs [&_h1]:mb-3 [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:mb-3 [&_h2]:mt-5 [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:mt-4 [&_h3]:font-semibold [&_li]:my-1 [&_ol]:mb-4 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:mb-4 [&_p:last-child]:mb-0 [&_pre]:my-4 [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-border [&_pre]:bg-muted/50 [&_pre]:p-4 [&_ul]:mb-4 [&_ul]:list-disc [&_ul]:pl-5 [&_ul.contains-task-list]:list-none [&_ul.contains-task-list]:pl-1 [&_li.task-list-item]:list-none [&_td]:border [&_td]:border-border [&_td]:px-3 [&_td]:py-2 [&_th]:border [&_th]:border-border [&_th]:bg-muted/50 [&_th]:px-3 [&_th]:py-2 [&_hr]:my-5 [&_hr]:border-border";
 
 /** Safe markdown for user/agent authored issue text (no raw HTML, no remote images). */
-export function IssueMarkdown({ children, className }: { children: string; className?: string }) {
+export function IssueMarkdown({
+  children,
+  className,
+  onToggleTask,
+}: {
+  children: string;
+  className?: string;
+  /** When set, task-list checkboxes become interactive. */
+  onToggleTask?: (index: number, checked: boolean) => void;
+}) {
+  // Checkboxes are rendered in document order, so a running counter maps each
+  // one back to its position in the source.
+  let taskIndex = 0;
   return (
     <div className={cn(MARKDOWN_CLASSES, className)}>
       <ReactMarkdown
@@ -140,6 +155,19 @@ export function IssueMarkdown({ children, className }: { children: string; class
               <table className="w-full border-collapse text-left text-xs">{content}</table>
             </div>
           ),
+          input: ({ type, checked }) => {
+            if (type !== "checkbox") return null;
+            const index = taskIndex++;
+            return (
+              <input
+                type="checkbox"
+                checked={Boolean(checked)}
+                disabled={!onToggleTask}
+                onChange={(event) => onToggleTask?.(index, event.target.checked)}
+                className="mr-2 h-3.5 w-3.5 translate-y-0.5 cursor-pointer accent-primary disabled:cursor-default"
+              />
+            );
+          },
         }}
       >
         {children}

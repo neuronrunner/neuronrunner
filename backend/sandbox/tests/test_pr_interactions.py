@@ -225,3 +225,38 @@ class PullRequestInteractionsTests(TestCase):
             )
         self.assertEqual(rerun.status_code, 200)
         self.assertTrue(rerun.json()["rerun_requested"])
+
+    def test_batch_pull_request_statuses(self):
+        gql_payload = {
+            "data": {
+                "repository": {
+                    "pr95": {
+                        "number": 95,
+                        "reviewDecision": "CHANGES_REQUESTED",
+                        "mergeable": "MERGEABLE",
+                        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]},
+                    },
+                    "pr96": {
+                        "number": 96,
+                        "reviewDecision": None,
+                        "mergeable": "CONFLICTING",
+                        "commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]},
+                    },
+                    "pr97": None,
+                }
+            }
+        }
+        with patch("sandbox.repository_views.requests.post", return_value=_mock_resp(gql_payload)) as mock_post:
+            res = self.client.get(f"{self.base}/github/pull-requests/statuses/?path=/workspace/app&numbers=95,96,97,95")
+        self.assertEqual(res.status_code, 200, res.content)
+        statuses = res.json()["statuses"]
+        self.assertEqual(statuses["95"], {"checks": "failure", "review": "changes_requested", "conflicts": False})
+        self.assertEqual(statuses["96"], {"checks": None, "review": None, "conflicts": True})
+        self.assertNotIn("97", statuses)
+        sent = mock_post.call_args.kwargs["json"]
+        self.assertEqual(sent["variables"], {"owner": "acme", "name": "app"})
+        self.assertEqual(sent["query"].count("pullRequest(number:"), 3)
+
+    def test_batch_pull_request_statuses_rejects_bad_numbers(self):
+        res = self.client.get(f"{self.base}/github/pull-requests/statuses/?path=/workspace/app&numbers=1,abc")
+        self.assertEqual(res.status_code, 400)
