@@ -304,7 +304,6 @@
   },
   "issues": {
     "title": "Issues",
-    "eyebrow": "Workspace / Issue tracking",
     "subtitle": "Track bug reports, tasks, and feature requests for your repositories.",
     "refreshAriaLabel": "Refresh issues",
     "vmSelectTitle": "Select a machine to view issues",
@@ -451,7 +450,6 @@
   },
   "pullRequests": {
     "title": "Pull requests",
-    "eyebrow": "Workspace / Code review",
     "subtitle": "Keep up with your team's changes, review file diffs, and inspect CI checks.",
     "refreshAriaLabel": "Refresh pull requests",
     "vmSelectTitle": "Select a machine to view pull requests",

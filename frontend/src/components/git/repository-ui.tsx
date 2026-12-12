@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   LuArrowRight,
@@ -49,11 +49,37 @@ export function PullStatus({ state }: { state: PullRequest["state"] }) {
 
 export function BranchComparison({ head, base }: { head: string; base: string }) {
   return (
-    <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-[11px] text-muted-foreground" title={`${head} → ${base}`}>
-      <LuGitBranch aria-hidden className="h-3 w-3 shrink-0" />
-      <span className="min-w-0 truncate rounded bg-muted/70 px-1.5 py-0.5 font-mono">{head}</span>
-      <LuArrowRight aria-hidden className="h-3 w-3 shrink-0" />
-      <span className="min-w-0 truncate rounded bg-muted/70 px-1.5 py-0.5 font-mono">{base}</span>
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground" title={`${head} → ${base}`}>
+      <LuGitBranch aria-hidden className="h-3 w-3 shrink-0 opacity-70" />
+      <span className="min-w-0 truncate text-foreground/75">{head}</span>
+      <LuArrowRight aria-hidden className="h-3 w-3 shrink-0 opacity-50" />
+      <span className="min-w-0 truncate">{base}</span>
+    </span>
+  );
+}
+
+const AVATAR_TONES = [
+  "bg-rose-500/15 text-rose-700 dark:text-rose-300",
+  "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+  "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+  "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+  "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300",
+  "bg-fuchsia-500/15 text-fuchsia-700 dark:text-fuchsia-300",
+];
+
+/** Small round avatar that falls back to a tinted initial when the image is missing or fails. */
+export function UserAvatar({ name, src, className, title }: { name: string; src?: string | null; className?: string; title?: string }) {
+  const [failed, setFailed] = useState(false);
+  const base = cn("inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-full", className);
+  if (src && !failed) {
+    return <img src={src} alt={name} title={title} loading="lazy" onError={() => setFailed(true)} className={cn(base, "object-cover")} />;
+  }
+  const clean = name.replace(/\[bot\]$/i, "").trim();
+  let hash = 0;
+  for (const ch of clean) hash = (hash * 31 + ch.charCodeAt(0)) | 0;
+  return (
+    <span role="img" aria-label={name} title={title} className={cn(base, "text-[9px] font-semibold uppercase leading-none", AVATAR_TONES[Math.abs(hash) % AVATAR_TONES.length])}>
+      {clean.charAt(0) || "?"}
     </span>
   );
 }

@@ -263,7 +263,6 @@
   },
   "issues": {
     "title": "Issues",
-    "eyebrow": "Рабочее пространство / Issues",
     "subtitle": "Отслеживайте баги, задачи и запросы на новые функции в ваших репозиториях.",
     "refreshAriaLabel": "Обновить issues",
     "vmSelectTitle": "Выберите машину для просмотра issues",
@@ -410,7 +409,6 @@
   },
   "pullRequests": {
     "title": "Pull Requests",
-    "eyebrow": "Рабочее пространство / Код-ревью",
     "subtitle": "Следите за изменениями команды, просматривайте diff файлов и статус CI-проверок.",
     "refreshAriaLabel": "Обновить pull requests",
     "vmSelectTitle": "Выберите машину для просмотра pull requests",

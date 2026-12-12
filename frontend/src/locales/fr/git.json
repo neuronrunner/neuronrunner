@@ -263,7 +263,6 @@
   },
   "issues": {
     "title": "Issues",
-    "eyebrow": "Espace de travail / Suivi des issues",
     "subtitle": "Suivez les rapports de bugs, les tâches et les demandes de fonctionnalités de vos dépôts.",
     "refreshAriaLabel": "Actualiser les issues",
     "vmSelectTitle": "Sélectionnez une machine pour voir les issues",
@@ -410,7 +409,6 @@
   },
   "pullRequests": {
     "title": "Pull Requests",
-    "eyebrow": "Espace de travail / Revue de code",
     "subtitle": "Suivez les modifications de votre équipe, examinez les diffs de fichiers et inspectez les vérifications CI.",
     "refreshAriaLabel": "Actualiser les Pull Requests",
     "vmSelectTitle": "Sélectionnez une machine pour voir les Pull Requests",

@@ -304,7 +304,6 @@
   },
   "issues": {
     "title": "Issue'lar",
-    "eyebrow": "Çalışma Alanı / Issue takibi",
     "subtitle": "Depolarınız için hata bildirimlerini, görevleri ve özellik isteklerini takip edin.",
     "refreshAriaLabel": "Issue'ları yenile",
     "vmSelectTitle": "Issue'ları görüntülemek için bir makine seçin",
@@ -451,7 +450,6 @@
   },
   "pullRequests": {
     "title": "Pull Request'ler",
-    "eyebrow": "Çalışma Alanı / Kod incelemesi",
     "subtitle": "Ekibinizin değişikliklerini takip edin, dosya diff'lerini inceleyin ve CI kontrollerini denetleyin.",
     "refreshAriaLabel": "Pull Request'leri yenile",
     "vmSelectTitle": "Pull Request'leri görüntülemek için bir makine seçin",

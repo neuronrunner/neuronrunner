@@ -263,7 +263,6 @@
   },
   "issues": {
     "title": "イシュー",
-    "eyebrow": "ワークスペース / イシュー管理",
     "subtitle": "リポジトリのバグ報告、タスク、機能リクエストを追跡します。",
     "refreshAriaLabel": "イシューを更新",
     "vmSelectTitle": "イシューを表示するマシンを選択",
@@ -410,7 +409,6 @@
   },
   "pullRequests": {
     "title": "プルリクエスト",
-    "eyebrow": "ワークスペース / コードレビュー",
     "subtitle": "チームの変更内容の確認、ファイル差分のレビュー、CI チェックの検証を行えます。",
     "refreshAriaLabel": "プルリクエストを更新",
     "vmSelectTitle": "プルリクエストを表示するマシンを選択",

@@ -12,6 +12,7 @@ import {
   LuCircleDot,
   LuColumns3,
   LuDownload,
+  LuFolderSync,
   LuGitPullRequest,
   LuList,
   LuLoaderCircle,
@@ -24,7 +25,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { toaster } from "@/components/ui/toaster";
 import { WorkspaceSidebarToggle } from "@/components/workspace-page-header";
-import { PullSignals, RepositoryEmptyState, RepositoryLoading, RepositoryTimestamp } from "@/components/git/repository-ui";
+import { PullSignals, RepositoryEmptyState, RepositoryLoading, RepositoryTimestamp, UserAvatar } from "@/components/git/repository-ui";
 import { RepositoryPicker } from "@/components/git/repository-picker";
 import { CreateIssueDialog } from "@/components/issues/create-issue-dialog";
 import { ImportIssuesDialog } from "@/components/issues/import-issues-dialog";
@@ -356,15 +357,46 @@ export default function IssuesPage() {
             viewMode === "board" && selectedNumber === null ? "max-w-[100rem]" : "max-w-5xl"
           )}
         >
-          <div className="workspace-page-enter flex items-start justify-between gap-4">
-            <div>
-              <p className="mb-2 text-[10px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
-                {t("issues.eyebrow")}
-              </p>
-              <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{t("issues.title")}</h1>
-              <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">{t("issues.subtitle")}</p>
-            </div>
-            <div className="mt-1 flex shrink-0 items-center gap-2">
+          <div className="workspace-page-enter flex flex-wrap items-center gap-x-4 gap-y-3">
+            <h1 className="text-2xl font-semibold tracking-tight" title={t("issues.subtitle")}>
+              {t("issues.title")}
+            </h1>
+            {environment && (
+              <div className="order-last flex w-full items-center gap-1.5 sm:order-none sm:w-auto">
+                <div className="min-w-0 flex-1 sm:w-64 sm:flex-none">
+                  <RepositoryPicker
+                    repositories={pickerRepositories}
+                    value={environment.filesystem_path}
+                    onChange={changeEnvironmentByPath}
+                    className="h-9"
+                  />
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={syncingRepo}
+                  disabled={!hasExternalRepo}
+                  onClick={() => void handleSyncRepository()}
+                  title={!hasExternalRepo ? t("issues.importNoRepo") : t("issues.syncRepoBtn", { provider: providerLabel })}
+                  className="h-9 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  <LuFolderSync className="h-3.5 w-3.5" />
+                  <span className="hidden lg:inline">{t("issues.syncRepoBtn", { provider: providerLabel })}</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!hasExternalRepo}
+                  onClick={() => setImportOpen(true)}
+                  title={!hasExternalRepo ? t("issues.importNoRepo") : t("issues.import")}
+                  className="h-9 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  <LuDownload className="h-3.5 w-3.5" />
+                  <span className="hidden lg:inline">{t("issues.import")}</span>
+                </Button>
+              </div>
+            )}
+            <div className="ml-auto flex shrink-0 items-center gap-2">
               <Button
                 variant="outline"
                 size="sm"
@@ -392,45 +424,6 @@ export default function IssuesPage() {
             />
           ) : (
             <>
-              <div
-                className="workspace-page-enter flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3 sm:p-4"
-                style={{ animationDelay: "90ms" }}
-              >
-                <div className="min-w-0 flex-1 sm:max-w-sm">
-                  <RepositoryPicker
-                    repositories={pickerRepositories}
-                    value={environment.filesystem_path}
-                    onChange={changeEnvironmentByPath}
-                  />
-                </div>
-
-                <div className="ml-auto flex items-center gap-1.5">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    loading={syncingRepo}
-                    disabled={!hasExternalRepo}
-                    onClick={() => void handleSyncRepository()}
-                    title={!hasExternalRepo ? t("issues.importNoRepo") : undefined}
-                    className="h-8 gap-1.5 text-xs"
-                  >
-                    <LuRefreshCw className="h-3.5 w-3.5" />
-                    <span>{t("issues.syncRepoBtn", { provider: providerLabel })}</span>
-                  </Button>
-
-                  <button
-                    type="button"
-                    disabled={!hasExternalRepo}
-                    onClick={() => setImportOpen(true)}
-                    title={!hasExternalRepo ? t("issues.importNoRepo") : undefined}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-                  >
-                    <LuDownload className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">{t("issues.import")}</span>
-                  </button>
-                </div>
-              </div>
-
               {error && (
                 <div
                   role="alert"
@@ -790,34 +783,34 @@ export default function IssuesPage() {
                                   <button
                                     type="button"
                                     onClick={() => selectIssue(issue.number)}
-                                    className="group relative flex w-full min-w-0 items-start gap-3 px-4 py-4 text-left transition-colors before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-indigo-500 before:opacity-0 before:transition-opacity hover:bg-muted/40 hover:before:opacity-100 focus-visible:bg-muted/40 focus-visible:before:opacity-100 focus-visible:outline-offset-[-2px] sm:gap-4 sm:px-5"
+                                    className="group relative flex w-full min-w-0 items-start gap-3 px-4 py-3.5 text-left transition-colors before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-indigo-500 before:opacity-0 before:transition-opacity hover:bg-muted/40 hover:before:opacity-100 focus-visible:bg-muted/40 focus-visible:before:opacity-100 focus-visible:outline-offset-[-2px] sm:gap-4 sm:px-5"
                                   >
                                     <span
                                       className={cn(
-                                        "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl",
+                                        "mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
                                         tile
                                       )}
                                     >
                                       <StatusIcon aria-hidden className="h-4 w-4" />
                                     </span>
                                     <span className="min-w-0 flex-1">
-                                      <span className="line-clamp-2 break-words text-sm font-semibold leading-6 transition-colors group-hover:text-primary">
-                                        {issue.title}
+                                      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                        <span className="min-w-0 break-words text-sm font-semibold leading-6 transition-colors group-hover:text-primary">
+                                          {issue.title}
+                                        </span>
+                                        {issue.labels.map((label) => (
+                                          <IssueLabelChip key={label.name} label={label} size="xs" />
+                                        ))}
                                       </span>
-                                      <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
-                                        <span className="font-mono font-medium">#{issue.number}</span>
-                                        <span className="break-all">
-                                          {t("common.byAuthor", {
-                                            author: issue.creator.name || t("common.unknownAuthor"),
-                                          })}
+                                      <span className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[11px] text-muted-foreground">
+                                        <span className="font-mono">#{issue.number}</span>
+                                        <span className="inline-flex items-center gap-1.5 break-all">
+                                          <UserAvatar name={issue.creator.name || "?"} className="h-4 w-4" />
+                                          <span className="font-medium text-foreground/80">
+                                            {issue.creator.name || t("common.unknownAuthor")}
+                                          </span>
                                         </span>
-                                        <span className="text-muted-foreground/50" aria-hidden>
-                                          ·
-                                        </span>
-                                        <RepositoryTimestamp
-                                          value={issue.updated_at}
-                                          prefix={t("timestamps.updatedPrefix")}
-                                        />
+                                        <RepositoryTimestamp value={issue.updated_at} />
                                         {issue.priority !== "none" && <IssuePriorityMark priority={issue.priority} />}
                                         {cl.total > 0 && (
                                           <span className="inline-flex items-center gap-1 font-mono">
@@ -835,13 +828,6 @@ export default function IssuesPage() {
                                           <PullSignals status={linkedPullStatuses[String(issue.pr_number)]} />
                                         )}
                                       </span>
-                                      {issue.labels.length > 0 && (
-                                        <span className="mt-2.5 flex flex-wrap gap-1.5">
-                                          {issue.labels.map((label) => (
-                                            <IssueLabelChip key={label.name} label={label} size="xs" />
-                                          ))}
-                                        </span>
-                                      )}
                                     </span>
                                     <div className="flex shrink-0 items-center gap-3 pt-1">
                                       {issue.assigned_to_agent && (

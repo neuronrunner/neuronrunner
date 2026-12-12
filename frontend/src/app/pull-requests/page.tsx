@@ -42,6 +42,7 @@ import { WorkspaceSidebarToggle } from "@/components/workspace-page-header";
 import { RepositoryPicker } from "@/components/git/repository-picker";
 import {
   BranchComparison,
+  UserAvatar,
   PullStatus,
   PullSignals,
   labelChipStyle,
@@ -467,17 +468,21 @@ export default function PullRequestsPage() {
 
       <div ref={scrollContainerRef} className="workspace-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="mx-auto w-full max-w-5xl space-y-6 px-4 pb-6 pt-14 sm:px-8 sm:pb-9">
-          <div className="workspace-page-enter flex items-start justify-between gap-4">
-            <div>
-              <p className="mb-2 text-[10px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
-                {t("pullRequests.eyebrow")}
-              </p>
-              <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{t("pullRequests.title")}</h1>
-              <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
-                {t("pullRequests.subtitle")}
-              </p>
-            </div>
-            <div className="mt-1 flex shrink-0 items-center gap-2">
+          <div className="workspace-page-enter flex flex-wrap items-center gap-x-4 gap-y-3">
+            <h1 className="text-2xl font-semibold tracking-tight" title={t("pullRequests.subtitle")}>
+              {t("pullRequests.title")}
+            </h1>
+            {browser.repositories.length > 0 && (
+              <div className="order-last w-full sm:order-none sm:w-64">
+                <RepositoryPicker
+                  repositories={browser.repositories}
+                  value={path}
+                  onChange={changeRepository}
+                  className="h-9"
+                />
+              </div>
+            )}
+            <div className="ml-auto flex shrink-0 items-center gap-2">
               <Button
                 variant="outline"
                 size="sm"
@@ -505,17 +510,6 @@ export default function PullRequestsPage() {
           </div>
 
             <>
-              {browser.repositories.length > 0 && (
-                <div
-                  className="workspace-page-enter flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-3 sm:p-4"
-                  style={{ animationDelay: "90ms" }}
-                >
-                  <div className="min-w-0 flex-1 sm:max-w-sm">
-                    <RepositoryPicker repositories={browser.repositories} value={path} onChange={changeRepository} />
-                  </div>
-                </div>
-              )}
-
               {(browser.error || error) && !isNoActiveVM(browser.error) && !isNoActiveVM(error) && (
                 <div
                   role="alert"
@@ -731,11 +725,11 @@ export default function PullRequestsPage() {
                                     <button
                                       type="button"
                                       onClick={() => selectPull(pull)}
-                                      className="group relative flex w-full min-w-0 items-start gap-3 px-4 py-3 text-left transition-colors before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-indigo-500 before:opacity-0 before:transition-opacity hover:bg-muted/40 hover:before:opacity-100 focus-visible:bg-muted/40 focus-visible:before:opacity-100 focus-visible:outline-offset-[-2px] sm:gap-4 sm:px-5"
+                                      className="group relative flex w-full min-w-0 items-start gap-3 px-4 py-3.5 text-left transition-colors before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-indigo-500 before:opacity-0 before:transition-opacity hover:bg-muted/40 hover:before:opacity-100 focus-visible:bg-muted/40 focus-visible:before:opacity-100 focus-visible:outline-offset-[-2px] sm:gap-4 sm:px-5"
                                     >
                                       <span
                                         className={cn(
-                                          "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl",
+                                          "mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg",
                                           pull.state === "open"
                                             ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                                             : pull.state === "merged"
@@ -750,54 +744,39 @@ export default function PullRequestsPage() {
                                         )}
                                       </span>
                                       <span className="min-w-0 flex-1">
-                                        <span className="line-clamp-2 break-words text-sm font-semibold leading-6 transition-colors group-hover:text-primary">
-                                          {pull.title}
+                                        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                          <span className="min-w-0 break-words text-sm font-semibold leading-6 transition-colors group-hover:text-primary">
+                                            {pull.title}
+                                          </span>
+                                          {pull.labels?.map((label) => (
+                                            <span
+                                              key={label.name}
+                                              className="inline-flex items-center rounded-full border px-2 py-px text-[10px] font-medium"
+                                              style={labelChipStyle(label.color)}
+                                            >
+                                              {label.name}
+                                            </span>
+                                          ))}
                                         </span>
-                                        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
-                                          <span className="font-mono font-medium">#{pull.number}</span>
+                                        <span className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[11px] text-muted-foreground">
+                                          <span className="font-mono">#{pull.number}</span>
                                           <span className="inline-flex items-center gap-1.5 break-all">
-                                            {pull.author_avatar ? (
-                                              <img
-                                                src={pull.author_avatar}
-                                                alt={pull.author}
-                                                className="h-3.5 w-3.5 rounded-full object-cover"
-                                                loading="lazy"
-                                              />
-                                            ) : null}
-                                            {t("common.byAuthor", {
-                                              author: pull.author || t("common.unknownAuthor"),
-                                            })}
+                                            <UserAvatar
+                                              name={pull.author || "?"}
+                                              src={pull.author_avatar}
+                                              className="h-4 w-4"
+                                            />
+                                            <span className="font-medium text-foreground/80">
+                                              {pull.author || t("common.unknownAuthor")}
+                                            </span>
                                           </span>
-                                          <span className="text-muted-foreground/50" aria-hidden>
-                                            ·
-                                          </span>
-                                          <RepositoryTimestamp
-                                            value={pull.updated_at}
-                                            prefix={t("timestamps.updatedPrefix")}
-                                          />
-                                        </span>
-
-                                        <span className="mt-1.5 flex flex-wrap items-center gap-2">
+                                          <RepositoryTimestamp value={pull.updated_at} />
                                           <BranchComparison head={pull.head} base={pull.base} />
                                           <PullSignals
                                             status={pullStatuses[String(pull.number)]}
                                             draft={pull.state === "draft" || Boolean(pull.draft && pull.state === "open")}
                                           />
                                         </span>
-
-                                        {pull.labels && pull.labels.length > 0 && (
-                                          <span className="mt-2 flex flex-wrap gap-1.5">
-                                            {pull.labels.map((label) => (
-                                              <span
-                                                key={label.name}
-                                                className="inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-medium"
-                                                style={labelChipStyle(label.color)}
-                                              >
-                                                {label.name}
-                                              </span>
-                                            ))}
-                                          </span>
-                                        )}
 
                                         <span className="mt-2 flex flex-wrap items-center gap-2 empty:hidden sm:hidden">
                                           {filter === "closed" && <PullStatus state={pull.state} />}
@@ -809,13 +788,12 @@ export default function PullRequestsPage() {
                                         {pull.assignees && pull.assignees.length > 0 && (
                                           <div className="flex -space-x-1.5 overflow-hidden">
                                             {pull.assignees.slice(0, 3).map((assignee) => (
-                                              <img
+                                              <UserAvatar
                                                 key={assignee.login}
+                                                name={assignee.login}
                                                 src={assignee.avatar_url}
-                                                alt={assignee.login}
                                                 title={t("common.assignedTo", { login: assignee.login })}
-                                                className="inline-block h-5 w-5 rounded-full object-cover ring-2 ring-background"
-                                                loading="lazy"
+                                                className="h-5 w-5 ring-2 ring-card"
                                               />
                                             ))}
                                           </div>
@@ -1581,24 +1559,16 @@ function PullRequestDetail({
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5 break-all font-medium text-foreground">
-              {currentPull.author_avatar ? (
-                <img
-                  src={currentPull.author_avatar}
-                  alt={currentPull.author}
-                  className="h-4 w-4 rounded-full object-cover"
-                />
-              ) : (
-                <LuUser className="h-3.5 w-3.5 text-muted-foreground" />
-              )}
+              <UserAvatar name={currentPull.author || "?"} src={currentPull.author_avatar} className="h-5 w-5" />
               {currentPull.author || t("common.unknownAuthor")}
             </span>
-            <span className="text-muted-foreground/40" aria-hidden>
+            <span className="text-muted-foreground">
               {t("pullRequests.wantsToMergeInto")}
             </span>
             <span className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-foreground">
               {currentPull.base}
             </span>
-            <span className="text-muted-foreground/40" aria-hidden>
+            <span className="text-muted-foreground">
               {t("pullRequests.fromBranch")}
             </span>
             <button

@@ -263,7 +263,6 @@
   },
   "issues": {
     "title": "Issues",
-    "eyebrow": "工作区 / 问题追踪",
     "subtitle": "追踪仓库的 Bug 报告、任务与功能请求。",
     "refreshAriaLabel": "刷新 Issues",
     "vmSelectTitle": "选择虚拟机以查看 Issues",
@@ -410,7 +409,6 @@
   },
   "pullRequests": {
     "title": "Pull Requests",
-    "eyebrow": "工作区 / 代码审查",
     "subtitle": "跟进团队代码变更、审查文件差异并检查 CI 状态。",
     "refreshAriaLabel": "刷新 Pull Requests",
     "vmSelectTitle": "选择虚拟机以查看 Pull Requests",
