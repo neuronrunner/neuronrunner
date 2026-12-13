@@ -297,20 +297,16 @@
     "viewInvoice": "Faturayı görüntüle",
     "fallbackPlans": {
       "free": {
-        "name": "Free",
-        "description": "Aylık $0.50 Bulut VM kotası (Small 2 vCPU · 8 GB, $0.004/dk)"
+        "name": "Free"
       },
       "plus": {
-        "name": "Plus",
-        "description": "Aylık $10.00 Bulut VM kotası (~84 vCPU-saat) · Small, Large ve Ultra · BYOS/BYOK · Maks. 1 VM (ekip yok)"
+        "name": "Plus"
       },
       "pro": {
-        "name": "Pro",
-        "description": "Aylık $25.00 Bulut VM kotası (~209 vCPU-saat) · Small, Large ve Ultra · 4 üyeye kadar"
+        "name": "Pro"
       },
       "team": {
-        "name": "Team",
-        "description": "Aylık $160.00 Bulut VM kotası (~1.334 vCPU-saat) · 20 üyeye kadar"
+        "name": "Team"
       }
     },
     "errors": {

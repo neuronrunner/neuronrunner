@@ -286,20 +286,16 @@
     "viewInvoice": "查看发票",
     "fallbackPlans": {
       "free": {
-        "name": "Free",
-        "description": "每月 $0.50 云虚拟机额度（Small 2 vCPU · 8 GB，$0.004/分钟）"
+        "name": "Free"
       },
       "plus": {
-        "name": "Plus",
-        "description": "每月 $10.00 云虚拟机额度（约 84 vCPU 小时）· Small、Large 和 Ultra · BYOS/BYOK · 最多 1 台虚拟机"
+        "name": "Plus"
       },
       "pro": {
-        "name": "Pro",
-        "description": "每月 $25.00 云虚拟机额度（约 209 vCPU 小时）· Small、Large 和 Ultra · 最多 4 名成员"
+        "name": "Pro"
       },
       "team": {
-        "name": "Team",
-        "description": "每月 $160.00 云虚拟机额度（约 1,334 vCPU 小时）· 最多 20 名成员"
+        "name": "Team"
       }
     },
     "errors": {

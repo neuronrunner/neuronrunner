@@ -297,20 +297,16 @@
     "viewInvoice": "View invoice",
     "fallbackPlans": {
       "free": {
-        "name": "Free",
-        "description": "$0.50/mo Cloud sandbox quota (Small 2 vCPU · 8 GB at $0.004/min)"
+        "name": "Free"
       },
       "plus": {
-        "name": "Plus",
-        "description": "$10.00/mo Cloud sandbox quota (~84 vCPU-hrs) · Small, Large & Ultra · BYOS/BYOK · Max 1 sandbox (no team)"
+        "name": "Plus"
       },
       "pro": {
-        "name": "Pro",
-        "description": "$25.00/mo Cloud sandbox quota (~209 vCPU-hrs) · Small, Large & Ultra · Up to 4 members"
+        "name": "Pro"
       },
       "team": {
-        "name": "Team",
-        "description": "$160.00/mo Cloud sandbox quota (~1,334 vCPU-hrs) · Up to 20 members"
+        "name": "Team"
       }
     },
     "errors": {

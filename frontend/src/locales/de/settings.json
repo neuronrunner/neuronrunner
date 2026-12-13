@@ -286,20 +286,16 @@
     "viewInvoice": "Rechnung ansehen",
     "fallbackPlans": {
       "free": {
-        "name": "Free",
-        "description": "$0.50/Monat Cloud-VM-Kontingent (Small 2 vCPU · 8 GB, $0.004/Min.)"
+        "name": "Free"
       },
       "plus": {
-        "name": "Plus",
-        "description": "$10.00/Monat Cloud-VM-Kontingent (~84 vCPU-Std.) · Small, Large & Ultra · BYOS/BYOK · Max. 1 VM"
+        "name": "Plus"
       },
       "pro": {
-        "name": "Pro",
-        "description": "$25.00/Monat Cloud-VM-Kontingent (~209 vCPU-Std.) · Small, Large & Ultra · Bis zu 4 Mitglieder"
+        "name": "Pro"
       },
       "team": {
-        "name": "Team",
-        "description": "$160.00/Monat Cloud-VM-Kontingent (~1.334 vCPU-Std.) · Bis zu 20 Mitglieder"
+        "name": "Team"
       }
     },
     "errors": {

@@ -286,20 +286,16 @@
     "viewInvoice": "請求書を見る",
     "fallbackPlans": {
       "free": {
-        "name": "Free",
-        "description": "月$0.50のCloud VM枠（Small 2 vCPU · 8 GB、$0.004/分）"
+        "name": "Free"
       },
       "plus": {
-        "name": "Plus",
-        "description": "月$10.00のCloud VM枠（約84 vCPU時間）· Small・Large・Ultra · BYOS/BYOK · VM最大1台"
+        "name": "Plus"
       },
       "pro": {
-        "name": "Pro",
-        "description": "月$25.00のCloud VM枠（約209 vCPU時間）· Small・Large・Ultra · 最大4メンバー"
+        "name": "Pro"
       },
       "team": {
-        "name": "Team",
-        "description": "月$160.00のCloud VM枠（約1,334 vCPU時間）· 最大20メンバー"
+        "name": "Team"
       }
     },
     "errors": {
