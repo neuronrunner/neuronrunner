@@ -1,4 +1,21 @@
+# Search engines and AI assistants are welcome on public pages. The AI crawlers
+# are named explicitly so it is clear they are allowed; they share the rules
+# below (a crawler obeys only the group that names it, so keep one group).
 User-agent: *
+User-agent: Googlebot
+User-agent: Bingbot
+User-agent: Google-Extended
+User-agent: GPTBot
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: ClaudeBot
+User-agent: Claude-SearchBot
+User-agent: Claude-User
+User-agent: PerplexityBot
+User-agent: Perplexity-User
+User-agent: Applebot
+User-agent: Applebot-Extended
+User-agent: CCBot
 Allow: /
 Disallow: /admin/
 Disallow: /billing/
