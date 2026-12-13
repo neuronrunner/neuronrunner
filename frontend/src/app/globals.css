@@ -866,3 +866,9 @@ textarea::placeholder {
 [data-sonner-toaster] {
   z-index: 999999999 !important;
 }
+
+/* Indeterminate progress line of the Issues / Pull Requests agent status bar */
+@keyframes ai-bar-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}

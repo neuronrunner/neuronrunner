@@ -714,5 +714,56 @@
     "connectSuccessDescription": "GitLab hesabın artık bağlı.",
     "disconnectSuccessTitle": "GitLab bağlantısı kesildi",
     "disconnectSuccessDescription": "@{{login}} hesabından kaldırıldı."
+  },
+  "aiLaunch": {
+    "issueTarget": "Issue #{{number}}",
+    "prTarget": "PR #{{number}}",
+    "title": {
+      "issue-solve": "{{target}} yapay zekâ ile çöz",
+      "issue-review": "Yapay zekâ incelemesi · {{target}}",
+      "pr-review": "Yapay zekâ incelemesi · {{target}}",
+      "pr-fix": "{{target}} yapay zekâ ile düzelt",
+      "pr-fix-ci": "Başarısız CI'ı düzelt · {{target}}"
+    },
+    "subtitle": {
+      "issue-solve": "Agent düzeltmeyi kendi branch'inde yapar, push eder ve bir pull request açar.",
+      "issue-review": "Agent issue'yu analiz eder ve bulgularını yorum olarak ekler. Hiçbir dosya değişmez.",
+      "pr-review": "Agent değişiklikleri inceler ve incelemeyi pull request'e yayınlar. Hiçbir dosya değişmez.",
+      "pr-fix": "Agent geri bildirimleri ve hataları giderir, düzeltmeleri pull request branch'ine push eder.",
+      "pr-fix-ci": "Agent başarısız kontrolü teşhis eder ve düzeltmeyi pull request branch'ine push eder."
+    },
+    "agent": "Agent",
+    "model": "Model",
+    "instructions": "Ek talimatlar",
+    "optional": "(isteğe bağlı)",
+    "modelCount_one": "{{count}} model",
+    "modelCount_other": "{{count}} model",
+    "notConnected": "Bağlı değil",
+    "noAgents": "Bağlı olmayan agent'ları sohbet alanındaki agent menüsünden kurabilirsin.",
+    "pickAgentFirst": "Modelleri görmek için bir agent seç.",
+    "free": "Ücretsiz",
+    "reasoning": "Akıl yürütme",
+    "instructionsPlaceholderReview": "örn. Güvenlik ve hata yönetimine odaklan, kısa tut…",
+    "instructionsPlaceholderWork": "örn. Public API'ye dokunma, uç durumlar için test ekle…",
+    "backgroundNote": "Sohbet açmadan arka planda çalışır. İlerleme bu sayfanın altında görünür.",
+    "cancel": "Vazgeç",
+    "close": "Kapat",
+    "startReview": "İncelemeyi başlat",
+    "startAgent": "Agent'ı başlat",
+    "bar": {
+      "working": "Agent {{target}} üzerinde çalışıyor",
+      "reviewing": "Agent {{target}} inceliyor",
+      "workDone": "Agent {{target}} işini bitirdi",
+      "reviewDone": "{{target}} incelemesi hazır",
+      "failed": "{{target}} için agent çalışması başarısız oldu",
+      "stopped": "{{target}} için agent durduruldu",
+      "starting": "Agent başlatılıyor…",
+      "thinking": "Düşünüyor…",
+      "readingCode": "Kodu okuyor…",
+      "workDoneHint": "Değişiklikler push edildi — ayrıntılar issue / pull request'te.",
+      "reviewDoneHint": "Yorum olarak eklendi.",
+      "details": "Ayrıntılar",
+      "stop": "Durdur"
+    }
   }
 }

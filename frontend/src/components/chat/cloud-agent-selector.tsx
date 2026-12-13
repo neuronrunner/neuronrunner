@@ -22,7 +22,7 @@ import useModelStore from "@/stores/search-models";
 import useWorkspacesStore from "@/stores/workspaces";
 
 const API_BASE = env.API_URL || "";
-const BYOS_PROVIDER_IDS = new Set<string>(["anthropic_sub", "openai_sub", "antigravity_sub", "opencode_sub"]);
+export const BYOS_PROVIDER_IDS = new Set<string>(["anthropic_sub", "openai_sub", "antigravity_sub", "opencode_sub"]);
 
 export type AgentId = "neuron" | ByosProvider;
 export type { ByosProvider };
@@ -34,7 +34,7 @@ interface ProviderKeySummary {
   masked_key?: string;
 }
 
-interface AgentDefinition {
+export interface AgentDefinition {
   id: AgentId;
   labelKey: string;
   fallbackLabel: string;
@@ -46,7 +46,7 @@ interface AgentDefinition {
 }
 
 // OpenCode first: its free models work for everyone with no key or sign-in, so it is the default agent.
-const AGENT_DEFINITIONS: AgentDefinition[] = [
+export const AGENT_DEFINITIONS: AgentDefinition[] = [
   {
     id: "opencode_sub",
     labelKey: "home.agentSelector.agents.opencode.name",
@@ -106,7 +106,7 @@ function extractErrorMessage(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
-function AgentBrandLogo({ id, size = 20 }: { id: AgentId; size?: number }) {
+export function AgentBrandLogo({ id, size = 20 }: { id: AgentId; size?: number }) {
   if (id === "neuron") {
     return <NeuronLogo size={size} variant="symbol" className="text-foreground" />;
   }

@@ -714,5 +714,55 @@
     "connectSuccessDescription": "Your GitLab account is now linked.",
     "disconnectSuccessTitle": "GitLab disconnected",
     "disconnectSuccessDescription": "@{{login}} was removed from your account."
+  },
+  "aiLaunch": {
+    "issueTarget": "Issue #{{number}}",
+    "prTarget": "PR #{{number}}",
+    "title": {
+      "issue-solve": "{{target}} を AI で解決",
+      "issue-review": "AI レビュー · {{target}}",
+      "pr-review": "AI レビュー · {{target}}",
+      "pr-fix": "{{target}} を AI で修正",
+      "pr-fix-ci": "失敗した CI を修正 · {{target}}"
+    },
+    "subtitle": {
+      "issue-solve": "エージェントが専用ブランチで修正を実装し、プッシュしてプルリクエストを作成します。",
+      "issue-review": "エージェントが Issue を分析し、結果をコメントとして投稿します。ファイルは変更されません。",
+      "pr-review": "エージェントが変更をレビューし、プルリクエストにレビューを公開します。ファイルは変更されません。",
+      "pr-fix": "エージェントがフィードバックやバグに対応し、修正をプルリクエストのブランチにプッシュします。",
+      "pr-fix-ci": "エージェントが失敗したチェックを診断し、修正をプルリクエストのブランチにプッシュします。"
+    },
+    "agent": "エージェント",
+    "model": "モデル",
+    "instructions": "追加の指示",
+    "optional": "(任意)",
+    "modelCount_other": "{{count}} モデル",
+    "notConnected": "未接続",
+    "noAgents": "未接続のエージェントはチャット入力欄のエージェントメニューから設定できます。",
+    "pickAgentFirst": "エージェントを選ぶとモデルが表示されます。",
+    "free": "無料",
+    "reasoning": "推論",
+    "instructionsPlaceholderReview": "例: セキュリティとエラー処理を重点的に、簡潔に…",
+    "instructionsPlaceholderWork": "例: 公開 API は変更しない、エッジケースのテストを追加…",
+    "backgroundNote": "チャットを開かずにバックグラウンドで実行されます。進捗はこのページの下部に表示されます。",
+    "cancel": "キャンセル",
+    "close": "閉じる",
+    "startReview": "レビューを開始",
+    "startAgent": "エージェントを開始",
+    "bar": {
+      "working": "エージェントが {{target}} で作業中",
+      "reviewing": "エージェントが {{target}} をレビュー中",
+      "workDone": "エージェントが {{target}} を完了しました",
+      "reviewDone": "{{target}} のレビューが完了しました",
+      "failed": "{{target}} のエージェント実行に失敗しました",
+      "stopped": "{{target}} のエージェントを停止しました",
+      "starting": "エージェントを起動中…",
+      "thinking": "考え中…",
+      "readingCode": "コードを読んでいます…",
+      "workDoneHint": "変更をプッシュしました — 詳細は Issue / プルリクエストを確認してください。",
+      "reviewDoneHint": "コメントとして投稿しました。",
+      "details": "詳細",
+      "stop": "停止"
+    }
   }
 }
