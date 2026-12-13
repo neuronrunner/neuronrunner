@@ -783,7 +783,7 @@ export default function IssuesPage() {
                                   <button
                                     type="button"
                                     onClick={() => selectIssue(issue.number)}
-                                    className="group relative flex w-full min-w-0 items-start gap-3 px-4 py-3.5 text-left transition-colors before:absolute before:inset-y-3 before:left-0 before:w-0.5 before:rounded-full before:bg-indigo-500 before:opacity-0 before:transition-opacity hover:bg-muted/40 hover:before:opacity-100 focus-visible:bg-muted/40 focus-visible:before:opacity-100 focus-visible:outline-offset-[-2px] sm:gap-4 sm:px-5"
+                                    className="group relative flex w-full min-w-0 items-start gap-3 px-4 py-3.5 text-left transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:outline-offset-[-2px] sm:gap-4 sm:px-5"
                                   >
                                     <span
                                       className={cn(
