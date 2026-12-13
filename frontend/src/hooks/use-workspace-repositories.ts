@@ -30,7 +30,9 @@ function repositoriesEqual(a: WorkspaceRepository[], b: WorkspaceRepository[]): 
   return true;
 }
 
-export function useWorkspaceRepositories() {
+// `scope: "project"` (default) limits the list to the open project's folder; `"workspace"` lists every
+// repository in the workspace while still preselecting the open project's one.
+export function useWorkspaceRepositories({ scope = "project" }: { scope?: "project" | "workspace" } = {}) {
   const sandboxesReady = useEnsureSandboxes();
   const uuid = useSandboxProjectsStore((state) => state.workspaceSandbox?.uuid);
   const projectPath = useSandboxProjectsStore((state) => state.currentSandbox?.filesystem_path);
@@ -96,7 +98,7 @@ export function useWorkspaceRepositories() {
     refresh();
   }, [uuid, refresh]);
 
-  const repositories = (result.uuid === uuid ? result.repositories : []).filter(item => !projectPath || projectPath === "/workspace" || item.path === projectPath || item.path.startsWith(`${projectPath.replace(/\/$/, "")}/`));
+  const repositories = (result.uuid === uuid ? result.repositories : []).filter(item => scope === "workspace" || !projectPath || projectPath === "/workspace" || item.path === projectPath || item.path.startsWith(`${projectPath.replace(/\/$/, "")}/`));
   const repository = repositories.find((item) => item.path === selectedPath) || repositories.find((item) => item.path === projectPath) || repositories[0];
   const hasCachedForUuid = result.uuid === uuid && result.repositories.length > 0;
   return {
