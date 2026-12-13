@@ -5,6 +5,9 @@ import { create } from "zustand";
 import useSandboxProjectsStore from "@/stores/sandbox-projects";
 import { useEnsureSandboxes } from "@/hooks/use-ensure-sandboxes";
 import { isNoActiveVM, repositoryError, repositoryRequest, type WorkspaceRepository } from "@/lib/repository-api";
+import { readListCache, writeListCache } from "@/lib/list-cache";
+
+const repositoriesCacheKey = (uuid: string | undefined) => (uuid ? `repositories:${uuid}` : null);
 
 const useSelection = create<{ paths: Record<string, string>; select: (uuid: string, path: string) => void }>((set) => ({
   paths: {},
@@ -36,7 +39,11 @@ export function useWorkspaceRepositories() {
   const selectionKey = `${uuid}:${projectPath || "/workspace"}`;
   const selectedPath = useSelection((state) => uuid ? state.paths[selectionKey] : undefined);
   const select = useSelection((state) => state.select);
-  const [result, setResult] = useState<{ uuid?: string; repositories: WorkspaceRepository[]; error: string | null }>({ repositories: [], error: null });
+  // Start from the last list we saw so pages that depend on it (pull requests, issues) can begin loading at once.
+  const [result, setResult] = useState<{ uuid?: string; repositories: WorkspaceRepository[]; error: string | null }>(() => {
+    const cached = readListCache<WorkspaceRepository[]>(repositoriesCacheKey(uuid));
+    return cached ? { uuid, repositories: cached, error: null } : { repositories: [], error: null };
+  });
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
 
@@ -48,10 +55,15 @@ export function useWorkspaceRepositories() {
     }
     const controller = new AbortController();
     setLoading(true);
-    setResult((previous) => ({ uuid, repositories: previous.uuid === uuid ? previous.repositories : [], error: null }));
+    setResult((previous) => ({
+      uuid,
+      repositories: previous.uuid === uuid ? previous.repositories : readListCache<WorkspaceRepository[]>(repositoriesCacheKey(uuid)) ?? [],
+      error: null,
+    }));
     repositoryRequest<{ repositories: WorkspaceRepository[] }>(uuid, "git/repositories", {}, controller.signal)
       .then((data) => {
         if (controller.signal.aborted) return;
+        writeListCache(repositoriesCacheKey(uuid), data.repositories);
         setResult((previous) => {
           if (previous.uuid === uuid && previous.error === null && repositoriesEqual(previous.repositories, data.repositories)) {
             return previous;

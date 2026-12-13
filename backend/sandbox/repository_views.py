@@ -7,6 +7,7 @@ from urllib.parse import quote, urlsplit
 
 import requests
 from django.conf import settings
+from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models
 from django.utils import timezone
@@ -301,6 +302,12 @@ class RepositoryUnstageView(RepositoryWriteView):
     operation = "unstage"
 
 
+# Every pull request request needs owner/repo, and reading it means a round trip to the workspace VM.
+# The list page alone fires several of these at once, so remember the answer briefly.
+_GITHUB_REPO_CACHE_KEY = "sandbox:github-repo:{project}:{path}"
+_GITHUB_REPO_CACHE_SECONDS = 120
+
+
 def _get_github_repo_context(user, sandbox_uuid, request):
     project = _get_accessible_project(user, sandbox_uuid)
     req_path = request.query_params.get("path")
@@ -308,10 +315,17 @@ def _get_github_repo_context(user, sandbox_uuid, request):
         req_path = request.data.get("path")
     req_path = req_path or "/workspace"
     repo = None
-    if _has_live_runtime(project):
+    cache_key = _GITHUB_REPO_CACHE_KEY.format(project=project.uuid, path=req_path)
+    cached_repo = cache.get(cache_key)
+    if cached_repo:
+        repo = cached_repo
+    elif _has_live_runtime(project):
         try:
-            repository = read_repository(project, "status", req_path)
+            # "describe" only reads the origin remote; "status" would also run git status/log/rev-list.
+            repository = read_repository(project, "describe", req_path)
             repo = repository.get("github_repository")
+            if repo:
+                cache.set(cache_key, repo, _GITHUB_REPO_CACHE_SECONDS)
         except RepositoryUnavailable:
             repo = _db_github_repo_for_path(getattr(project, "workspace", None), req_path)
             if not repo:
