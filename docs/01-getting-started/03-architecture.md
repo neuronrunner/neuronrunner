@@ -11,7 +11,7 @@ React 19 + Vite web app
         │  HTTP (REST / SSE) + WebSocket
         ▼
 Django 5.2 ASGI API (Daphne + Channels)
-  chat | sandbox | mcp | model | authentication | user
+  chat | sandbox | mcp | model | issues | authentication | user
    │              │                 │
    ▼              ▼                 ▼
 PostgreSQL     Redis             Docker Engine ──► Preview proxy (:8090)
@@ -29,6 +29,8 @@ PostgreSQL     Redis             Docker Engine ──► Preview proxy (:8090)
 | `sandbox` | Docker runtime, PTY terminal, port previews, Git, BYOK keys, secrets |
 | `mcp` | Model Context Protocol client, OAuth and tool execution |
 | `model` | Model catalog and reasoning settings |
+| `issues` | Environment-scoped issues that users and agents create and work on |
+| `openai_compat` | OpenAI-compatible `/v1/chat/completions` and `/v1/responses` endpoints |
 | `user` | User model, profiles, API keys |
 | `core` | Extension registry (see [Extensions](../04-extending/01-extensions.md)) |
 

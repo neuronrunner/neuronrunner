@@ -166,8 +166,8 @@ function SandboxVisual() {
         <div className="mt-3 grid grid-cols-3 gap-2 font-mono text-[10px] text-muted-foreground">
           {[
             ["2", t("features.visuals.sandbox.vcpu")],
-            ["4 GB", t("features.visuals.sandbox.ram")],
-            ["32 GB", t("features.visuals.sandbox.disk")],
+            ["8 GB", t("features.visuals.sandbox.ram")],
+            ["100 GB", t("features.visuals.sandbox.disk")],
           ].map(([v, k]) => (
             <div key={k} className="rounded-lg bg-muted/60 px-2 py-1.5">
               <div className="text-[12px] font-semibold text-foreground">{v}</div>
