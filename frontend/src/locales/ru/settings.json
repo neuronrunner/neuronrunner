@@ -286,20 +286,16 @@
     "viewInvoice": "Открыть счёт",
     "fallbackPlans": {
       "free": {
-        "name": "Free",
-        "description": "Квота Cloud VM $0.50/мес (Small 2 vCPU · 8 ГБ, $0.004/мин)"
+        "name": "Free"
       },
       "plus": {
-        "name": "Plus",
-        "description": "Квота Cloud VM $10.00/мес (~84 vCPU-ч) · Small, Large и Ultra · BYOS/BYOK · Макс. 1 VM"
+        "name": "Plus"
       },
       "pro": {
-        "name": "Pro",
-        "description": "Квота Cloud VM $25.00/мес (~209 vCPU-ч) · Small, Large и Ultra · До 4 участников"
+        "name": "Pro"
       },
       "team": {
-        "name": "Team",
-        "description": "Квота Cloud VM $160.00/мес (~1 334 vCPU-ч) · До 20 участников"
+        "name": "Team"
       }
     },
     "errors": {

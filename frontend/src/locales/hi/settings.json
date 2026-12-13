@@ -286,20 +286,16 @@
     "viewInvoice": "इनवॉइस देखें",
     "fallbackPlans": {
       "free": {
-        "name": "Free",
-        "description": "$0.50/माह Cloud VM कोटा (Small 2 vCPU · 8 GB, $0.004/मिनट)"
+        "name": "Free"
       },
       "plus": {
-        "name": "Plus",
-        "description": "$10.00/माह Cloud VM कोटा (~84 vCPU-घंटे) · Small, Large और Ultra · BYOS/BYOK · अधिकतम 1 VM"
+        "name": "Plus"
       },
       "pro": {
-        "name": "Pro",
-        "description": "$25.00/माह Cloud VM कोटा (~209 vCPU-घंटे) · Small, Large और Ultra · 4 सदस्यों तक"
+        "name": "Pro"
       },
       "team": {
-        "name": "Team",
-        "description": "$160.00/माह Cloud VM कोटा (~1,334 vCPU-घंटे) · 20 सदस्यों तक"
+        "name": "Team"
       }
     },
     "errors": {

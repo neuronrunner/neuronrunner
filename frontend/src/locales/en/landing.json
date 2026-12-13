@@ -113,7 +113,7 @@
       "schemaName": "Pricing — Neuron Runner",
       "description": "Per-second cloud sandbox compute and subscription plans for autonomous AI agents: Free ($10 starter credit), Pro ($20), Max ($50) and Team ($200), with dedicated Linux VMs, BYOS and BYOK at 0% markup.",
       "faq1Question": "How does autonomous cloud agent compute billing work?",
-      "faq1Answer": "Each plan includes a monthly USD compute quota ($0.50 Free, $10 Plus, $25 Pro) for per-second dedicated Cloud sandboxes: Small $0.004/min, Large $0.008/min, Ultra $0.016/min included; 1.5× after the quota; $0.00 when stopped. Bring your own AI subscription (BYOS) or API keys (BYOK) at 0% platform markup.",
+      "faq1Answer": "Each plan includes a monthly USD compute quota ($0.50 Free, $10 Plus, $25 Pro) for per-second dedicated Cloud sandboxes: Small $0.004/min, Large $0.008/min, Ultra $0.024/min included; 1.5× after the quota; $0.00 when stopped. Bring your own AI subscription (BYOS) or API keys (BYOK) at 0% platform markup.",
       "faq2Question": "Can I bring my own API keys (BYOK)?",
       "faq2Answer": "Yes! On every plan—including Free—you can add your own Anthropic, OpenAI, DeepSeek, or custom provider API keys in Workspace Settings with 0% platform fee."
     }
@@ -566,7 +566,7 @@
     "mechanics": {
       "wallet": {
         "title": "Extra-Usage Wallet ($10+ Top-Up)",
-        "description": "Your plan sandbox quota is always used first; subscriptions do not add wallet cash. Top up (min <s1>$10.00</s1>, 0% fee) for extra Cloud sandbox runtime at the after-quota rate ($0.006–$0.024/min) whenever you need more."
+        "description": "Your plan sandbox quota is always used first; subscriptions do not add wallet cash. Top up (min <s1>$10.00</s1>, 0% fee) for extra Cloud sandbox runtime at the after-quota rate ($0.006–$0.036/min) whenever you need more."
       },
       "byok": {
         "title": "Bring Your Own Key (0% Fee)",
@@ -632,8 +632,8 @@
           "highlights": [
             "8 dedicated physical cores (performance-class, never throttled)",
             "32 GB memory · Persistent workspace volume (by plan)",
-            "$0.016/min included · $0.024/min after quota",
-            "Pro: ~20 hrs/mo · Max: ~57 hrs/mo · Team: ~229 hrs/mo"
+            "$0.024/min included · $0.036/min after quota",
+            "Pro: ~14 hrs/mo · Max: ~38 hrs/mo · Team: ~153 hrs/mo"
           ],
           "bestFor": "Monorepos, Rust/Go compilers & E2E suites"
         }
@@ -688,9 +688,9 @@
         {
           "feature": "Cloud Sandbox Rate (from Quota)",
           "free": "$0.004 / min*",
-          "pro": "$0.004 – $0.016 / min",
-          "max": "$0.004 – $0.016 / min",
-          "team": "$0.004 – $0.016 / min"
+          "pro": "$0.004 – $0.024 / min",
+          "max": "$0.004 – $0.024 / min",
+          "team": "$0.004 – $0.024 / min"
         },
         {
           "feature": "Included Sandbox Compute",
@@ -762,7 +762,7 @@
         },
         {
           "question": "How is Cloud Sandbox runtime billed?",
-          "answer": "Active sandboxes are metered per second. Usage first draws from your monthly plan quota at the included rate — Small $0.004/min ($0.24/hr), Large $0.008/min ($0.48/hr), Ultra $0.016/min ($0.96/hr). Once the quota is used up, extra runtime bills your wallet at 1.5×: $0.006, $0.012 and $0.024/min. Stopped sandboxes cost $0.00."
+          "answer": "Active sandboxes are metered per second. Usage first draws from your monthly plan quota at the included rate — Small $0.004/min ($0.24/hr), Large $0.008/min ($0.48/hr), Ultra $0.024/min ($1.44/hr). Once the quota is used up, extra runtime bills your wallet at 1.5×: $0.006, $0.012 and $0.036/min. Stopped sandboxes cost $0.00."
         },
         {
           "question": "How do I access Cloud Sandboxes on the Free plan?",

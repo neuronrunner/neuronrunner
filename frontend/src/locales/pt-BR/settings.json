@@ -286,20 +286,16 @@
     "viewInvoice": "Ver fatura",
     "fallbackPlans": {
       "free": {
-        "name": "Free",
-        "description": "Cota de Cloud VM de $0.50/mês (Small 2 vCPU · 8 GB a $0.004/min)"
+        "name": "Free"
       },
       "plus": {
-        "name": "Plus",
-        "description": "Cota de Cloud VM de $10.00/mês (~84 vCPU-h) · Small, Large e Ultra · BYOS/BYOK · Máx. 1 VM"
+        "name": "Plus"
       },
       "pro": {
-        "name": "Pro",
-        "description": "Cota de Cloud VM de $25.00/mês (~209 vCPU-h) · Small, Large e Ultra · Até 4 membros"
+        "name": "Pro"
       },
       "team": {
-        "name": "Team",
-        "description": "Cota de Cloud VM de $160.00/mês (~1.334 vCPU-h) · Até 20 membros"
+        "name": "Team"
       }
     },
     "errors": {
