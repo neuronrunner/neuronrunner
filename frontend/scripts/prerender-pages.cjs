@@ -105,13 +105,24 @@ function loadTsModule(filename) {
         },
       };
     }
+    if (id.startsWith("@cloud/") && cloudFrontendDir) {
+      return loadTsModule(path.join(cloudFrontendDir, id.slice("@cloud/".length)));
+    }
     if (id === "@cloud") {
       const isCloud = Boolean(cloudFrontendDir);
       return {
         __esModule: true,
         default: {
           edition: isCloud ? "cloud" : "oss",
-          routes: isCloud ? [{ path: "/pricing" }, { path: "/blog" }, { path: "/blog/:slug" }] : [],
+          routes: isCloud
+            ? [
+                { path: "/pricing" },
+                { path: "/blog" },
+                { path: "/blog/:slug" },
+                { path: "/compare" },
+                { path: "/compare/:slug" },
+              ]
+            : [],
         },
       };
     }
@@ -148,7 +159,7 @@ if (!fs.existsSync(templatePath)) {
   throw new Error(`Build template not found at ${templatePath}. Run "vite build" first.`);
 }
 
-const baseHtml = fs.readFileSync(templatePath, "utf8");
+let baseHtml = fs.readFileSync(templatePath, "utf8");
 
 // Initialize i18n in English for static SEO pre-rendering
 const i18n = loadTsModule(path.join(srcDir, "i18n/index.ts")).default;
@@ -158,6 +169,25 @@ let ARTICLES_MAP = {};
 if (DOCS_ENABLED) {
   const { getDocsIndex } = loadTsModule(path.join(srcDir, "app/docs/use-docs.ts"));
   ARTICLES_MAP = getDocsIndex("en").pages;
+}
+
+const SITE_URL = "https://neuronrunner.com";
+
+function defaultOutFiles(route) {
+  const rel = route.replace(/^\//, "");
+  return [path.join(distDir, `${rel}.html`), path.join(distDir, rel, "index.html")];
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function escapeXml(value) {
+  return escapeHtml(value).replace(/'/g, "&apos;");
 }
 
 const pages = [
@@ -193,6 +223,7 @@ const pages = [
   },
   {
     route: "/terms-of-service",
+    llmsSection: "Optional",
     entry: path.join(srcDir, "app/terms-of-service/page.tsx"),
     title: "Terms of Service & Acceptable Use Policy — Neuron Runner",
     description:
@@ -204,6 +235,7 @@ const pages = [
   },
   {
     route: "/privacy-policy",
+    llmsSection: "Optional",
     entry: path.join(srcDir, "app/privacy-policy/page.tsx"),
     title: "Privacy Policy — Neuron Runner",
     description:
@@ -260,6 +292,9 @@ for (const [slug, article] of Object.entries(ARTICLES_MAP)) {
   pages.push({
     route: `/docs/${slug}`,
     entry: path.join(srcDir, "app/docs/client.tsx"),
+    routePattern: "/docs/:slug",
+    llmsSection: "Docs",
+    markdown: `# ${article.title}\n\nURL: ${SITE_URL}/docs/${slug}\n\n${article.body}`,
     title: `${article.title} — Neuron Runner Docs`,
     description: docDescription,
     ogType: "article",
@@ -272,12 +307,13 @@ for (const [slug, article] of Object.entries(ARTICLES_MAP)) {
 }
 
 // Add blog index + every blog post when building the Cloud overlay.
-const BLOG_POSTS_FOR_SITEMAP = [];
 if (cloudFrontendDir && fs.existsSync(path.join(cloudFrontendDir, "app/blog/page.tsx"))) {
   const { BLOG_POSTS = [] } = loadTsModule(path.join(cloudFrontendDir, "app/blog/blog-loader.ts"));
   pages.push({
     route: "/blog",
     entry: path.join(cloudFrontendDir, "app/blog/page.tsx"),
+    lastmod: BLOG_POSTS.map((post) => post.date).sort().pop(),
+    llmsSection: "Blog",
     title: "Blog — Neuron Runner",
     description:
       "Engineering notes, sandboxing lessons, and practical guides for BYOS, BYOK, and open-source AI coding agent workflows.",
@@ -288,7 +324,6 @@ if (cloudFrontendDir && fs.existsSync(path.join(cloudFrontendDir, "app/blog/page
   });
 
   for (const post of BLOG_POSTS) {
-    BLOG_POSTS_FOR_SITEMAP.push(post);
     const postUrl = `https://neuronrunner.com/blog/${post.slug}`;
     const postSchema = {
       "@context": "https://schema.org",
@@ -319,6 +354,10 @@ if (cloudFrontendDir && fs.existsSync(path.join(cloudFrontendDir, "app/blog/page
     pages.push({
       route: `/blog/${post.slug}`,
       entry: path.join(cloudFrontendDir, "app/blog/post-page.tsx"),
+      routePattern: "/blog/:slug",
+      lastmod: post.date,
+      llmsSection: "Blog",
+      markdown: `# ${post.title}\n\nURL: ${postUrl}\nPublished: ${post.date}\n\n${post.content}`,
       title: `${post.title} — Neuron Runner Blog`,
       description: post.description,
       ogType: "article",
@@ -334,7 +373,25 @@ if (cloudFrontendDir && fs.existsSync(path.join(cloudFrontendDir, "app/blog/page
   }
 }
 
+// Cloud-only pages (pricing, comparisons) and site-wide SEO data from the overlay.
+let cloudSeo = null;
+const cloudSeoModule = cloudFrontendDir ? path.join(cloudFrontendDir, "seo/prerender-pages.ts") : null;
+if (cloudSeoModule && fs.existsSync(cloudSeoModule)) {
+  cloudSeo = loadTsModule(cloudSeoModule);
+  const t = i18n.getFixedT("en", "landing");
+  for (const page of cloudSeo.getPrerenderPages({ t })) {
+    pages.push({ ...page, entry: path.join(cloudFrontendDir, page.entry), outFiles: defaultOutFiles(page.route) });
+  }
+  if (cloudSeo.softwareOffers) {
+    // index.html ships the OSS default (free); the hosted edition lists its real plans.
+    baseHtml = baseHtml.replace(/"offers":\s*\{[^{}]*\}/, () =>
+      `"offers": ${JSON.stringify(cloudSeo.softwareOffers, null, 2).replace(/\n/g, "\n          ")}`
+    );
+  }
+}
+
 console.log(`Starting SEO pre-rendering for ${pages.length} public routes...`);
+const renderedPages = [];
 
 let successCount = 0;
 for (const page of pages) {
@@ -344,78 +401,77 @@ for (const page of pages) {
       React.createElement(
         MemoryRouter,
         { initialEntries: [page.route] },
-        page.route.startsWith("/docs/")
+        page.routePattern
           ? // Route wrapper so useParams() sees the page's slug.
             React.createElement(
               Routes,
               null,
-              React.createElement(Route, { path: "/docs/:slug", element: React.createElement(Component) })
+              React.createElement(Route, { path: page.routePattern, element: React.createElement(Component) })
             )
-          : page.route.startsWith("/blog/")
-            ? React.createElement(
-                Routes,
-                null,
-                React.createElement(Route, { path: "/blog/:slug", element: React.createElement(Component) })
-              )
-            : React.createElement(Component)
+          : React.createElement(Component)
       )
     );
 
-    const canonicalUrl = `https://neuronrunner.com${page.route === "/" ? "" : page.route}/`;
+    // No trailing slash, except the root: matches the sitemap, the client-side SEO
+    // component and nginx, which 301s "/path/" to "/path".
+    const canonicalUrl = `${SITE_URL}${page.route}`;
+    const title = escapeHtml(page.title);
+    const description = escapeHtml(page.description);
 
     let html = baseHtml
-      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${page.title}</title>`)
+      .replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${title}</title>`)
       .replace(
         /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
-        `<meta name="description" content="${page.description}" />`
+        () => `<meta name="description" content="${description}" />`
       )
       .replace(
         /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i,
-        `<link rel="canonical" href="${canonicalUrl}" />`
+        () => `<link rel="canonical" href="${canonicalUrl}" />`
       )
       .replace(
         /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
-        `<meta property="og:title" content="${page.title}" />`
+        () => `<meta property="og:title" content="${title}" />`
       )
       .replace(
         /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
-        `<meta property="og:description" content="${page.description}" />`
+        () => `<meta property="og:description" content="${description}" />`
       )
       .replace(
         /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
-        `<meta property="og:url" content="${canonicalUrl}" />`
+        () => `<meta property="og:url" content="${canonicalUrl}" />`
       )
       .replace(
         /<meta\s+property="og:type"\s+content="[^"]*"\s*\/?>/i,
-        `<meta property="og:type" content="${page.ogType || "website"}" />`
+        () => `<meta property="og:type" content="${page.ogType || "website"}" />`
       )
       .replace(
         /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
-        `<meta name="twitter:title" content="${page.title}" />`
+        () => `<meta name="twitter:title" content="${title}" />`
       )
       .replace(
         /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
-        `<meta name="twitter:description" content="${page.description}" />`
+        () => `<meta name="twitter:description" content="${description}" />`
       );
 
     if (page.ogImage) {
       html = html
         .replace(
           /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
-          `<meta property="og:image" content="${page.ogImage}" />`
+          () => `<meta property="og:image" content="${page.ogImage}" />`
         )
         .replace(
           /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
-          `<meta name="twitter:image" content="${page.ogImage}" />`
+          () => `<meta name="twitter:image" content="${page.ogImage}" />`
         );
     }
 
     if (page.jsonLd) {
-      const jsonLdTag = `\n    <script type="application/ld+json">\n    ${JSON.stringify(page.jsonLd, null, 2)}\n    </script>\n  </head>`;
-      html = html.replace("</head>", jsonLdTag);
+      const json = JSON.stringify(page.jsonLd, null, 2).replace(/</g, "\\u003c");
+      const jsonLdTag = `\n    <script type="application/ld+json">\n    ${json}\n    </script>\n  </head>`;
+      html = html.replace("</head>", () => jsonLdTag);
     }
 
-    html = html.replace('<div id="root"></div>', `<div id="root">${markup}</div>`);
+    html = html.replace('<div id="root"></div>', () => `<div id="root">${markup}</div>`);
 
     for (const outFile of page.outFiles) {
       fs.mkdirSync(path.dirname(outFile), { recursive: true });
@@ -423,6 +479,7 @@ for (const page of pages) {
     }
 
     successCount++;
+    renderedPages.push(page);
     console.log(`✓ Pre-rendered ${page.route} (${(markup.length / 1024).toFixed(1)} KB)`);
   } catch (err) {
     console.error(`✗ Failed to pre-render ${page.route}:`, err.message);
@@ -431,37 +488,56 @@ for (const page of pages) {
 
 console.log(`Successfully pre-rendered ${successCount}/${pages.length} pages for production SEO!`);
 
-if (BLOG_POSTS_FOR_SITEMAP.length > 0) {
-  const sitemapPath = path.join(distDir, "sitemap.xml");
-  if (fs.existsSync(sitemapPath)) {
-    let sitemap = fs.readFileSync(sitemapPath, "utf8");
-    const blogEntries = [
-      `  <!-- Blog -->`,
-      `  <url>\n    <loc>https://neuronrunner.com/blog</loc>\n    <lastmod>${BLOG_POSTS_FOR_SITEMAP[0].date}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`,
-      ...BLOG_POSTS_FOR_SITEMAP.map(
-        (post) =>
-          `  <url>\n    <loc>https://neuronrunner.com/blog/${post.slug}</loc>\n    <lastmod>${post.date}</lastmod>\n    <changefreq>monthly</changefreq>\n    <priority>0.8</priority>\n  </url>`,
-      ),
-    ].join("\n");
-    if (!sitemap.includes("https://neuronrunner.com/blog</loc>")) {
-      sitemap = sitemap.replace("</urlset>", `${blogEntries}\n</urlset>`);
-      fs.writeFileSync(sitemapPath, sitemap, "utf8");
-    }
+// sitemap.xml is generated from the pages that were actually pre-rendered, so
+// every public route (blog posts, comparisons, docs when enabled) is listed
+// with one URL form and, where known, its real last-modified date.
+{
+  const entries = renderedPages.map((page) => {
+    const lines = [`    <loc>${escapeXml(`${SITE_URL}${page.route}`)}</loc>`];
+    if (page.lastmod) lines.push(`    <lastmod>${escapeXml(page.lastmod)}</lastmod>`);
+    return `  <url>\n${lines.join("\n")}\n  </url>`;
+  });
+  const sitemap = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries.join("\n")}\n</urlset>\n`;
+  fs.writeFileSync(path.join(distDir, "sitemap.xml"), sitemap, "utf8");
+  console.log(`Wrote sitemap.xml with ${entries.length} URLs.`);
+}
+
+// llms.txt (https://llmstxt.org): a Markdown map of the site for AI assistants,
+// plus llms-full.txt with the full text of pages that have a Markdown body.
+{
+  const summary = cloudSeo?.llmsSummary || {
+    title: "Neuron Runner",
+    summary:
+      "Neuron Runner is an open-source, self-hostable workspace for AI coding agents with isolated sandboxes, a browser terminal, an editor, Git/GitHub pull requests, BYOK and MCP support.",
+    details: ["Source code (AGPL-3.0): https://github.com/neuronrunner/neuronrunner"],
+  };
+  const sectionOrder = ["Product", "Comparisons", "Docs", "Blog", "Optional"];
+  const sections = new Map(sectionOrder.map((name) => [name, []]));
+  for (const page of renderedPages) {
+    const name = page.llmsSection || "Product";
+    if (!sections.has(name)) sections.set(name, []);
+    const label = page.title.replace(/\s+—\s+Neuron Runner.*$/, "");
+    sections.get(name).push(`- [${label}](${SITE_URL}${page.route}): ${page.description}`);
   }
+  const header = [`# ${summary.title}`, "", `> ${summary.summary}`, "", ...summary.details.map((line) => `- ${line}`)];
+  const llms = [...header];
+  for (const [name, items] of sections) {
+    if (items.length) llms.push("", `## ${name}`, "", ...items);
+  }
+  fs.writeFileSync(path.join(distDir, "llms.txt"), `${llms.join("\n")}\n`, "utf8");
+
+  const full = [...header];
+  for (const page of renderedPages) {
+    if (page.markdown) full.push("", "---", "", page.markdown.trim());
+  }
+  fs.writeFileSync(path.join(distDir, "llms-full.txt"), `${full.join("\n")}\n`, "utf8");
+  console.log("Wrote llms.txt and llms-full.txt.");
 }
 
 if (!DOCS_ENABLED) {
   // Keep the docs source intact for the CLI launch, but keep docs out of the
-  // deployed build: no sitemap entries, no crawling, and redirect direct hits.
-  const sitemapPath = path.join(distDir, "sitemap.xml");
-  if (fs.existsSync(sitemapPath)) {
-    const sitemap = fs.readFileSync(sitemapPath, "utf8")
-      .replace(/\s*<!-- Documentation Overview -->/g, "")
-      .replace(/\s*<!-- Documentation Articles -->/g, "")
-      .replace(/\s*<url>\s*<loc>https:\/\/neuronrunner\.com\/docs[^<]*<\/loc>[\s\S]*?<\/url>/g, "");
-    fs.writeFileSync(sitemapPath, sitemap);
-  }
-
+  // deployed build: no crawling and redirect direct hits. (They are never
+  // pre-rendered, so the generated sitemap and llms.txt already omit them.)
   const robotsPath = path.join(distDir, "robots.txt");
   if (fs.existsSync(robotsPath)) {
     let robots = fs.readFileSync(robotsPath, "utf8");
@@ -478,5 +554,5 @@ if (!DOCS_ENABLED) {
     fs.writeFileSync(redirectsPath, redirects);
   }
 
-  console.log("Docs are disabled: removed docs pages from sitemap, added robots rules and redirects.");
+  console.log("Docs are disabled: added robots rules and redirects.");
 }

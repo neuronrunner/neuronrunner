@@ -111,7 +111,7 @@
     "pricing": {
       "title": "Pricing & Compute Plans",
       "schemaName": "Pricing — Neuron Runner",
-      "description": "Transparent per-second cloud compute and subscription plans for autonomous AI agents. Free, Plus ($10) and Pro ($25) tiers with dedicated Linux sandboxes, BYOS and BYOK support.",
+      "description": "Per-second cloud sandbox compute and subscription plans for autonomous AI agents: Free ($10 starter credit), Pro ($20), Max ($50) and Team ($200), with dedicated Linux VMs, BYOS and BYOK at 0% markup.",
       "faq1Question": "How does autonomous cloud agent compute billing work?",
       "faq1Answer": "Each plan includes a monthly USD compute quota ($0.50 Free, $10 Plus, $25 Pro) for per-second dedicated Cloud sandboxes: Small $0.004/min, Large $0.008/min, Ultra $0.016/min included; 1.5× after the quota; $0.00 when stopped. Bring your own AI subscription (BYOS) or API keys (BYOK) at 0% platform markup.",
       "faq2Question": "Can I bring my own API keys (BYOK)?",
