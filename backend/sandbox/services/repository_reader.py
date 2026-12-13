@@ -290,6 +290,8 @@ def read(root: Path, operation: str, workspace_path: str = "/workspace", file: s
         return describe(path, root)
     if not is_repository(path, root):
         raise RepositoryUnavailable()
+    if operation == "describe":
+        return describe(path, root)
     if operation == "history":
         return read_history(path, data)
     if operation in {"stage", "unstage"}:

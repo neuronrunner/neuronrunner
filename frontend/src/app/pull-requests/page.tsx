@@ -130,7 +130,7 @@ const MERGE_STATE_LABELS = {
 export default function PullRequestsPage() {
   const { t } = useTranslation("git");
   useCloseRightPanelOnMount();
-  const browser = useWorkspaceRepositories();
+  const browser = useWorkspaceRepositories({ scope: "workspace" });
   const removeRepository = browser.removeRepository;
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -600,14 +600,14 @@ export default function PullRequestsPage() {
                             </div>
 
                             {filter === "open" && (
-                              <div className="inline-flex gap-0.5 rounded-lg border border-border bg-muted/30 p-1">
+                              <div className="inline-flex gap-1 rounded-lg border border-border bg-muted/40 p-1">
                                 {(["all", "ready", "draft"] as const).map((df) => (
                                   <button
                                     key={df}
                                     type="button"
                                     onClick={() => setDraftFilter(df)}
                                     className={cn(
-                                      "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
+                                      "inline-flex items-center rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
                                       draftFilter === df
                                         ? "bg-card text-foreground shadow-sm"
                                         : "text-muted-foreground hover:text-foreground"

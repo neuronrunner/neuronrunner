@@ -271,6 +271,19 @@ class RepositoryBrowserTests(TestCase):
             response.status_code = 403
             self.assertEqual(self.get("github/pull-requests").status_code, 502)
 
+    def test_pull_request_repo_lookup_is_light_and_cached(self):
+        self.git("remote", "add", "origin", "https://github.com/acme/app.git")
+        response = MagicMock(status_code=200, links={})
+        response.json.return_value = []
+        from sandbox.services import repository_browser
+        with patch("sandbox.repository_views.requests.get", return_value=response), patch(
+            "sandbox.repository_views.read_repository", wraps=repository_browser.read_repository
+        ) as reader:
+            self.assertEqual(self.get("github/pull-requests").json()["repository"], "acme/app")
+            self.assertEqual(self.get("github/pull-requests", state="closed").json()["repository"], "acme/app")
+        # One cheap remote lookup, not a full git status per request.
+        self.assertEqual([call.args[1] for call in reader.call_args_list], ["describe"])
+
     def test_no_remote_and_invalid_filter_do_not_call_github(self):
         with patch("sandbox.repository_views.requests.get") as github:
             self.assertEqual(self.get("github/pull-requests").json()["pull_requests"], [])
