@@ -286,20 +286,16 @@
     "viewInvoice": "Voir la facture",
     "fallbackPlans": {
       "free": {
-        "name": "Free",
-        "description": "Quota Cloud VM de $0.50/mois (Small 2 vCPU · 8 Go à $0.004/min)"
+        "name": "Free"
       },
       "plus": {
-        "name": "Plus",
-        "description": "Quota Cloud VM de $10.00/mois (~84 vCPU-h) · Small, Large et Ultra · BYOS/BYOK · 1 VM max."
+        "name": "Plus"
       },
       "pro": {
-        "name": "Pro",
-        "description": "Quota Cloud VM de $25.00/mois (~209 vCPU-h) · Small, Large et Ultra · Jusqu'à 4 membres"
+        "name": "Pro"
       },
       "team": {
-        "name": "Team",
-        "description": "Quota Cloud VM de $160.00/mois (~1 334 vCPU-h) · Jusqu'à 20 membres"
+        "name": "Team"
       }
     },
     "errors": {

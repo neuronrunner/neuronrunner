@@ -3,7 +3,12 @@ title: Local Development
 description: Run the backend and frontend from source with hot reload.
 ---
 
-Use this setup when you work on Neuron Runner itself. You still need Docker for sandboxes, and Redis for Channels.
+Use this setup when you work on Neuron Runner itself. You still need Docker for sandboxes, PostgreSQL for the database and Redis for Channels. `backend/.env.example` expects them on `localhost:5432` (user and password `postgres`, database `neuronrunner`) and `localhost:6379`:
+
+```bash
+docker run -d --name nr-postgres -p 5432:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=neuronrunner pgvector/pgvector:pg16
+docker run -d --name nr-redis -p 6379:6379 redis:7-alpine
+```
 
 ## Backend
 
