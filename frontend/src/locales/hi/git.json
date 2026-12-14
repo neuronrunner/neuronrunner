@@ -714,5 +714,56 @@
     "connectSuccessDescription": "Your GitLab account is now linked.",
     "disconnectSuccessTitle": "GitLab disconnected",
     "disconnectSuccessDescription": "@{{login}} was removed from your account."
+  },
+  "aiLaunch": {
+    "issueTarget": "Issue #{{number}}",
+    "prTarget": "PR #{{number}}",
+    "title": {
+      "issue-solve": "{{target}} को AI से हल करें",
+      "issue-review": "AI समीक्षा · {{target}}",
+      "pr-review": "AI समीक्षा · {{target}}",
+      "pr-fix": "{{target}} को AI से ठीक करें",
+      "pr-fix-ci": "विफल CI ठीक करें · {{target}}"
+    },
+    "subtitle": {
+      "issue-solve": "एजेंट अपनी ब्रांच पर सुधार लागू करता है, उसे पुश करता है और एक पुल रिक्वेस्ट खोलता है।",
+      "issue-review": "एजेंट issue का विश्लेषण करता है और निष्कर्ष टिप्पणी के रूप में पोस्ट करता है। कोई फ़ाइल नहीं बदली जाती।",
+      "pr-review": "एजेंट बदलावों की समीक्षा करता है और पुल रिक्वेस्ट पर समीक्षा प्रकाशित करता है। कोई फ़ाइल नहीं बदली जाती।",
+      "pr-fix": "एजेंट फ़ीडबैक और बग ठीक करता है, फिर सुधार पुल रिक्वेस्ट ब्रांच पर पुश करता है।",
+      "pr-fix-ci": "एजेंट विफल चेक का निदान करता है और सुधार पुल रिक्वेस्ट ब्रांच पर पुश करता है।"
+    },
+    "agent": "एजेंट",
+    "model": "मॉडल",
+    "instructions": "अतिरिक्त निर्देश",
+    "optional": "(वैकल्पिक)",
+    "modelCount_one": "{{count}} मॉडल",
+    "modelCount_other": "{{count}} मॉडल",
+    "notConnected": "कनेक्ट नहीं है",
+    "noAgents": "जो एजेंट कनेक्ट नहीं हैं उन्हें चैट कंपोज़र के एजेंट मेनू से सेट करें।",
+    "pickAgentFirst": "मॉडल देखने के लिए एक एजेंट चुनें।",
+    "free": "मुफ़्त",
+    "reasoning": "रीज़निंग",
+    "instructionsPlaceholderReview": "जैसे: सुरक्षा और एरर हैंडलिंग पर ध्यान दें, संक्षेप में…",
+    "instructionsPlaceholderWork": "जैसे: पब्लिक API न बदलें, एज केस के लिए टेस्ट जोड़ें…",
+    "backgroundNote": "चैट खोले बिना बैकग्राउंड में चलता है। प्रगति इस पेज के नीचे दिखती है।",
+    "cancel": "रद्द करें",
+    "close": "बंद करें",
+    "startReview": "समीक्षा शुरू करें",
+    "startAgent": "एजेंट शुरू करें",
+    "bar": {
+      "working": "एजेंट {{target}} पर काम कर रहा है",
+      "reviewing": "एजेंट {{target}} की समीक्षा कर रहा है",
+      "workDone": "एजेंट ने {{target}} पूरा किया",
+      "reviewDone": "{{target}} की समीक्षा तैयार है",
+      "failed": "{{target}} पर एजेंट रन विफल रहा",
+      "stopped": "{{target}} पर एजेंट रोका गया",
+      "starting": "एजेंट शुरू हो रहा है…",
+      "thinking": "सोच रहा है…",
+      "readingCode": "कोड पढ़ रहा है…",
+      "workDoneHint": "बदलाव पुश कर दिए गए — विवरण issue / पुल रिक्वेस्ट में देखें।",
+      "reviewDoneHint": "टिप्पणी के रूप में पोस्ट किया गया।",
+      "details": "विवरण",
+      "stop": "रोकें"
+    }
   }
 }

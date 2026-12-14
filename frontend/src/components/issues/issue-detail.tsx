@@ -24,7 +24,8 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { toaster } from "@/components/ui/toaster";
-import { AIResolutionStudio, type AIStudioMode } from "@/components/git/ai-resolution-studio";
+import { AIAgentLaunchDialog, type AIAgentLaunchChoice } from "@/components/git/ai-agent-launch-dialog";
+import { AIAgentStatusBar } from "@/components/git/ai-agent-status-bar";
 import { RepositoryLoading, RepositoryTimestamp } from "@/components/git/repository-ui";
 import {
   EnvironmentChip,
@@ -38,6 +39,7 @@ import {
 } from "@/components/issues/issue-ui";
 import {
   addIssueComment,
+  assignIssueAgent,
   deleteIssue,
   deleteIssueComment,
   getIssue,
@@ -58,12 +60,13 @@ import {
   type UpdateIssueInput,
 } from "@/lib/issues-api";
 import { useRouter } from "@/lib/navigation";
-import { launchIssueAgent } from "@/stores/issue-agent";
+import { buildIssueAgentPrompt, issueBranchName } from "@/lib/issue-prompt";
 import useChatStore from "@/stores/chat";
 import useGitAISessionsStore, {
   buildGitAISessionKey,
   isGitAISessionActiveStatus,
   launchGitAISession,
+  type AIStudioMode,
 } from "@/stores/git-ai-sessions";
 import type { IProject } from "@/stores/sandbox-projects";
 import useWorkspaceTabsStore from "@/stores/workspace-tabs";
@@ -119,7 +122,7 @@ export function IssueDetail({
   const [draftBody, setDraftBody] = useState("");
   const [saving, setSaving] = useState(false);
   const [labelDraft, setLabelDraft] = useState("");
-  const [launching, setLaunching] = useState(false);
+  const [launchMode, setLaunchMode] = useState<AIStudioMode | null>(null);
   const [syncingExternal, setSyncingExternal] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [members, setMembers] = useState<IssueMember[]>([]);
@@ -127,7 +130,6 @@ export function IssueDetail({
 
   const sessionKey = buildGitAISessionKey("issue", repoKey, number);
   const aiSession = useGitAISessionsStore((state) => state.sessions[sessionKey]);
-  const studioOpen = Boolean(aiSession?.studioOpen);
   const activeMode = aiSession?.mode || null;
   const isGeneratingAi = isGitAISessionActiveStatus(aiSession?.status);
 
@@ -302,70 +304,83 @@ export function IssueDetail({
     }
   };
 
-  const buildIssuePrompt = (mode: AIStudioMode) => {
+  const repoBacked = Boolean(environment.repo_full_name || environment.repo_url);
+  const workBranch = issue ? issue.branch || issueBranchName(issue) : "";
+
+  const buildIssuePrompt = (mode: AIStudioMode, extra: string) => {
     if (!issue) return "";
-    const commentsContext =
-      comments.length > 0
-        ? "\n\n**Comments & Context:**\n" +
-          comments
-            .slice(0, 12)
-            .map((c) => `> **${c.author}**: ${c.body.replace(/\n/g, "\n> ")}`)
-            .join("\n\n")
-        : "";
+    const closesRef = issue.external?.id ? `#${issue.external.id}` : `#${issue.number}`;
+    const extraBlock = extra ? `\n\n## Additional instructions from the user\n${extra}` : "";
     if (mode === "issue-review") {
+      const commentsContext =
+        comments.length > 0
+          ? "\n\n## Discussion\n" +
+            comments
+              .filter((c) => c.author_type !== "system")
+              .slice(-12)
+              .map((c) => `> **${c.author}**: ${c.body.replace(/\n/g, "\n> ")}`)
+              .join("\n\n")
+          : "";
       return (
-        `Please analyze Issue #${issue.number} (${issue.title}) in \`${repoPath}\` (${repoName}):\n\n` +
-        `**Description:**\n${issue.body || "No description provided."}` +
+        `Review issue #${issue.number} (${issue.title}) in \`${repoPath}\` (${repoName}).\n\n` +
+        `## Description\n${issue.body || "No description provided."}` +
         commentsContext +
-        `\n\nInspect the relevant files in \`${repoPath}\` and provide:\n1. Root-cause or architectural analysis\n2. Files and functions involved\n3. Recommended implementation plan (without modifying files yet).`
+        `\n\n## Instructions\n` +
+        `- Inspect the relevant code. Do not modify any files, commit or push.\n` +
+        `- Write an analysis with: 1) root cause / architectural analysis, 2) files and functions involved, ` +
+        `3) a recommended implementation plan.\n` +
+        `- When done, post that analysis as a comment on issue #${issue.number} with the issue_comment tool, ` +
+        `and give the same analysis as your final answer.` +
+        extraBlock
       );
     }
     return (
-      `Please solve Issue #${issue.number} (${issue.title}) in \`${repoPath}\` (${repoName}):\n\n` +
-      `**Description:**\n${issue.body || "No description provided."}` +
-      commentsContext +
-      `\n\nInspect the codebase in \`${repoPath}\`, implement a clean and complete solution directly in the files, run tests to verify everything passes, and summarize your changes.`
+      buildIssueAgentPrompt(issue, comments, {
+        branch: repoBacked ? workBranch : null,
+        environmentName: environment.display_name || environment.slug,
+      }) +
+      (repoBacked
+        ? `\n- After pushing, open a pull request from \`${workBranch}\` into \`${environment.default_branch || "main"}\` ` +
+          `(e.g. with \`gh pr create\`) whose description contains "Closes ${closesRef}", unless one already exists.`
+        : "") +
+      "\n- Finish with a short summary of what you changed as your final answer." +
+      extraBlock
     );
   };
 
-  const slugBranch = useMemo(() => {
-    if (!issue) return "fix/issue";
-    if (issue.branch) return issue.branch;
-    const slug = issue.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 36);
-    return `issue-${issue.number}${slug ? `-${slug}` : ""}`;
-  }, [issue]);
-
-  const startIssueAISession = (mode: AIStudioMode, forceRerun = false) => {
+  const startIssueAgent = async (mode: AIStudioMode, choice: AIAgentLaunchChoice) => {
     if (!issue) return;
-    if (!forceRerun && aiSession && aiSession.mode === mode) {
-      if (isGitAISessionActiveStatus(aiSession.status) || !aiSession.studioOpen) {
-        useGitAISessionsStore.getState().setStudioOpen(sessionKey, true);
-        return;
-      }
+    const solving = mode === "issue-solve";
+    if (solving && issue.status === "todo") {
+      void applyUpdate({ status: "in_progress", ...(repoBacked ? { branch: workBranch } : {}) });
     }
-    if (mode === "issue-solve" && issue.status === "todo") {
-      void applyUpdate({ status: "in_progress", branch: slugBranch });
-    }
-    const closesRef = issue.external?.id ? `#${issue.external.id}` : `#${issue.number}`;
     void launchGitAISession({
       kind: "issue",
       repoKey,
       number: issue.number,
       title: issue.title,
       mode,
-      vmUuid: environmentId,
-      repoPath,
-      initialPrompt: buildIssuePrompt(mode),
-      targetBranch: slugBranch,
-      createBranchIfMissing: true,
-      baseBranch: environment.default_branch || "main",
-      defaultCommitMessage: `fix: ${issue.title} (${closesRef})`,
-      defaultPrTitle: issue.title,
-      defaultPrBodyPrefix: `Closes ${closesRef}`,
+      projectUuid: environmentId,
+      prompt: buildIssuePrompt(mode, choice.instructions),
+      model: choice.model,
+      agentLabel: choice.agentLabel,
+      modelLabel: choice.modelLabel,
+      ...(solving && repoBacked ? { branch: workBranch, branchCreate: !issue.branch } : {}),
+      onConversation: solving
+        ? (conversationId) => {
+            // Link the run to the issue so the tracker shows the agent and its comments.
+            assignIssueAgent(environmentId, issue.number, {
+              conversation_id: conversationId,
+              ...(repoBacked ? { branch: workBranch } : {}),
+            })
+              .then((updated) => {
+                if (!mounted.current) return;
+                setIssue(updated);
+                onChanged();
+              })
+              .catch(() => {});
+          }
+        : undefined,
     });
   };
 
@@ -375,27 +390,6 @@ export function IssueDetail({
     useWorkspaceTabsStore.getState().openChatTab(conversationId, issue?.title, "left");
     void store.switchConversation(conversationId);
     router.push(`/chat/${conversationId}`);
-  };
-
-  const assignToAgent = async () => {
-    if (!issue || launching) return;
-    setLaunching(true);
-    try {
-      const result = await launchIssueAgent({ issue, comments, environment });
-      if (!mounted.current) return;
-      setIssue(result.issue);
-      onChanged();
-      void loadComments(undefined, true);
-      toaster.create({ title: t("issues.agentStarted", { number: issue.number }), type: "success" });
-    } catch (err) {
-      toaster.create({
-        title: t("issues.agentStartFailed"),
-        description: issuesError(err, err instanceof Error ? err.message : undefined),
-        type: "error",
-      });
-    } finally {
-      if (mounted.current) setLaunching(false);
-    }
   };
 
   const unassignAgent = async () => {
@@ -466,8 +460,8 @@ export function IssueDetail({
           <Button
             variant="outline"
             size="sm"
-            onClick={() => startIssueAISession("issue-review")}
-            disabled={isGeneratingAi && activeMode === "issue-review" && studioOpen}
+            onClick={() => setLaunchMode("issue-review")}
+            disabled={isGeneratingAi}
             className="gap-1.5 border-indigo-500/30 bg-indigo-500/5 text-xs font-medium text-indigo-600 hover:bg-indigo-500/15 dark:text-indigo-400"
           >
             {isGeneratingAi && activeMode === "issue-review" ? (
@@ -484,8 +478,8 @@ export function IssueDetail({
 
           <Button
             size="sm"
-            onClick={() => startIssueAISession("issue-solve")}
-            disabled={isGeneratingAi && activeMode === "issue-solve" && studioOpen}
+            onClick={() => setLaunchMode("issue-solve")}
+            disabled={isGeneratingAi}
             className="gap-1.5 bg-gradient-to-r from-indigo-500 to-purple-600 text-xs text-white shadow-xs hover:from-indigo-600 hover:to-purple-700"
           >
             {isGeneratingAi && activeMode === "issue-solve" ? (
@@ -523,35 +517,15 @@ export function IssueDetail({
         </div>
       </div>
 
-      {/* Embedded Live AI Resolution Studio (Diff inspector + 1-click Commit, Push & Open PR) */}
-      {studioOpen && aiSession && (
-        <AIResolutionStudio
-          key={sessionKey}
-          sessionKey={sessionKey}
-          mode={aiSession.mode}
-          vmUuid={environmentId}
-          repoPath={repoPath}
-          repoName={repoName}
-          initialPrompt={aiSession.initialPrompt}
-          targetBranch={slugBranch}
-          createBranchIfMissing
-          baseBranch={environment.default_branch || "main"}
-          defaultCommitMessage={aiSession.defaultCommitMessage}
-          defaultPrTitle={issue.title}
-          defaultPrBodyPrefix={`Closes #${issue.external?.id || issue.number}`}
-          issueNumber={issue.number}
-          onClose={() => useGitAISessionsStore.getState().setStudioOpen(sessionKey, false)}
-          onRerun={() => startIssueAISession(aiSession.mode, true)}
-          onPrCreated={(pr, branch) => {
-            void applyUpdate({
-              pr_number: pr.number,
-              pr_url: pr.url,
-              branch,
-              status: "in_review",
-            });
-          }}
-        />
-      )}
+      <AIAgentLaunchDialog
+        open={launchMode !== null}
+        onOpenChange={(open) => !open && setLaunchMode(null)}
+        mode={launchMode || "issue-solve"}
+        targetLabel={t("aiLaunch.issueTarget", { number: issue.number })}
+        targetTitle={issue.title}
+        branch={launchMode === "issue-solve" && repoBacked ? workBranch : undefined}
+        onStart={(choice) => startIssueAgent(launchMode || "issue-solve", choice)}
+      />
 
       <div className="overflow-hidden rounded-xl border border-border bg-card">
         <div className="space-y-4 border-b border-border bg-muted/20 p-5 sm:p-6">
@@ -1039,13 +1013,12 @@ export function IssueDetail({
               ) : (
                 <Button
                   size="sm"
-                  loading={launching}
-                  disabled={launching || issue.state === "closed"}
-                  onClick={() => void assignToAgent()}
+                  disabled={isGeneratingAi || issue.state === "closed"}
+                  onClick={() => setLaunchMode("issue-solve")}
                   className="w-full gap-1.5 text-xs"
                 >
                   <LuSparkles className="h-3.5 w-3.5" />
-                  {launching ? t("issues.assigningAgent") : t("issues.assignAgent")}
+                  {t("issues.assignAgent")}
                 </Button>
               )}
               {!issue.assigned_to_agent && issue.state === "closed" && (
@@ -1106,6 +1079,16 @@ export function IssueDetail({
           </div>
         </div>
       </div>
+
+      <AIAgentStatusBar
+        sessionKey={sessionKey}
+        repoKey={repoKey}
+        onFinished={() => {
+          void loadIssue();
+          void loadComments(undefined, true);
+          onChanged();
+        }}
+      />
     </div>
   );
 }

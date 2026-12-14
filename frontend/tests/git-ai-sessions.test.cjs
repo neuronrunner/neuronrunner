@@ -39,42 +39,15 @@ const t = (key, vars = {}) => {
   return value.replace(/\{\{(\w+)\}\}/g, (_, name) => String(vars[name] ?? ""));
 };
 
-const chatListeners = new Set();
-const chatState = {
-  conversationId: null,
-  activeRequestId: null,
-  isStreaming: false,
-  error: null,
-  setChatMode: () => {},
-  reset: () => {
-    chatState.conversationId = null;
-    chatState.activeRequestId = null;
-    chatState.isStreaming = false;
-    chatState.error = null;
-    chatListeners.forEach((fn) => fn(chatState));
-  },
-  sendMessage: async () => chatState.conversationId,
-  cancelGeneration: async () => {
-    chatState.isStreaming = false;
-    chatState.activeRequestId = null;
-    chatListeners.forEach((fn) => fn(chatState));
+// Captured realtime subscriptions, so tests can drive a run to its end.
+const subscriptions = [];
+const requestStreamMock = {
+  subscribeToRequest: (options) => {
+    const sub = { options, closed: false, close: () => { sub.closed = true; }, requestSync: () => {} };
+    subscriptions.push(sub);
+    return sub;
   },
 };
-
-const mockChatStore = Object.assign(
-  (selector) => selector(chatState),
-  {
-    getState: () => chatState,
-    setState: (patch) => {
-      Object.assign(chatState, typeof patch === "function" ? patch(chatState) : patch);
-      chatListeners.forEach((fn) => fn(chatState));
-    },
-    subscribe: (listener) => {
-      chatListeners.add(listener);
-      return () => chatListeners.delete(listener);
-    },
-  }
-);
 
 let axiosResponses = new Map();
 let cancelRequests = [];
@@ -109,9 +82,30 @@ function loadTs(relPath, extraMocks = {}) {
         },
       };
     }
-    if (id === "@/stores/chat") {
-      return { __esModule: true, default: mockChatStore };
+    if (id === "@cloud") {
+      return { __esModule: true, default: { runtimeBridge: { getSelectedRuntimeUuid: () => null } } };
     }
+    if (id === "@/lib/request-stream") return requestStreamMock;
+    if (id === "@/components/chat/normalize-tool-calls") {
+      return {
+        mergeRequestUpdateMessage: (prev, data) => ({
+          role: "assistant",
+          content: data?.partial_content ?? prev?.content ?? "",
+          tool_calls: data?.tool_calls ?? prev?.tool_calls ?? [],
+          phases: data?.phases ?? prev?.phases ?? [],
+        }),
+        applyRequestStreamDelta: (prev, delta) => ({
+          message: {
+            role: "assistant",
+            content: (prev?.content || "") + (delta?.content || ""),
+            tool_calls: delta?.tool_calls ?? prev?.tool_calls ?? [],
+            phases: prev?.phases ?? [],
+          },
+          needsSync: false,
+        }),
+      };
+    }
+    if (id === "@/components/chat/tool-status") return { formatToolName: (name) => name };
     if (id === "@/i18n") {
       return { __esModule: true, default: { t } };
     }
@@ -154,7 +148,12 @@ const { GitAISessionBadge } = loadTs("../src/components/git/ai-session-badge.tsx
   "@/stores/git-ai-sessions": sessionStoreModule,
 });
 
+let createdRequests = [];
 global.fetch = async (url, options = {}) => {
+  if (url.endsWith("/chat/requests/")) {
+    createdRequests.push({ url, body: JSON.parse(options.body) });
+    return { ok: true, json: async () => ({ conversation_id: "conv-pr-42", request_id: "req-pr-42" }) };
+  }
   cancelRequests.push({ url, options });
   return { ok: true, json: async () => ({}) };
 };
@@ -165,69 +164,73 @@ beforeEach(() => {
   axiosResponses = new Map();
   cancelRequests = [];
   repoMutations.length = 0;
-  chatState.conversationId = null;
-  chatState.activeRequestId = null;
-  chatState.isStreaming = false;
-  chatState.error = null;
+  createdRequests = [];
+  subscriptions.length = 0;
 });
 
-test("launchGitAISession tracks pr-review lifecycle and persists to localStorage", async () => {
+test("launchGitAISession runs a hidden background request and tracks its lifecycle", async () => {
+  global.localStorage.setItem("token", "jwt-abc");
   const key = buildGitAISessionKey("pr", "acme/app", 42);
   assert.equal(key, "pr:acme/app:42");
 
-  let resolveSend;
-  chatState.sendMessage = async () => {
-    mockChatStore.setState({
-      conversationId: "conv-pr-42",
-      activeRequestId: "req-pr-42",
-      isStreaming: true,
-    });
-    await new Promise((resolve) => {
-      resolveSend = resolve;
-    });
-    mockChatStore.setState({
-      isStreaming: false,
-      activeRequestId: null,
-    });
-    return "conv-pr-42";
-  };
-
-  const runPromise = launchGitAISession({
+  let linkedConversation = null;
+  await launchGitAISession({
     kind: "pr",
     repoKey: "acme/app",
     number: 42,
     title: "Refactor auth",
-    mode: "pr-review",
-    vmUuid: "vm-1",
-    repoPath: "/workspace/app",
-    initialPrompt: "Review PR #42",
-    targetBranch: "feature/auth",
-    baseBranch: "main",
-    defaultCommitMessage: "fix: review PR #42",
+    mode: "pr-fix",
+    projectUuid: "proj-1",
+    prompt: "Fix PR #42",
+    model: "claude-byos-claude-sonnet",
+    agentLabel: "Claude Code",
+    modelLabel: "Claude Sonnet",
+    branch: "feature/auth",
+    branchFetch: true,
+    onConversation: (id) => {
+      linkedConversation = id;
+    },
   });
 
-  await new Promise((r) => setTimeout(r, 0));
+  // The run goes straight to the request API (no chat store / tabs) and is kept out of chat history.
+  assert.equal(createdRequests.length, 1);
+  const body = createdRequests[0].body;
+  assert.equal(body.hidden, true);
+  assert.equal(body.model, "claude-byos-claude-sonnet");
+  assert.equal(body.project_uuid, "proj-1");
+  assert.equal(body.input, "Fix PR #42");
+  assert.equal(body.branch, "feature/auth");
+  assert.equal(body.branch_fetch, true);
+  assert.equal(body.branch_create, false);
+  assert.equal(linkedConversation, "conv-pr-42");
+
   const inProgress = useGitAISessionsStore.getState().sessions[key];
   assert.equal(inProgress.status, "generating");
-  assert.equal(inProgress.studioOpen, true);
+  assert.equal(inProgress.barVisible, true);
   assert.equal(inProgress.conversationId, "conv-pr-42");
   assert.equal(inProgress.activeRequestId, "req-pr-42");
+  assert.equal(inProgress.agentLabel, "Claude Code");
   assert.equal(isGitAISessionActiveStatus(inProgress.status), true);
-  assert.equal(repoMutations.length, 0);
 
   const persistedRaw = global.localStorage.getItem("git-ai-sessions-storage");
   assert.ok(persistedRaw && persistedRaw.includes("conv-pr-42"));
 
-  resolveSend();
-  await runPromise;
+  assert.equal(subscriptions.length, 1);
+  const sub = subscriptions[0];
+  sub.options.onDelta({ tool_calls: [{ id: "t1", name: "Bash", status: "calling", arguments: { command: "npm test" } }] });
+  assert.equal(useGitAISessionsStore.getState().sessions[key].phaseLabel, "Bash · npm test");
 
+  sub.options.onTerminal("completed", { partial_content: "Fixed the login bug.", tool_calls: [] });
   const completed = useGitAISessionsStore.getState().sessions[key];
   assert.equal(completed.status, "completed");
   assert.equal(completed.activeRequestId, null);
-  assert.equal(isGitAISessionActiveStatus(completed.status), false);
+  assert.equal(completed.summary, "Fixed the login bug.");
+  assert.equal(completed.phaseLabel, null);
+  assert.equal(sub.closed, true);
 });
 
 test("reconcileGitAISessions recovers active, completed, failed, and 404 sessions after reload", async () => {
+  global.localStorage.setItem("token", "jwt-abc");
   const activeKey = buildGitAISessionKey("pr", "acme/app", 10);
   const doneKey = buildGitAISessionKey("issue", "acme/app", 11);
   const errKey = buildGitAISessionKey("issue", "acme/app", 12);
@@ -241,12 +244,10 @@ test("reconcileGitAISessions recovers active, completed, failed, and 404 session
         repoKey: "acme/app",
         number: 10,
         mode: "pr-review",
-        studioOpen: true,
+        barVisible: true,
         conversationId: "conv-10",
         activeRequestId: "req-old",
         status: "generating",
-        initialPrompt: "p",
-        defaultCommitMessage: "c",
         startedAt: 1,
         updatedAt: 1,
       },
@@ -256,12 +257,10 @@ test("reconcileGitAISessions recovers active, completed, failed, and 404 session
         repoKey: "acme/app",
         number: 11,
         mode: "issue-review",
-        studioOpen: true,
+        barVisible: true,
         conversationId: "conv-11",
         activeRequestId: "req-11",
         status: "generating",
-        initialPrompt: "p",
-        defaultCommitMessage: "c",
         startedAt: 1,
         updatedAt: 1,
       },
@@ -271,12 +270,10 @@ test("reconcileGitAISessions recovers active, completed, failed, and 404 session
         repoKey: "acme/app",
         number: 12,
         mode: "issue-solve",
-        studioOpen: true,
+        barVisible: true,
         conversationId: "conv-12",
         activeRequestId: "req-12",
         status: "generating",
-        initialPrompt: "p",
-        defaultCommitMessage: "c",
         startedAt: 1,
         updatedAt: 1,
       },
@@ -286,12 +283,10 @@ test("reconcileGitAISessions recovers active, completed, failed, and 404 session
         repoKey: "acme/app",
         number: 13,
         mode: "pr-review",
-        studioOpen: true,
+        barVisible: true,
         conversationId: null,
         activeRequestId: null,
         status: "preparing",
-        initialPrompt: "p",
-        defaultCommitMessage: "c",
         startedAt: 1,
         updatedAt: 1,
       },
@@ -313,6 +308,10 @@ test("reconcileGitAISessions recovers active, completed, failed, and 404 session
   const next = useGitAISessionsStore.getState().sessions;
   assert.equal(next[activeKey].status, "generating");
   assert.equal(next[activeKey].activeRequestId, "req-10-live");
+  // A run still going after a reload is followed live again.
+  assert.equal(subscriptions.length, 1);
+  assert.equal(subscriptions[0].options.requestId, "req-10-live");
+  assert.equal(next[doneKey].summary, "Review done");
   assert.equal(next[doneKey].status, "completed");
   assert.equal(next[doneKey].activeRequestId, null);
   assert.equal(next[errKey].status, "error");
@@ -320,7 +319,7 @@ test("reconcileGitAISessions recovers active, completed, failed, and 404 session
   assert.equal(next[orphanKey].status, "canceled");
 });
 
-test("cancelGitAISession sends REST cancel when conversation is not active in chat store", async () => {
+test("cancelGitAISession marks the session canceled and cancels the run on the server", async () => {
   global.localStorage.setItem("token", "jwt-abc");
   const key = buildGitAISessionKey("pr", "acme/app", 77);
   useGitAISessionsStore.getState().setSession({
@@ -329,12 +328,10 @@ test("cancelGitAISession sends REST cancel when conversation is not active in ch
     repoKey: "acme/app",
     number: 77,
     mode: "pr-review",
-    studioOpen: true,
+    barVisible: true,
     conversationId: "conv-remote-77",
     activeRequestId: "req-77",
     status: "generating",
-    initialPrompt: "p",
-    defaultCommitMessage: "c",
     startedAt: 1,
     updatedAt: 1,
   });
@@ -357,12 +354,10 @@ test("GitAISessionBadge surfaces generating review and ready labels cleanly", ()
         repoKey: "acme/app",
         number: 1,
         mode: "pr-review",
-        studioOpen: true,
+        barVisible: true,
         conversationId: "c1",
         activeRequestId: "r1",
         status: "generating",
-        initialPrompt: "",
-        defaultCommitMessage: "",
         startedAt: 1,
         updatedAt: 1,
       },
@@ -378,12 +373,10 @@ test("GitAISessionBadge surfaces generating review and ready labels cleanly", ()
         repoKey: "acme/app",
         number: 2,
         mode: "issue-solve",
-        studioOpen: false,
+        barVisible: false,
         conversationId: "c2",
         activeRequestId: null,
         status: "completed",
-        initialPrompt: "",
-        defaultCommitMessage: "",
         startedAt: 1,
         updatedAt: 1,
       },
@@ -417,6 +410,15 @@ test("all 10 git locale bundles include new AI session and issue review keys", (
     "issues.solvingWithAi",
     "pullRequests.generatingReview",
     "pullRequests.fixingWithAi",
+    "aiLaunch.title.issue-solve",
+    "aiLaunch.title.pr-review",
+    "aiLaunch.subtitle.pr-fix-ci",
+    "aiLaunch.instructions",
+    "aiLaunch.backgroundNote",
+    "aiLaunch.startAgent",
+    "aiLaunch.bar.working",
+    "aiLaunch.bar.reviewing",
+    "aiLaunch.bar.stop",
   ];
 
   for (const lang of langs) {

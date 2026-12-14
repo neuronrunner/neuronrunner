@@ -53,6 +53,32 @@ class WorkspaceConversationTests(TestCase):
         ids = [item["uuid"] for item in response.data["conversations"]]
         self.assertEqual(ids, [str(first.uuid)])
 
+    def test_hidden_background_runs_stay_out_of_history(self):
+        visible = Conversation.objects.create(user=self.user, title="Visible")
+        hidden = Conversation.objects.create(user=self.user, title="Issue agent", hidden=True)
+        self.workspace.conversations.add(visible, hidden)
+
+        for params in ({}, {"project_uuid": str(self.workspace.uuid)}):
+            response = self.client.get("/conversations/", params)
+            self.assertEqual(response.status_code, 200)
+            ids = [item["uuid"] for item in response.data["conversations"]]
+            self.assertIn(str(visible.uuid), ids)
+            self.assertNotIn(str(hidden.uuid), ids)
+
+        # Still reachable directly (e.g. the issue's "Open chat" link).
+        self.assertEqual(self.client.get(f"/conversations/{hidden.uuid}/").status_code, 200)
+
+    def test_new_conversation_can_be_created_hidden(self):
+        request = SimpleNamespace(
+            user=self.user,
+            data={"project_uuid": str(self.workspace.uuid), "hidden": True},
+        )
+        conversation, _ = _setup_conversation(request)
+        self.assertTrue(conversation.hidden)
+
+        plain, _ = _setup_conversation(SimpleNamespace(user=self.user, data={"project_uuid": str(self.workspace.uuid)}))
+        self.assertFalse(plain.hidden)
+
     def test_new_conversation_is_linked_from_project_uuid(self):
         request = SimpleNamespace(
             user=self.user,

@@ -714,5 +714,58 @@
     "connectSuccessDescription": "Your GitLab account is now linked.",
     "disconnectSuccessTitle": "GitLab disconnected",
     "disconnectSuccessDescription": "@{{login}} was removed from your account."
+  },
+  "aiLaunch": {
+    "issueTarget": "Issue #{{number}}",
+    "prTarget": "PR #{{number}}",
+    "title": {
+      "issue-solve": "Решить {{target}} с ИИ",
+      "issue-review": "ИИ-ревью · {{target}}",
+      "pr-review": "ИИ-ревью · {{target}}",
+      "pr-fix": "Исправить {{target}} с ИИ",
+      "pr-fix-ci": "Исправить упавший CI · {{target}}"
+    },
+    "subtitle": {
+      "issue-solve": "Агент реализует исправление в отдельной ветке, пушит её и открывает pull request.",
+      "issue-review": "Агент анализирует issue и публикует выводы комментарием. Файлы не изменяются.",
+      "pr-review": "Агент проверяет изменения и публикует ревью в pull request. Файлы не изменяются.",
+      "pr-fix": "Агент учитывает замечания и исправляет ошибки, затем пушит исправления в ветку pull request.",
+      "pr-fix-ci": "Агент выясняет причину упавшей проверки и пушит исправление в ветку pull request."
+    },
+    "agent": "Агент",
+    "model": "Модель",
+    "instructions": "Дополнительные инструкции",
+    "optional": "(необязательно)",
+    "modelCount_one": "{{count}} модель",
+    "modelCount_few": "{{count}} модели",
+    "modelCount_many": "{{count}} моделей",
+    "modelCount_other": "{{count}} модели",
+    "notConnected": "Не подключён",
+    "noAgents": "Неподключённых агентов можно настроить в меню агентов в поле ввода чата.",
+    "pickAgentFirst": "Выберите агента, чтобы увидеть его модели.",
+    "free": "Бесплатно",
+    "reasoning": "Рассуждение",
+    "instructionsPlaceholderReview": "напр. Сосредоточься на безопасности и обработке ошибок, кратко…",
+    "instructionsPlaceholderWork": "напр. Не трогай публичный API, добавь тесты для граничных случаев…",
+    "backgroundNote": "Работает в фоне, не открывая чат. Прогресс отображается внизу этой страницы.",
+    "cancel": "Отмена",
+    "close": "Закрыть",
+    "startReview": "Начать ревью",
+    "startAgent": "Запустить агента",
+    "bar": {
+      "working": "Агент работает над {{target}}",
+      "reviewing": "Агент проверяет {{target}}",
+      "workDone": "Агент завершил {{target}}",
+      "reviewDone": "Ревью {{target}} готово",
+      "failed": "Запуск агента для {{target}} завершился ошибкой",
+      "stopped": "Агент для {{target}} остановлен",
+      "starting": "Запуск агента…",
+      "thinking": "Думает…",
+      "readingCode": "Читает код…",
+      "workDoneHint": "Изменения отправлены — подробности в issue / pull request.",
+      "reviewDoneHint": "Опубликовано комментарием.",
+      "details": "Подробнее",
+      "stop": "Остановить"
+    }
   }
 }

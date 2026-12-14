@@ -714,5 +714,56 @@
     "connectSuccessDescription": "Your GitLab account is now linked.",
     "disconnectSuccessTitle": "GitLab disconnected",
     "disconnectSuccessDescription": "@{{login}} was removed from your account."
+  },
+  "aiLaunch": {
+    "issueTarget": "Issue #{{number}}",
+    "prTarget": "PR #{{number}}",
+    "title": {
+      "issue-solve": "{{target}} mit KI lösen",
+      "issue-review": "KI-Review · {{target}}",
+      "pr-review": "KI-Review · {{target}}",
+      "pr-fix": "{{target}} mit KI beheben",
+      "pr-fix-ci": "Fehlgeschlagene CI beheben · {{target}}"
+    },
+    "subtitle": {
+      "issue-solve": "Ein Agent setzt den Fix auf einem eigenen Branch um, pusht ihn und öffnet einen Pull Request.",
+      "issue-review": "Ein Agent analysiert das Issue und postet seine Ergebnisse als Kommentar. Es werden keine Dateien geändert.",
+      "pr-review": "Ein Agent prüft die Änderungen und veröffentlicht das Review im Pull Request. Es werden keine Dateien geändert.",
+      "pr-fix": "Ein Agent bearbeitet Feedback und Fehler und pusht die Fixes auf den Pull-Request-Branch.",
+      "pr-fix-ci": "Ein Agent analysiert den fehlgeschlagenen Check und pusht einen Fix auf den Pull-Request-Branch."
+    },
+    "agent": "Agent",
+    "model": "Modell",
+    "instructions": "Zusätzliche Anweisungen",
+    "optional": "(optional)",
+    "modelCount_one": "{{count}} Modell",
+    "modelCount_other": "{{count}} Modelle",
+    "notConnected": "Nicht verbunden",
+    "noAgents": "Nicht verbundene Agents kannst du über das Agent-Menü im Chat-Eingabefeld einrichten.",
+    "pickAgentFirst": "Wähle einen Agent, um seine Modelle zu sehen.",
+    "free": "Kostenlos",
+    "reasoning": "Reasoning",
+    "instructionsPlaceholderReview": "z. B. Fokus auf Sicherheit und Fehlerbehandlung, kurz halten…",
+    "instructionsPlaceholderWork": "z. B. Öffentliche API nicht ändern, Tests für Randfälle hinzufügen…",
+    "backgroundNote": "Läuft im Hintergrund, ohne einen Chat zu öffnen. Der Fortschritt erscheint unten auf dieser Seite.",
+    "cancel": "Abbrechen",
+    "close": "Schließen",
+    "startReview": "Review starten",
+    "startAgent": "Agent starten",
+    "bar": {
+      "working": "Agent arbeitet an {{target}}",
+      "reviewing": "Agent prüft {{target}}",
+      "workDone": "Agent hat {{target}} abgeschlossen",
+      "reviewDone": "Review von {{target}} ist fertig",
+      "failed": "Agent-Lauf für {{target}} fehlgeschlagen",
+      "stopped": "Agent für {{target}} gestoppt",
+      "starting": "Agent wird gestartet…",
+      "thinking": "Denkt nach…",
+      "readingCode": "Liest den Code…",
+      "workDoneHint": "Änderungen wurden gepusht — Details im Issue / Pull Request.",
+      "reviewDoneHint": "Als Kommentar gepostet.",
+      "details": "Details",
+      "stop": "Stoppen"
+    }
   }
 }

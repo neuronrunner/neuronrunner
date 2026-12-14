@@ -714,5 +714,55 @@
     "connectSuccessDescription": "Your GitLab account is now linked.",
     "disconnectSuccessTitle": "GitLab disconnected",
     "disconnectSuccessDescription": "@{{login}} was removed from your account."
+  },
+  "aiLaunch": {
+    "issueTarget": "Issue #{{number}}",
+    "prTarget": "PR #{{number}}",
+    "title": {
+      "issue-solve": "用 AI 解决 {{target}}",
+      "issue-review": "AI 审查 · {{target}}",
+      "pr-review": "AI 审查 · {{target}}",
+      "pr-fix": "用 AI 修复 {{target}}",
+      "pr-fix-ci": "修复失败的 CI · {{target}}"
+    },
+    "subtitle": {
+      "issue-solve": "智能体在独立分支上实现修复，推送后创建拉取请求。",
+      "issue-review": "智能体分析该 Issue 并以评论形式发布结论，不会修改任何文件。",
+      "pr-review": "智能体审查改动并在拉取请求上发布审查意见，不会修改任何文件。",
+      "pr-fix": "智能体处理反馈和缺陷，并将修复推送到拉取请求分支。",
+      "pr-fix-ci": "智能体诊断失败的检查，并将修复推送到拉取请求分支。"
+    },
+    "agent": "智能体",
+    "model": "模型",
+    "instructions": "补充说明",
+    "optional": "（可选）",
+    "modelCount_other": "{{count}} 个模型",
+    "notConnected": "未连接",
+    "noAgents": "未连接的智能体可在聊天输入框的智能体菜单中设置。",
+    "pickAgentFirst": "选择一个智能体以查看其模型。",
+    "free": "免费",
+    "reasoning": "推理",
+    "instructionsPlaceholderReview": "例如：重点关注安全和错误处理，保持简洁…",
+    "instructionsPlaceholderWork": "例如：不要改动公共 API，为边界情况添加测试…",
+    "backgroundNote": "在后台运行，不会打开聊天。进度显示在本页底部。",
+    "cancel": "取消",
+    "close": "关闭",
+    "startReview": "开始审查",
+    "startAgent": "启动智能体",
+    "bar": {
+      "working": "智能体正在处理 {{target}}",
+      "reviewing": "智能体正在审查 {{target}}",
+      "workDone": "智能体已完成 {{target}}",
+      "reviewDone": "{{target}} 的审查已完成",
+      "failed": "{{target}} 的智能体运行失败",
+      "stopped": "已停止 {{target}} 的智能体",
+      "starting": "正在启动智能体…",
+      "thinking": "思考中…",
+      "readingCode": "正在阅读代码…",
+      "workDoneHint": "改动已推送 — 详情见 Issue / 拉取请求。",
+      "reviewDoneHint": "已作为评论发布。",
+      "details": "详情",
+      "stop": "停止"
+    }
   }
 }

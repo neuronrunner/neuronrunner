@@ -52,7 +52,8 @@ import {
   RepositoryLoading,
   RepositoryTimestamp,
 } from "@/components/git/repository-ui";
-import { AIResolutionStudio, type AIStudioMode } from "@/components/git/ai-resolution-studio";
+import { AIAgentLaunchDialog, type AIAgentLaunchChoice } from "@/components/git/ai-agent-launch-dialog";
+import { AIAgentStatusBar } from "@/components/git/ai-agent-status-bar";
 import { GitAISessionBadge } from "@/components/git/ai-session-badge";
 import { CreatePullRequestDialog } from "@/components/git/create-pull-request-dialog";
 import { PullRequestFilesViewer } from "@/components/git/pr-diff-viewer";
@@ -70,6 +71,7 @@ import useGitAISessionsStore, {
   isGitAISessionActiveStatus,
   launchGitAISession,
   useSyncGitAISessions,
+  type AIStudioMode,
 } from "@/stores/git-ai-sessions";
 import {
   addPullRequestComment,
@@ -912,8 +914,8 @@ function PullRequestDetail({
 
   const sessionKey = buildGitAISessionKey("pr", repoKey || repoPath || "", pull.number);
   const aiSession = useGitAISessionsStore((state) => state.sessions[sessionKey]);
-  const studioOpen = Boolean(aiSession?.studioOpen);
   const activeMode = aiSession?.mode || null;
+  const [launch, setLaunch] = useState<{ mode: AIStudioMode; prompt: string } | null>(null);
   const isGeneratingAi = isGitAISessionActiveStatus(aiSession?.status);
 
   // Detailed info & inline edit
@@ -1278,27 +1280,31 @@ function PullRequestDetail({
     );
   };
 
-  const startPRAISession = (mode: AIStudioMode, prompt: string, forceRerun = false) => {
+  const startPRAgent = (mode: AIStudioMode, basePrompt: string, choice: AIAgentLaunchChoice) => {
     if (!vmUuid || !repoPath) return;
-    if (!forceRerun && aiSession && aiSession.mode === mode) {
-      if (isGitAISessionActiveStatus(aiSession.status) || !aiSession.studioOpen) {
-        useGitAISessionsStore.getState().setStudioOpen(sessionKey, true);
-        return;
-      }
-    }
+    const review = mode === "pr-review";
+    const finish = review
+      ? `\n\n## Instructions\n` +
+        `- Read the full diff with \`gh pr diff ${currentPull.number}\` and inspect the code. Do not modify files, commit or push.\n` +
+        `- When done, publish your review on the pull request with \`gh pr review ${currentPull.number} --comment --body-file <file>\`, ` +
+        `and give the same review as your final answer.`
+      : `\n\n## Instructions\n` +
+        `- You are working on the pull request branch \`${currentPull.head}\`. Keep all changes on it.\n` +
+        `- Commit your work with clear messages and push the branch so the pull request updates. Do not open a new pull request.\n` +
+        `- Finish with a short summary of what you changed as your final answer.`;
+    const extra = choice.instructions ? `\n\n## Additional instructions from the user\n${choice.instructions}` : "";
     void launchGitAISession({
       kind: "pr",
       repoKey: repoKey || repoPath,
       number: currentPull.number,
       title: currentPull.title,
       mode,
-      vmUuid,
-      repoPath,
-      initialPrompt: prompt,
-      targetBranch: currentPull.head,
-      createBranchIfMissing: false,
-      baseBranch: currentPull.base,
-      defaultCommitMessage: `fix: address feedback on PR #${currentPull.number}`,
+      projectUuid: vmUuid,
+      prompt: basePrompt + finish + extra,
+      model: choice.model,
+      agentLabel: choice.agentLabel,
+      modelLabel: choice.modelLabel,
+      ...(review ? {} : { branch: currentPull.head, branchFetch: true }),
     });
   };
 
@@ -1429,8 +1435,8 @@ function PullRequestDetail({
             <Button
               variant="outline"
               size="sm"
-              onClick={() => startPRAISession("pr-review", buildPRPrompt("pr-review"))}
-              disabled={isGeneratingAi && activeMode === "pr-review" && studioOpen}
+              onClick={() => setLaunch({ mode: "pr-review", prompt: buildPRPrompt("pr-review") })}
+              disabled={isGeneratingAi || !vmUuid || !repoPath}
               className="gap-1.5 border-indigo-500/30 bg-indigo-500/5 text-xs font-medium text-indigo-600 hover:bg-indigo-500/15 dark:text-indigo-400"
             >
               {isGeneratingAi && activeMode === "pr-review" ? (
@@ -1447,8 +1453,8 @@ function PullRequestDetail({
 
             <Button
               size="sm"
-              onClick={() => startPRAISession("pr-fix", buildPRPrompt("pr-fix"))}
-              disabled={isGeneratingAi && (activeMode === "pr-fix" || activeMode === "pr-fix-ci") && studioOpen}
+              onClick={() => setLaunch({ mode: "pr-fix", prompt: buildPRPrompt("pr-fix") })}
+              disabled={isGeneratingAi || !vmUuid || !repoPath}
               className="gap-1.5 bg-gradient-to-r from-indigo-500 to-purple-600 text-white shadow-xs hover:from-indigo-600 hover:to-purple-700"
             >
               {isGeneratingAi && (activeMode === "pr-fix" || activeMode === "pr-fix-ci") ? (
@@ -1480,31 +1486,17 @@ function PullRequestDetail({
         />
       </div>
 
-      {studioOpen && aiSession && vmUuid && repoPath && (
-        <AIResolutionStudio
-          key={sessionKey}
-          sessionKey={sessionKey}
-          mode={aiSession.mode}
-          vmUuid={vmUuid}
-          repoPath={repoPath}
-          repoName={repoName}
-          initialPrompt={aiSession.initialPrompt}
-          targetBranch={currentPull.head}
-          createBranchIfMissing={false}
-          baseBranch={currentPull.base}
-          defaultCommitMessage={`fix: address feedback on PR #${currentPull.number}`}
-          pullNumber={currentPull.number}
-          onClose={() => useGitAISessionsStore.getState().setStudioOpen(sessionKey, false)}
-          onRerun={() =>
-            startPRAISession(
-              aiSession.mode,
-              aiSession.mode === "pr-fix-ci" ? aiSession.initialPrompt : buildPRPrompt(aiSession.mode),
-              true
-            )
-          }
-          onSuccessRefresh={refreshAllDetail}
-        />
-      )}
+      <AIAgentLaunchDialog
+        open={launch !== null}
+        onOpenChange={(open) => !open && setLaunch(null)}
+        mode={launch?.mode || "pr-review"}
+        targetLabel={t("aiLaunch.prTarget", { number: currentPull.number })}
+        targetTitle={currentPull.title}
+        branch={currentPull.head}
+        onStart={(choice) => {
+          if (launch) startPRAgent(launch.mode, launch.prompt, choice);
+        }}
+      />
 
       {/* Hero Header Card */}
       <div className="overflow-hidden rounded-xl border border-border bg-card">
@@ -2212,9 +2204,10 @@ function PullRequestDetail({
                 checks={checks}
                 loading={loadingChecks}
                 error={checksError}
-                onFixWithAI={(check, logsContext) =>
-                  startPRAISession("pr-fix-ci", buildPRPrompt("pr-fix-ci", check, logsContext), true)
-                }
+                onFixWithAI={(check, logsContext) => {
+                  if (isGeneratingAi) return;
+                  setLaunch({ mode: "pr-fix-ci", prompt: buildPRPrompt("pr-fix-ci", check, logsContext) });
+                }}
                 onRefreshChecks={fetchChecks}
               />
             )}
@@ -2233,6 +2226,15 @@ function PullRequestDetail({
           />
         </div>
       </div>
+
+      <AIAgentStatusBar
+        sessionKey={sessionKey}
+        repoKey={repoKey || undefined}
+        onFinished={() => {
+          refreshAllDetail();
+          onListRefresh();
+        }}
+      />
     </div>
   );
 }

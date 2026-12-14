@@ -246,7 +246,7 @@ def _setup_conversation(request) -> tuple:
     if conversation:
         _ensure_conversation_idle(conversation)
     else:
-        conversation = Conversation.objects.create(user=request.user)
+        conversation = Conversation.objects.create(user=request.user, hidden=request.data.get('hidden') is True)
 
     from core.extensions import registry as ext_registry, resolve_workspace_hook
     workspace = resolve_workspace_hook(request, conversation=conversation)
@@ -288,7 +288,13 @@ def _setup_conversation(request) -> tuple:
             if isinstance(branch, str) and branch.strip():
                 # The chat works on its own branch checkout; other chats on this VM keep theirs.
                 from sandbox.services.conversation_worktree import attach_branch
-                attach_branch(project, conversation, branch.strip(), create=request.data.get('branch_create') is True)
+                attach_branch(
+                    project,
+                    conversation,
+                    branch.strip(),
+                    create=request.data.get('branch_create') is True,
+                    fetch=request.data.get('branch_fetch') is True,
+                )
 
     parent_message_id = request.data.get('parent_message_id') or request.data.get('parent')
     parent_message = _resolve_parent_message(conversation, parent_message_id)

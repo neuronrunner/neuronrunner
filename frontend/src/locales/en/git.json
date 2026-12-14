@@ -714,5 +714,56 @@
     "connectSuccessDescription": "Your GitLab account is now linked.",
     "disconnectSuccessTitle": "GitLab disconnected",
     "disconnectSuccessDescription": "@{{login}} was removed from your account."
+  },
+  "aiLaunch": {
+    "issueTarget": "Issue #{{number}}",
+    "prTarget": "PR #{{number}}",
+    "title": {
+      "issue-solve": "Solve {{target}} with AI",
+      "issue-review": "AI review · {{target}}",
+      "pr-review": "AI review · {{target}}",
+      "pr-fix": "Fix {{target}} with AI",
+      "pr-fix-ci": "Fix failing CI · {{target}}"
+    },
+    "subtitle": {
+      "issue-solve": "An agent implements the fix on its own branch, pushes it and opens a pull request.",
+      "issue-review": "An agent analyses the issue and posts its findings as a comment. No files are changed.",
+      "pr-review": "An agent reviews the changes and publishes the review on the pull request. No files are changed.",
+      "pr-fix": "An agent addresses feedback and bugs, then pushes the fixes to the pull request branch.",
+      "pr-fix-ci": "An agent diagnoses the failing check and pushes a fix to the pull request branch."
+    },
+    "agent": "Agent",
+    "model": "Model",
+    "instructions": "Additional instructions",
+    "optional": "(optional)",
+    "modelCount_one": "{{count}} model",
+    "modelCount_other": "{{count}} models",
+    "notConnected": "Not connected",
+    "noAgents": "Agents that aren't connected can be set up from the agent menu in the chat composer.",
+    "pickAgentFirst": "Choose an agent to see its models.",
+    "free": "Free",
+    "reasoning": "Reasoning",
+    "instructionsPlaceholderReview": "e.g. Focus on security and error handling, keep it short…",
+    "instructionsPlaceholderWork": "e.g. Don't touch the public API, add tests for the edge cases…",
+    "backgroundNote": "Runs in the background without opening a chat. Progress shows at the bottom of this page.",
+    "cancel": "Cancel",
+    "close": "Close",
+    "startReview": "Start review",
+    "startAgent": "Start agent",
+    "bar": {
+      "working": "Agent working on {{target}}",
+      "reviewing": "Agent reviewing {{target}}",
+      "workDone": "Agent finished {{target}}",
+      "reviewDone": "Review of {{target}} is ready",
+      "failed": "Agent run on {{target}} failed",
+      "stopped": "Agent stopped on {{target}}",
+      "starting": "Starting the agent…",
+      "thinking": "Thinking…",
+      "readingCode": "Reading the code…",
+      "workDoneHint": "Changes were pushed — see the issue / pull request for details.",
+      "reviewDoneHint": "Posted as a comment.",
+      "details": "Details",
+      "stop": "Stop"
+    }
   }
 }

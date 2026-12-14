@@ -304,6 +304,8 @@ def get_conversations(request):
         ).distinct()
     else:
         queryset = Conversation.objects.filter(user=user)
+    # Background agent runs started from Issues / Pull Requests stay out of the chat history.
+    queryset = queryset.filter(hidden=False)
     if request.query_params.get('general_only') == 'true':
         from sandbox.models import Sandbox
 

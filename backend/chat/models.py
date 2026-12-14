@@ -21,6 +21,10 @@ class Conversation(models.Model):
         max_length=120, blank=True, default="",
         help_text="Private Git worktree (under /workspace/.worktrees) this conversation's agent works in; empty means the project folder",
     )
+    hidden = models.BooleanField(
+        default=False,
+        help_text="Background agent run (e.g. an Issues/Pull Requests AI action) that is kept out of the chat history list",
+    )
 
     class Meta:
         ordering = ['-created_at']
