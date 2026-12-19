@@ -74,19 +74,44 @@ has_mcp = Path(mcp_server_path).is_file() and bool(mcp_bridge_url and mcp_bridge
 temp_mcp_cfg_path = None
 stdin_text = None
 
+# The workspace OOM guard notes every process it kills here; report the notes written during this run.
+_oom_notice = Path(_home) / '.neuronrunner' / 'oom-killed.log'
+try:
+    _oom_offset = _oom_notice.stat().st_size
+except OSError:
+    _oom_offset = 0
+
+def _report_oom_kills():
+    try:
+        with open(_oom_notice, 'rb') as fh:
+            fh.seek(_oom_offset)
+            notes = fh.read(4000).decode('utf-8', errors='replace').strip()
+    except OSError:
+        return
+    for note in notes.splitlines():
+        note = note.strip()
+        if note:
+            sys.stderr.write('NR_OOM_KILLED: ' + note + chr(10))
+
 def ensure_cli(binary, pkg, version='latest'):
     found = shutil.which(binary, path=env['PATH'])
     if found:
         return found
     pkg_spec = f'{pkg}@{version}' if version else pkg
-    res = subprocess.run(['npm', 'install', '-g', pkg_spec], capture_output=True, text=True, env=env)
+    res = subprocess.run(
+        ['npm', 'install', '-g', '--no-audit', '--no-fund', pkg_spec],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
     if res.returncode == 0:
         found = shutil.which(binary, path=env['PATH']) or found
         if found:
             return found
     if res.returncode != 0:
+        _report_oom_kills()
         sys.stderr.write((res.stderr or res.stdout or f'Failed to install {pkg_spec}') + '\\n')
-        sys.exit(res.returncode or 1)
+        sys.exit(128 - res.returncode if res.returncode < 0 else (res.returncode or 1))
     found = shutil.which(binary, path=env['PATH'])
     if not found:
         sys.stderr.write(f'{binary} binary not found after installing {pkg_spec}\\n')
@@ -345,23 +370,6 @@ else:
     sys.stderr.write(f'Unsupported BYOS provider: {provider}\\n')
     sys.exit(1)
 
-# The workspace OOM guard notes every process it kills here; report the notes written during this run.
-_oom_notice = Path(_home) / '.neuronrunner' / 'oom-killed.log'
-try:
-    _oom_offset = _oom_notice.stat().st_size
-except OSError:
-    _oom_offset = 0
-
-def _report_oom_kills():
-    try:
-        with open(_oom_notice, 'rb') as fh:
-            fh.seek(_oom_offset)
-            notes = fh.read(4000).decode('utf-8', errors='replace').strip()
-    except OSError:
-        return
-    if notes:
-        sys.stderr.write('NR_OOM_KILLED: ' + notes + chr(10))
-
 try:
     if stdin_text is None:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, bufsize=1)
@@ -373,8 +381,7 @@ try:
         except BrokenPipeError:
             pass
     rc = proc.wait()
-    if rc != 0:
-        _report_oom_kills()
+    _report_oom_kills()
     # A CLI ended by a signal reports it the way a shell does (SIGKILL -> 137), not as sys.exit(-9) == 247.
     sys.exit(128 - rc if rc < 0 else rc)
 finally:
@@ -393,6 +400,10 @@ BYOS_TURN_TIMEOUT_SECONDS = 6 * 60 * 60
 _OOM_NOTICE_PREFIX = 'NR_OOM_KILLED: '
 
 
+def _has_oom_notice(stderr_text: str) -> bool:
+    return any(line.startswith(_OOM_NOTICE_PREFIX) for line in (stderr_text or '').splitlines())
+
+
 def byos_exit_error(exit_code: int, stderr_text: str = '') -> str:
     """Explain why the sandbox agent CLI ended with ``exit_code`` (never 0)."""
     oom_notes: list[str] = []
@@ -404,7 +415,7 @@ def byos_exit_error(exit_code: int, stderr_text: str = '') -> str:
             other_lines.append(line)
     if oom_notes:
         reason = 'The sandbox ran out of memory and the agent was stopped: ' + ' '.join(oom_notes)
-    elif exit_code in (137, -9):
+    elif exit_code in (137, -9, 247):
         reason = (
             'The agent was killed (SIGKILL), most likely because the sandbox ran out of memory '
             'or was stopped.'
@@ -1132,6 +1143,7 @@ def stream_byos_cli(
     tool_calls_by_id: dict[str, dict] = {}
     tool_phase_indices: dict[str, int] = {}
     tool_started_at: dict[str, float] = {}
+    stream_error: str | None = None
 
     try:
         while True:
@@ -1153,7 +1165,8 @@ def stream_byos_cli(
             for evt in normalize_byos_line(provider, line):
                 kind = evt['kind']
                 if kind == 'error':
-                    raise RuntimeError(evt['message'])
+                    stream_error = evt['message']
+                    break
                 if kind == 'usage':
                     input_tokens = max(input_tokens, int(evt.get('input_tokens') or 0))
                     output_tokens = max(output_tokens, int(evt.get('output_tokens') or 0))
@@ -1271,6 +1284,26 @@ def stream_byos_cli(
                     chat_service._update_partial_state(
                         content=full_response, thinking=combined, phases=phases, tool_calls=all_tool_calls, force=True
                     )
+            if stream_error is not None:
+                break
+
+        if stream_error is not None:
+            # Give the guest wrapper a brief moment to exit and flush any NR_OOM_KILLED notice
+            # (e.g. when the OOM guard killed a helper server like `opencode serve`, causing the
+            # parent CLI to emit a misleading ECONNRESET error event).
+            exit_code = None
+            try:
+                exit_code = proc.wait(3)
+            except Exception:
+                with suppress(Exception):
+                    kill_fn = getattr(proc, 'kill', None)
+                    if callable(kill_fn):
+                        kill_fn()
+            stderr_thread.join(timeout=1)
+            stderr_text = ''.join(errors)
+            if _has_oom_notice(stderr_text):
+                raise RuntimeError(byos_exit_error(exit_code or 1, f'{stderr_text}\n{stream_error}'))
+            raise RuntimeError(stream_error)
 
         exit_code = proc.wait(30)
         stderr_thread.join(timeout=1)
