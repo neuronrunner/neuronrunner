@@ -18,7 +18,8 @@ import {
 } from "react-icons/lu";
 import { IoLogoDiscord, IoLogoGithub } from "react-icons/io5";
 import { FaInstagram, FaXTwitter } from "react-icons/fa6";
-import { HeroStage, LayerStack } from "@/components/landing/landing-3d";
+import { LayerStack } from "@/components/landing/landing-3d";
+import Landing3DShowcase from "@/components/landing/landing-3d-showcase";
 import { GITHUB_REPO_URL, GitHubStarLink } from "@/components/github-stars";
 import LandingFeatures from "@/components/landing/landing-features";
 import NeuronLogo from "@/components/neuron-logo";
@@ -288,7 +289,7 @@ const LandingPage = () => {
           </div>
 
           <div className="anim-fade-in-up mt-10 sm:mt-12" style={{ animationDelay: "0.32s" }}>
-            <HeroStage />
+            <Landing3DShowcase />
           </div>
         </section>
 
