@@ -2,3 +2,5 @@
 /workspaces/* /projects/:splat 301
 /connectors /integrations 301
 /connectors/oauth/* /integrations/oauth/:splat 301
+/compare /pricing 301
+/compare/* /pricing 301

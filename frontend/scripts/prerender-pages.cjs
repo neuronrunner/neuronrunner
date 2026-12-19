@@ -119,8 +119,6 @@ function loadTsModule(filename) {
                 { path: "/pricing" },
                 { path: "/blog" },
                 { path: "/blog/:slug" },
-                { path: "/compare" },
-                { path: "/compare/:slug" },
               ]
             : [],
         },
