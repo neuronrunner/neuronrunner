@@ -45,8 +45,7 @@ Before running Neuron Runner for anyone but yourself (already done for you by th
 
 | Variable | Description | Default |
 | --- | --- | --- |
-| `DB_ENGINE` | `django.db.backends.postgresql` or `django.db.backends.sqlite3`. | `sqlite3` outside Compose |
-| `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USER`, `DB_PASSWORD` | PostgreSQL connection. | `localhost`, `5432`, `neuronrunner`, `postgres`, `postgres` |
+| `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USER`, `DB_PASSWORD` | PostgreSQL connection. PostgreSQL is required; SQLite is used only by the test runner. | `localhost`, `5432`, `neuronrunner`, `postgres`, `postgres` |
 | `REDIS_URL` | Redis for Channels, cache, WebSocket tickets and preview tokens. | `redis://127.0.0.1:6379/0` |
 
 ## Sandbox
@@ -67,8 +66,6 @@ See [Sandboxes](./02-sandbox.md) for details.
 
 ## Models and tools
 
-| Variable | Description | Default |
-| --- | --- | --- |
 Chat never uses these: every workspace connects its own key or subscription (see [Models & Provider Keys](../03-features/01-models-and-byok.md)).
 
 | Variable | Description | Default |

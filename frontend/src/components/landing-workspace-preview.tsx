@@ -116,7 +116,7 @@ const PREVIEW_VMS: readonly PreviewVmDef[] = [
     id: "lightning-atlas",
     name: "lightning-atlas",
     status: "running",
-    specs: "4 vCPU · 12 GB · 32 GB",
+    specs: "4 vCPU · 8 GB · 100 GB",
     cpuPercent: 18,
     memPercent: 42,
   },

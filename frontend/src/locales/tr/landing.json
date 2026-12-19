@@ -111,9 +111,9 @@
     "pricing": {
       "title": "Fiyatlandırma ve İşlem Gücü Planları",
       "schemaName": "Fiyatlandırma — Neuron Runner",
-      "description": "Otonom yapay zeka ajanları için şeffaf saniye bazlı bulut işlem gücü ve abonelik planları. Özel Linux sandbox'lar, BYOS ve BYOK desteğiyle Free, Plus ($10) ve Pro ($25) katmanları.",
+      "description": "Otonom yapay zeka ajanları için saniye bazlı bulut sandbox işlem gücü ve abonelik planları: Free ($10 başlangıç kredisi), Pro ($20), Max ($50) ve Team ($200); adanmış Linux VM'ler, %0 komisyonla BYOS ve BYOK.",
       "faq1Question": "Otonom bulut ajanı işlem gücü faturalandırması nasıl çalışır?",
-      "faq1Answer": "Her plan, saniye bazlı adanmış Bulut VM'ler için aylık USD işlem gücü kotası içerir ($0.50 Free, $10 Plus, $25 Pro): kota içi Small $0.004/dk, Large $0.008/dk, Ultra $0.016/dk; kota sonrası 1.5×; durdurulmuşken $0.00. Kendi yapay zekâ aboneliğinizi (BYOS) veya API anahtarlarınızı (BYOK) %0 platform farkıyla bağlayın.",
+      "faq1Answer": "Her plan, saniye bazlı adanmış Bulut VM'ler için aylık USD işlem gücü kotası içerir ($0.50 Free, $10 Plus, $25 Pro): kota içi Small $0.004/dk, Large $0.008/dk, Ultra $0.024/dk; kota sonrası 1.5×; durdurulmuşken $0.00. Kendi yapay zekâ aboneliğinizi (BYOS) veya API anahtarlarınızı (BYOK) %0 platform farkıyla bağlayın.",
       "faq2Question": "Kendi API anahtarlarımı (BYOK) getirebilir miyim?",
       "faq2Answer": "Evet! Free dahil her planda, Çalışma Alanı Ayarları'ndan Anthropic, OpenAI, DeepSeek veya özel sağlayıcı API anahtarlarınızı %0 platform komisyonuyla ekleyebilirsiniz."
     }
@@ -320,7 +320,7 @@
       "terminalLabel": "Terminal 2",
       "testsPassed": "✓ 18 test geçti (1.42s)",
       "vncLive": "VNC · :5901 canlı",
-      "specs": "4 vCPU · 12 GB RAM",
+      "specs": "4 vCPU · 8 GB RAM",
       "vmAttached": "VM bağlı",
       "promptPlaceholder": "Bulut ajanınıza bir kodlama görevi verin...",
       "modelSummary": "Kimi K3.1 Pro · Orta"
@@ -566,7 +566,7 @@
     "mechanics": {
       "wallet": {
         "title": "Ekstra Kullanım Cüzdanı ($10+ Yükleme)",
-        "description": "Önce her zaman plan VM kotanız kullanılır; abonelikler cüzdana nakit eklemez. Ek Bulut VM süresi için kota sonrası tarifeyle ($0.006–$0.024/dk) cüzdanınıza bakiye yükleyin (min <s1>$10.00</s1>, %0 komisyon)."
+        "description": "Önce her zaman plan VM kotanız kullanılır; abonelikler cüzdana nakit eklemez. Ek Bulut VM süresi için kota sonrası tarifeyle ($0.006–$0.036/dk) cüzdanınıza bakiye yükleyin (min <s1>$10.00</s1>, %0 komisyon)."
       },
       "byok": {
         "title": "Kendi Anahtarınızı Getirin (%0 Komisyon)",
@@ -632,8 +632,8 @@
           "highlights": [
             "8 adanmış vCPU (performance sınıfı, kısıtlanmaz)",
             "32 GB bellek · Kalıcı çalışma alanı hacmi (plana göre)",
-            "Kota içi $0.016/dk · kota sonrası $0.024/dk",
-            "Pro: ~20 sa/ay · Max: ~57 sa/ay · Team: ~229 sa/ay"
+            "Kota içi $0.024/dk · kota sonrası $0.036/dk",
+            "Pro: ~14 sa/ay · Max: ~38 sa/ay · Team: ~153 sa/ay"
           ],
           "bestFor": "Monorepolar, Rust/Go derleyicileri ve E2E testleri"
         }
@@ -688,9 +688,9 @@
         {
           "feature": "Bulut VM Tarifesi (Kotadan)",
           "free": "$0.004 / dk*",
-          "pro": "$0.004 – $0.016 / dk",
-          "max": "$0.004 – $0.016 / dk",
-          "team": "$0.004 – $0.016 / dk"
+          "pro": "$0.004 – $0.024 / dk",
+          "max": "$0.004 – $0.024 / dk",
+          "team": "$0.004 – $0.024 / dk"
         },
         {
           "feature": "Dahil VM Hesaplama",
@@ -762,7 +762,7 @@
         },
         {
           "question": "Bulut Sandbox VM kullanımı nasıl ücretlendirilir?",
-          "answer": "Aktif VM'ler saniye bazında ölçülür. Kullanım önce aylık plan kotanızdan kota içi tarifeyle düşülür — Small $0.004/dk ($0.24/sa), Large $0.008/dk ($0.48/sa), Ultra $0.016/dk ($0.96/sa). Kota bitince ek süre cüzdanınızdan 1.5× ücretlendirilir: $0.006, $0.012 ve $0.024/dk. Durdurulan VM'ler $0.00 tutar."
+          "answer": "Aktif VM'ler saniye bazında ölçülür. Kullanım önce aylık plan kotanızdan kota içi tarifeyle düşülür — Small $0.004/dk ($0.24/sa), Large $0.008/dk ($0.48/sa), Ultra $0.024/dk ($1.44/sa). Kota bitince ek süre cüzdanınızdan 1.5× ücretlendirilir: $0.006, $0.012 ve $0.036/dk. Durdurulan VM'ler $0.00 tutar."
         },
         {
           "question": "Free planda Bulut Sandbox VM'lere nasıl erişebilirim?",
