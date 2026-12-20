@@ -200,6 +200,31 @@ def cancel_request(request, request_id):
 
     set_request_cancelled(str(req.uuid))
 
+    # Broadcast cancellation to live viewers and any connected Desktop local agent.
+    try:
+        from asgiref.sync import async_to_sync
+        from channels.layers import get_channel_layer
+        from chat.services.request_events import emit_request_event
+
+        serialized = serialize_request(req)
+        emit_request_event(str(req.uuid), "snapshot", {"request": serialized})
+        channel_layer = get_channel_layer()
+        user_uuid = str(getattr(request.user, "uuid", ""))
+        if channel_layer and user_uuid:
+            async_to_sync(channel_layer.group_send)(
+                f"desktop_user_{user_uuid}",
+                {
+                    "type": "desktop_signal",
+                    "payload": {
+                        "type": "cancel_request",
+                        "request_uuid": str(req.uuid),
+                        "conversation_uuid": str(req.conversation_id) if req.conversation_id else None,
+                    },
+                },
+            )
+    except Exception:
+        pass
+
     return Response({
         "message": "Generation canceled",
         "request": serialize_request(req),

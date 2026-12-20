@@ -1,7 +1,7 @@
 "use client";
 
 import { env } from "@/lib/env";
-import React, { useEffect, useState, useRef } from "react";
+import React, { lazy, Suspense, useEffect, useState, useRef } from "react";
 import { usePathname } from "@/lib/navigation";
 import { ThemeProvider } from "next-themes";
 import { Toaster } from "@/components/ui/toaster";
@@ -15,6 +15,15 @@ import SettingsDialog from "@/components/settings/dialog";
 import AppShell, { type AppShellMode } from "@/components/app-shell";
 import WorkspaceTabContainer from "@/components/workspace-tabs/WorkspaceTabContainer";
 import { NeuronLogo } from "@/components/neuron-logo";
+import {
+  DESKTOP_PROFILE_STORAGE_KEY,
+  clearLocalAuthStorageForProfileSwitch,
+} from "@/lib/desktop-bridge";
+
+const DesktopChrome = lazy(() => import("@/components/desktop/desktop-chrome"));
+
+const getDesktopBridgeSafe = () =>
+  typeof window !== "undefined" && window.nrDesktop?.isDesktop ? window.nrDesktop : null;
 
 // Session checker component - refreshes access token on app mount
 const SessionChecker = ({ children }: { children: React.ReactNode }) => {
@@ -22,11 +31,22 @@ const SessionChecker = ({ children }: { children: React.ReactNode }) => {
   // cached credentials (user/token) ready in localStorage, render optimistically immediately.
   const [ready, setReady] = useState(() => {
     if (typeof window === "undefined") return false;
+    const desktop = getDesktopBridgeSafe();
+    if (desktop) {
+      const profileId = env.DESKTOP_PROFILE_ID;
+      const lastProfileId = localStorage.getItem(DESKTOP_PROFILE_STORAGE_KEY);
+      if (profileId && lastProfileId !== profileId) {
+        return false;
+      }
+      if (!localStorage.getItem("token") && !localStorage.getItem("refreshToken")) {
+        return false;
+      }
+    }
     const refreshToken = localStorage.getItem("refreshToken");
     if (!refreshToken) return true;
     return !!(localStorage.getItem("user") && localStorage.getItem("token"));
   });
-  const { setUser, setToken } = useAuthStore();
+  const { setUser, setToken, setRefreshToken } = useAuthStore();
   const hasChecked = useRef(false);
   const { setOpen } = useSidebarStore();
 
@@ -35,12 +55,48 @@ const SessionChecker = ({ children }: { children: React.ReactNode }) => {
     hasChecked.current = true;
 
     const refreshSession = async () => {
+      const desktopBridge = getDesktopBridgeSafe();
+      const activeProfileId = env.DESKTOP_PROFILE_ID;
+
+      if (desktopBridge && activeProfileId) {
+        const lastProfileId = localStorage.getItem(DESKTOP_PROFILE_STORAGE_KEY);
+        if (lastProfileId !== activeProfileId) {
+          clearLocalAuthStorageForProfileSwitch();
+          localStorage.setItem(DESKTOP_PROFILE_STORAGE_KEY, activeProfileId);
+          setUser(null);
+          setToken(null);
+          setRefreshToken(null);
+        }
+      }
+
+      if (desktopBridge && !localStorage.getItem("token") && !localStorage.getItem("refreshToken")) {
+        const stored = await desktopBridge.auth.getTokens(activeProfileId || undefined).catch(() => null);
+        if (stored?.token) {
+          localStorage.setItem("token", stored.token);
+          setToken(stored.token);
+          if (stored.refreshToken) {
+            setRefreshToken(stored.refreshToken);
+          } else {
+            setRefreshToken(null);
+          }
+          if (stored.userJson) {
+            localStorage.setItem("user", stored.userJson);
+            try {
+              setUser(JSON.parse(stored.userJson));
+            } catch {}
+          }
+        }
+      }
+
       const refreshToken = localStorage.getItem("refreshToken");
       if (!refreshToken) {
-        localStorage.removeItem("token");
-        localStorage.removeItem("user");
-        setUser(null);
-        setToken(null);
+        if (!localStorage.getItem("token")) {
+          localStorage.removeItem("token");
+          localStorage.removeItem("user");
+          setUser(null);
+          setToken(null);
+          setRefreshToken(null);
+        }
         return;
       }
 
@@ -54,6 +110,16 @@ const SessionChecker = ({ children }: { children: React.ReactNode }) => {
           const accessToken = response.data.access as string;
           localStorage.setItem("token", accessToken);
           setToken(accessToken);
+          void getDesktopBridgeSafe()?.auth
+            .saveTokens(
+              {
+                token: accessToken,
+                refreshToken,
+                userJson: localStorage.getItem("user"),
+              },
+              activeProfileId || undefined
+            )
+            .catch(() => {});
 
           const storedUser = localStorage.getItem("user");
           if (storedUser) {
@@ -76,21 +142,14 @@ const SessionChecker = ({ children }: { children: React.ReactNode }) => {
         // Network errors / backend down should not auto-logout the user.
         const status = err?.response?.status;
         if (status === 400 || status === 401 || status === 403) {
-          localStorage.removeItem("token");
-          localStorage.removeItem("refreshToken");
-          localStorage.removeItem("user");
-          localStorage.removeItem("sandbox-projects-storage");
-          localStorage.removeItem("team-workspaces-storage");
-          try {
-            Object.keys(localStorage).forEach((key) => {
-              if (key.startsWith("nr_selected_vm:")) {
-                localStorage.removeItem(key);
-              }
-            });
-          } catch {}
+          clearLocalAuthStorageForProfileSwitch();
           setUser(null);
           setToken(null);
+          setRefreshToken(null);
           setOpen(false);
+          if (desktopBridge) {
+            void desktopBridge.auth.clearTokens(activeProfileId || undefined).catch(() => {});
+          }
         } else {
           console.warn("Session refresh skipped (backend unreachable):", err?.message || err);
         }
@@ -98,7 +157,7 @@ const SessionChecker = ({ children }: { children: React.ReactNode }) => {
     };
 
     void refreshSession().finally(() => setReady(true));
-  }, [setUser, setToken, setOpen]);
+  }, [setUser, setToken, setRefreshToken, setOpen]);
 
   if (!ready) {
     return (
@@ -119,7 +178,9 @@ export const Provider = (props: { children: React.ReactNode }) => {
   const { isOpen } = useSidebarStore();
   const pathname = usePathname();
 
+  const isDesktop = Boolean(getDesktopBridgeSafe());
   const isLoggedIn = Boolean(user && token);
+  const isDesktopAuthGate = isDesktop && !isLoggedIn;
   const isRedirectingHome = isLoggedIn && pathname === "/";
   const isWorkspaceRoute =
     isLoggedIn && (
@@ -136,13 +197,16 @@ export const Provider = (props: { children: React.ReactNode }) => {
   const showLeftSidebar = isLoggedIn && isOpen && isWorkspaceRoute;
   const shellMode: AppShellMode = isWorkspaceRoute
     ? "workspace"
-    : isProjectDetailRoute || isRedirectingHome
+    : isProjectDetailRoute || isRedirectingHome || isDesktopAuthGate
       ? "page-no-header"
       : "page";
 
   useEffect(() => {
     setMounted(true);
-  }, []);
+    if (isDesktop && typeof document !== "undefined") {
+      document.documentElement.classList.add("nr-desktop-app");
+    }
+  }, [isDesktop]);
 
   if (!mounted) {
     return (
@@ -168,11 +232,16 @@ export const Provider = (props: { children: React.ReactNode }) => {
           <AppShell
             mode={shellMode}
             sidebarOpen={showLeftSidebar}
-            navigation={isRedirectingHome ? null : <Navbar />}
-            background={!isLoggedIn && pathname === "/" ? <Background /> : undefined}
+            navigation={isRedirectingHome || isDesktopAuthGate ? null : <Navbar />}
+            background={!isLoggedIn && !isDesktop && pathname === "/" ? <Background /> : undefined}
             overlays={
               <>
                 <SettingsDialog />
+                {getDesktopBridgeSafe() ? (
+                  <Suspense fallback={null}>
+                    <DesktopChrome />
+                  </Suspense>
+                ) : null}
               </>
             }
           >

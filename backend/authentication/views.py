@@ -1,9 +1,12 @@
+import base64
+import hashlib
 import hmac
 import logging
 import os
 import re
 import secrets
 from datetime import timedelta
+from urllib.parse import urlencode, urlsplit
 
 from sandbox.services.sandbox_service import SandboxBootstrapService
 from django.conf import settings
@@ -39,6 +42,7 @@ OTP_ATTEMPT_CACHE_PREFIX = 'otp_attempts:'
 MAX_OTP_ATTEMPTS = 5
 OTP_ATTEMPT_TIMEOUT = 300  # 5 minutes
 GITHUB_OAUTH_SESSION_COOKIE = 'nr_github_oauth_session'
+GOOGLE_OAUTH_SESSION_COOKIE = 'nr_google_oauth_session'
 GITHUB_OAUTH_STATE_MAX_AGE = 600
 
 
@@ -538,13 +542,96 @@ def _valid_oauth_nonce(nonce):
     return isinstance(nonce, str) and 16 <= len(nonce) <= 128 and bool(re.fullmatch(r'[A-Za-z0-9_-]+', nonce))
 
 
+def _valid_code_challenge(challenge):
+    return isinstance(challenge, str) and 43 <= len(challenge) <= 128 and bool(re.fullmatch(r'[A-Za-z0-9_-]+', challenge))
+
+
+def _valid_code_verifier(verifier):
+    return isinstance(verifier, str) and 43 <= len(verifier) <= 128 and bool(re.fullmatch(r'[A-Za-z0-9._~-]+', verifier))
+
+
+def _is_allowed_desktop_redirect(raw_url):
+    if not isinstance(raw_url, str) or not raw_url:
+        return False
+    if raw_url == 'neuronrunner://auth/callback':
+        return True
+    try:
+        parsed = urlsplit(raw_url)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == 'http'
+        and parsed.hostname == '127.0.0.1'
+        and parsed.port is not None
+        and 1024 <= parsed.port <= 65535
+        and parsed.path == '/oauth/callback'
+        and not parsed.query
+        and not parsed.fragment
+        and not parsed.username
+        and not parsed.password
+    )
+
+
+def _render_desktop_oauth_redirect(desktop_redirect, payload, nonce, code_challenge, cache_prefix, cookie_name=None):
+    from django.shortcuts import redirect
+
+    if payload.get('error'):
+        query = urlencode({'error': str(payload['error']), 'state': nonce})
+    else:
+        exchange_code = secrets.token_urlsafe(32)
+        set_cache(
+            f"{cache_prefix}:{exchange_code}",
+            {
+                'payload': payload,
+                'code_challenge': code_challenge,
+                'nonce': nonce,
+            },
+            timeout=120,
+        )
+        query = urlencode({'code': exchange_code, 'state': nonce})
+
+    response = redirect(f"{desktop_redirect}?{query}")
+    response["Cross-Origin-Opener-Policy"] = "unsafe-none"
+    if cookie_name:
+        response.delete_cookie(cookie_name, samesite="Lax")
+    return response
+
+
+def _redeem_desktop_oauth_exchange(request, cache_prefix):
+    data = request.data if isinstance(request.data, dict) else {}
+    code = (data.get('code') or '').strip()
+    code_verifier = (data.get('code_verifier') or '').strip()
+    nonce = (data.get('nonce') or '').strip()
+
+    if not _valid_oauth_nonce(code) or not _valid_oauth_nonce(nonce) or not _valid_code_verifier(code_verifier):
+        return Response({'error': 'Invalid OAuth exchange parameters'}, status=status.HTTP_400_BAD_REQUEST)
+
+    cache_key = f"{cache_prefix}:{code}"
+    cached = get_cache(cache_key)
+    delete_cache(cache_key)
+    if not isinstance(cached, dict):
+        return Response({'error': 'Invalid or expired OAuth code'}, status=status.HTTP_400_BAD_REQUEST)
+
+    expected_nonce = str(cached.get('nonce') or '')
+    expected_challenge = str(cached.get('code_challenge') or '')
+    if not expected_nonce or not expected_challenge or not hmac.compare_digest(expected_nonce, nonce):
+        return Response({'error': 'OAuth state mismatch'}, status=status.HTTP_403_FORBIDDEN)
+
+    computed_challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(code_verifier.encode('ascii')).digest()
+    ).rstrip(b'=').decode('ascii')
+    if not hmac.compare_digest(computed_challenge, expected_challenge):
+        return Response({'error': 'Invalid PKCE code verifier'}, status=status.HTTP_403_FORBIDDEN)
+
+    return Response(cached['payload'], status=status.HTTP_200_OK)
+
+
 class GithubOAuthStartView(APIView):
     """Initiate GitHub OAuth authentication flow."""
     permission_classes = [permissions.AllowAny]
     throttle_scope = 'oauth_start'
 
     def get(self, request):
-        from urllib.parse import urlencode
         from django.conf import settings as dj_settings
         from django.shortcuts import redirect
         from django.urls import reverse
@@ -560,12 +647,27 @@ class GithubOAuthStartView(APIView):
         nonce = (request.GET.get('nonce') or '').strip()
         if not _valid_oauth_nonce(nonce):
             nonce = secrets.token_urlsafe(24)
+
+        desktop_mode = (request.GET.get('desktop') or '').strip().lower() in ('1', 'true', 'yes')
+        desktop_redirect = (request.GET.get('desktop_redirect') or '').strip()
+        code_challenge = (request.GET.get('code_challenge') or '').strip()
+        code_challenge_method = (request.GET.get('code_challenge_method') or '').strip()
+
         state_payload = {
             'origin': target_origin,
             'token': token,
             'session': oauth_session,
             'nonce': nonce,
         }
+        if (
+            desktop_mode
+            and _is_allowed_desktop_redirect(desktop_redirect)
+            and _valid_code_challenge(code_challenge)
+            and code_challenge_method == 'S256'
+        ):
+            state_payload['desktop_redirect'] = desktop_redirect
+            state_payload['code_challenge'] = code_challenge
+
         state = 'ghlogin:' + signing.dumps(state_payload, salt='github_oauth_login')
 
         redirect_uri = getattr(dj_settings, 'GITHUB_REDIRECT_URI', None) or os.getenv('GITHUB_REDIRECT_URI', '').strip() or request.build_absolute_uri(reverse('github_oauth_callback'))
@@ -592,7 +694,7 @@ class GithubOAuthStartView(APIView):
 
 
 class GithubOAuthResultView(APIView):
-    """One-time fallback retrieval of GitHub OAuth login result when popup postMessage is unavailable."""
+    """One-time retrieval of GitHub OAuth login result (web popup fallback via GET, desktop PKCE exchange via POST)."""
     permission_classes = [permissions.AllowAny]
     throttle_scope = 'oauth_callback'
 
@@ -618,21 +720,48 @@ class GithubOAuthResultView(APIView):
         response.delete_cookie(GITHUB_OAUTH_SESSION_COOKIE, samesite="Lax")
         return response
 
+    def post(self, request):
+        return _redeem_desktop_oauth_exchange(request, 'github-oauth-desktop')
+
 
 class GithubOAuthCallbackView(APIView):
-    """Complete GitHub OAuth authentication flow and notify parent window."""
+    """Complete GitHub OAuth authentication flow and notify parent window or desktop loopback."""
     permission_classes = [permissions.AllowAny]
     throttle_scope = 'oauth_callback'
 
-    def _render_popup_response(self, request, payload, status_code=200, target_origin=None, nonce=None, oauth_session=None):
+    def _render_popup_response(
+        self,
+        request,
+        payload,
+        status_code=200,
+        target_origin=None,
+        nonce=None,
+        oauth_session=None,
+        desktop_redirect=None,
+        code_challenge=None,
+    ):
         import json
         from django.http import HttpResponse
+
+        payload_with_source = {**payload, "source": "github-oauth"}
+        if (
+            _is_allowed_desktop_redirect(desktop_redirect)
+            and _valid_code_challenge(code_challenge)
+            and _valid_oauth_nonce(nonce)
+        ):
+            return _render_desktop_oauth_redirect(
+                desktop_redirect,
+                payload_with_source,
+                nonce,
+                code_challenge,
+                'github-oauth-desktop',
+                cookie_name=GITHUB_OAUTH_SESSION_COOKIE,
+            )
 
         req_origin = target_origin or request.headers.get("Origin") or request.GET.get("origin")
         resolved_origin = req_origin if _is_allowed_frontend_origin(req_origin) else settings.FRONTEND_BASE_URL
         target_origin_json = json.dumps(resolved_origin)
 
-        payload_with_source = {**payload, "source": "github-oauth"}
         if _valid_oauth_nonce(nonce) and oauth_session:
             set_cache(
                 f"github-oauth-result:{nonce}",
@@ -696,6 +825,8 @@ class GithubOAuthCallbackView(APIView):
 
         target_origin = state_payload.get('origin')
         nonce = state_payload.get('nonce')
+        desktop_redirect = state_payload.get('desktop_redirect')
+        code_challenge = state_payload.get('code_challenge')
         state_session = (state_payload.get('session') or '').strip()
         cookie_session = (request.COOKIES.get(GITHUB_OAUTH_SESSION_COOKIE) or '').strip()
         if not cookie_session or not state_session or not hmac.compare_digest(cookie_session, state_session):
@@ -704,6 +835,9 @@ class GithubOAuthCallbackView(APIView):
                 {"error": "Invalid or expired OAuth session"},
                 status_code=400,
                 target_origin=target_origin,
+                nonce=nonce,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
             )
 
         oauth_error = request.GET.get('error_description') or request.GET.get('error')
@@ -715,6 +849,8 @@ class GithubOAuthCallbackView(APIView):
                 target_origin=target_origin,
                 nonce=nonce,
                 oauth_session=state_session,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
             )
 
         code = request.GET.get('code')
@@ -726,6 +862,8 @@ class GithubOAuthCallbackView(APIView):
                 target_origin=target_origin,
                 nonce=nonce,
                 oauth_session=state_session,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
             )
 
         client_id = dj_settings.SOCIAL_AUTH_GITHUB_KEY
@@ -750,6 +888,8 @@ class GithubOAuthCallbackView(APIView):
                 target_origin=target_origin,
                 nonce=nonce,
                 oauth_session=state_session,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
             )
 
         res_data = res.json()
@@ -762,6 +902,8 @@ class GithubOAuthCallbackView(APIView):
                 target_origin=target_origin,
                 nonce=nonce,
                 oauth_session=state_session,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
             )
 
         # 2. Fetch user profile from GitHub
@@ -779,6 +921,8 @@ class GithubOAuthCallbackView(APIView):
                 target_origin=target_origin,
                 nonce=nonce,
                 oauth_session=state_session,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
             )
 
         github_user = user_res.json()
@@ -854,6 +998,8 @@ class GithubOAuthCallbackView(APIView):
                                 target_origin=target_origin,
                                 nonce=nonce,
                                 oauth_session=state_session,
+                                desktop_redirect=desktop_redirect,
+                                code_challenge=code_challenge,
                             )
                 if not user:
                     # Create new user with unique username
@@ -889,7 +1035,7 @@ class GithubOAuthCallbackView(APIView):
         SandboxBootstrapService.ensure_personal_workspace(user)
         _record_user_auth_metadata(user, method='github', is_new=is_new_github_user)
 
-        # 5. Render script payload to postMessage back to frontend
+        # 5. Render script payload to postMessage back to frontend (or redirect to desktop loopback)
         auth_payload = build_auth_payload(user)
         return self._render_popup_response(
             request,
@@ -898,6 +1044,303 @@ class GithubOAuthCallbackView(APIView):
             target_origin=target_origin,
             nonce=nonce,
             oauth_session=state_session,
+            desktop_redirect=desktop_redirect,
+            code_challenge=code_challenge,
+        )
+
+
+class GoogleOAuthStartView(APIView):
+    """Initiate Google OAuth 2.0 Authorization Code flow (used by Desktop RFC 8252 PKCE flow)."""
+    permission_classes = [permissions.AllowAny]
+    throttle_scope = 'oauth_start'
+
+    def get(self, request):
+        from django.conf import settings as dj_settings
+        from django.shortcuts import redirect
+        from django.urls import reverse
+
+        client_id = dj_settings.SOCIAL_AUTH_GOOGLE_OAUTH2_KEY
+        if not client_id:
+            return Response({"error": "Google OAuth client ID not configured"}, status=500)
+
+        req_origin = (request.GET.get('origin') or '').strip()
+        target_origin = req_origin if _is_allowed_frontend_origin(req_origin) else dj_settings.FRONTEND_BASE_URL
+        oauth_session = secrets.token_urlsafe(32)
+        nonce = (request.GET.get('nonce') or '').strip()
+        if not _valid_oauth_nonce(nonce):
+            nonce = secrets.token_urlsafe(24)
+
+        desktop_mode = (request.GET.get('desktop') or '').strip().lower() in ('1', 'true', 'yes')
+        desktop_redirect = (request.GET.get('desktop_redirect') or '').strip()
+        code_challenge = (request.GET.get('code_challenge') or '').strip()
+        code_challenge_method = (request.GET.get('code_challenge_method') or '').strip()
+
+        state_payload = {
+            'origin': target_origin,
+            'session': oauth_session,
+            'nonce': nonce,
+        }
+        if (
+            desktop_mode
+            and _is_allowed_desktop_redirect(desktop_redirect)
+            and _valid_code_challenge(code_challenge)
+            and code_challenge_method == 'S256'
+        ):
+            state_payload['desktop_redirect'] = desktop_redirect
+            state_payload['code_challenge'] = code_challenge
+
+        state = 'glogin:' + signing.dumps(state_payload, salt='google_oauth_login')
+        redirect_uri = (
+            getattr(dj_settings, 'GOOGLE_REDIRECT_URI', None)
+            or os.getenv('GOOGLE_REDIRECT_URI', '').strip()
+            or request.build_absolute_uri(reverse('google_oauth_callback'))
+        )
+
+        params = {
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "state": state,
+            "prompt": "select_account",
+        }
+        auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?{urlencode(params)}"
+        response = redirect(auth_url)
+        response["Cross-Origin-Opener-Policy"] = "unsafe-none"
+        response.set_cookie(
+            GOOGLE_OAUTH_SESSION_COOKIE,
+            oauth_session,
+            max_age=GITHUB_OAUTH_STATE_MAX_AGE,
+            httponly=True,
+            secure=not dj_settings.DEBUG or request.is_secure(),
+            samesite="Lax",
+        )
+        return response
+
+
+class GoogleOAuthResultView(APIView):
+    """One-time PKCE code exchange for Desktop Google OAuth sign-in."""
+    permission_classes = [permissions.AllowAny]
+    throttle_scope = 'oauth_callback'
+
+    def post(self, request):
+        return _redeem_desktop_oauth_exchange(request, 'google-oauth-desktop')
+
+
+class GoogleOAuthCallbackView(APIView):
+    """Complete Google OAuth 2.0 Authorization Code flow and return via desktop loopback PKCE or popup."""
+    permission_classes = [permissions.AllowAny]
+    throttle_scope = 'oauth_callback'
+
+    def _finish(self, request, payload, status_code=200, target_origin=None, nonce=None, desktop_redirect=None, code_challenge=None):
+        import json
+        from django.http import HttpResponse
+
+        payload_with_source = {**payload, "source": "google-oauth"}
+        if (
+            _is_allowed_desktop_redirect(desktop_redirect)
+            and _valid_code_challenge(code_challenge)
+            and _valid_oauth_nonce(nonce)
+        ):
+            return _render_desktop_oauth_redirect(
+                desktop_redirect,
+                payload_with_source,
+                nonce,
+                code_challenge,
+                'google-oauth-desktop',
+                cookie_name=GOOGLE_OAUTH_SESSION_COOKIE,
+            )
+
+        req_origin = target_origin or request.headers.get("Origin") or request.GET.get("origin")
+        resolved_origin = req_origin if _is_allowed_frontend_origin(req_origin) else settings.FRONTEND_BASE_URL
+        target_origin_json = json.dumps(resolved_origin)
+        payload_str = json.dumps(payload_with_source).replace("<", "\\u003c")
+        status_message = "Authentication failed. Closing..." if payload.get("error") else "Authentication complete. Redirecting..."
+        html_content = f"""
+        <!DOCTYPE html>
+        <html>
+        <head><title>Authentication Redirect</title></head>
+        <body>
+            <p>{status_message}</p>
+            <script>
+                try {{
+                    const payload = {payload_str};
+                    if (window.opener) {{
+                        window.opener.postMessage(payload, {target_origin_json});
+                    }}
+                }} catch (e) {{}}
+                setTimeout(function() {{ window.close(); }}, 150);
+            </script>
+        </body>
+        </html>
+        """
+        response = HttpResponse(html_content, status=status_code)
+        response["Cross-Origin-Opener-Policy"] = "unsafe-none"
+        return response
+
+    def get(self, request):
+        import requests
+        from django.conf import settings as dj_settings
+        from django.urls import reverse
+
+        state = request.GET.get('state') or ''
+        if not state.startswith('glogin:'):
+            return self._finish(request, {"error": "Invalid or expired OAuth state"}, status_code=400)
+
+        try:
+            state_payload = signing.loads(
+                state[len('glogin:'):],
+                salt='google_oauth_login',
+                max_age=GITHUB_OAUTH_STATE_MAX_AGE,
+            )
+            if not isinstance(state_payload, dict):
+                raise signing.BadSignature("Invalid state payload")
+        except signing.BadSignature:
+            return self._finish(request, {"error": "Invalid or expired OAuth state"}, status_code=400)
+
+        target_origin = state_payload.get('origin')
+        nonce = state_payload.get('nonce')
+        desktop_redirect = state_payload.get('desktop_redirect')
+        code_challenge = state_payload.get('code_challenge')
+        state_session = (state_payload.get('session') or '').strip()
+        cookie_session = (request.COOKIES.get(GOOGLE_OAUTH_SESSION_COOKIE) or '').strip()
+        if not cookie_session or not state_session or not hmac.compare_digest(cookie_session, state_session):
+            return self._finish(
+                request,
+                {"error": "Invalid or expired OAuth session"},
+                status_code=400,
+                target_origin=target_origin,
+                nonce=nonce,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
+            )
+
+        oauth_error = request.GET.get('error_description') or request.GET.get('error')
+        if oauth_error:
+            return self._finish(
+                request,
+                {"error": oauth_error},
+                status_code=400,
+                target_origin=target_origin,
+                nonce=nonce,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
+            )
+
+        code = request.GET.get('code')
+        if not code:
+            return self._finish(
+                request,
+                {"error": "No code provided"},
+                status_code=400,
+                target_origin=target_origin,
+                nonce=nonce,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
+            )
+
+        client_id = dj_settings.SOCIAL_AUTH_GOOGLE_OAUTH2_KEY
+        client_secret = dj_settings.SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET
+        if not client_id or not client_secret:
+            return self._finish(
+                request,
+                {"error": "Google OAuth credentials are not configured on the server"},
+                status_code=500,
+                target_origin=target_origin,
+                nonce=nonce,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
+            )
+
+        redirect_uri = (
+            getattr(dj_settings, 'GOOGLE_REDIRECT_URI', None)
+            or os.getenv('GOOGLE_REDIRECT_URI', '').strip()
+            or request.build_absolute_uri(reverse('google_oauth_callback'))
+        )
+
+        token_res = requests.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "code": code,
+                "grant_type": "authorization_code",
+                "redirect_uri": redirect_uri,
+            },
+            timeout=15,
+        )
+        if token_res.status_code != 200:
+            return self._finish(
+                request,
+                {"error": "Failed to exchange Google authorization code"},
+                status_code=400,
+                target_origin=target_origin,
+                nonce=nonce,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
+            )
+
+        access_token = token_res.json().get("access_token")
+        if not access_token:
+            return self._finish(
+                request,
+                {"error": "No access token returned by Google"},
+                status_code=400,
+                target_origin=target_origin,
+                nonce=nonce,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
+            )
+
+        try:
+            backend = load_backend(load_strategy(request), 'google-oauth2', redirect_uri=None)
+            existing_ids = set(User.objects.filter(social_auth__provider='google-oauth2').values_list('pk', flat=True))
+            user = backend.do_auth(access_token)
+            is_new = bool(user and user.pk not in existing_ids and (timezone.now() - user.date_joined) < timedelta(seconds=60))
+        except (MissingBackend, AuthTokenError, AuthForbidden) as exc:
+            logger.warning("Google desktop OAuth failed: %s", exc)
+            return self._finish(
+                request,
+                {"error": "Google authentication failed"},
+                status_code=400,
+                target_origin=target_origin,
+                nonce=nonce,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
+            )
+        except Exception as exc:
+            logger.error("Unexpected error in Google desktop OAuth: %s", exc)
+            return self._finish(
+                request,
+                {"error": "Google authentication failed"},
+                status_code=400,
+                target_origin=target_origin,
+                nonce=nonce,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
+            )
+
+        if not user or not user.is_active:
+            return self._finish(
+                request,
+                {"error": "Google authentication failed"},
+                status_code=400,
+                target_origin=target_origin,
+                nonce=nonce,
+                desktop_redirect=desktop_redirect,
+                code_challenge=code_challenge,
+            )
+
+        _record_user_auth_metadata(user, method='google', request=request, is_new=is_new)
+        SandboxBootstrapService.ensure_personal_workspace(user)
+        return self._finish(
+            request,
+            build_auth_payload(user),
+            status_code=200,
+            target_origin=target_origin,
+            nonce=nonce,
+            desktop_redirect=desktop_redirect,
+            code_challenge=code_challenge,
         )
 
 

@@ -109,7 +109,19 @@ function loadTs(relPath) {
     if (id === "react-i18next") return { useTranslation: () => ({ t: (k) => k }) };
     if (id === "axios") return { __esModule: true, default: { post: async () => ({ status: 200, data: {} }) } };
     if (id === "@cloud") return loadTs("extensions/noop/index.ts");
-    if (id.startsWith("@/")) return loadTs(id.slice(2) + ".tsx");
+    if (id.startsWith("@/")) {
+      const base = id.slice(2);
+      if (fs.existsSync(path.resolve(srcDir, base + ".tsx"))) return loadTs(base + ".tsx");
+      if (fs.existsSync(path.resolve(srcDir, base + ".ts"))) return loadTs(base + ".ts");
+      return loadTs(base + ".tsx");
+    }
+    if (id.startsWith("./") || id.startsWith("../")) {
+      const dir = path.dirname(filename);
+      for (const ext of [".ts", ".tsx", "/index.ts", "/index.tsx"]) {
+        const candidate = path.resolve(dir, id + ext);
+        if (fs.existsSync(candidate)) return loadTs(path.relative(srcDir, candidate));
+      }
+    }
     return Module.prototype.require.call(loaded, id);
   };
 

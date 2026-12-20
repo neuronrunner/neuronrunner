@@ -8,6 +8,12 @@ from .conversations import (
     rename_conversation,
     undo_message,
 )
+from .local_sync import (
+    sync_local_conversation,
+    sync_local_run_delta,
+    sync_local_run_finish,
+    sync_local_run_start,
+)
 from .memories import delete_all_memories, delete_memory, list_memories, update_memory
 from .memory_tools import (
     memory_add,
@@ -52,4 +58,8 @@ __all__ = [
     'byos_mcp_bridge',
     'stateful_openai_chat_completions',
     'create_chat_request',
+    'sync_local_conversation',
+    'sync_local_run_start',
+    'sync_local_run_delta',
+    'sync_local_run_finish',
 ]

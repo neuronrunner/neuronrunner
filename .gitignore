@@ -31,3 +31,7 @@ dump.rdb
 /deploy/data/
 /deploy/backups/
 /deploy/.admin-credentials
+desktop/out/
+desktop/release/
+!desktop/build/
+!desktop/build/**

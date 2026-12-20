@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 import threading
 import time
@@ -20,6 +21,26 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
 from django.conf import settings
+
+try:
+    import orjson as _orjson
+except ImportError:
+    _orjson = None
+
+
+def _fast_dumps(obj: Any) -> str:
+    if _orjson is not None:
+        try:
+            return _orjson.dumps(obj, option=_orjson.OPT_NON_STR_KEYS).decode("utf-8")
+        except TypeError:
+            pass
+    return json.dumps(obj, separators=(",", ":"))
+
+
+def _fast_loads(raw: str) -> Any:
+    if _orjson is not None:
+        return _orjson.loads(raw)
+    return json.loads(raw)
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +70,16 @@ _mem_lock = threading.Lock()
 _mem_streams: Dict[str, Dict[str, Any]] = {}
 
 # Per-request ordered broadcast queue (eliminates ThreadPoolExecutor reordering races)
-_broadcast_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="req_event_ws")
+_BROADCAST_WORKERS = max(4, int(os.getenv("REQUEST_EVENT_BROADCAST_WORKERS", "16")))
+_broadcast_executor = ThreadPoolExecutor(max_workers=_BROADCAST_WORKERS, thread_name_prefix="req_event_ws")
 _dispatch_lock = threading.Lock()
 _dispatch_queues: Dict[str, deque] = {}
 _dispatch_active: set[str] = set()
+
+# Per-request live WebSocket viewer counts (for on-demand desktop live relay)
+_viewer_lock = threading.Lock()
+_mem_viewers: Dict[str, int] = {}
+VIEWER_COUNT_TTL_SECONDS = 3600
 
 
 def _use_redis() -> bool:
@@ -98,6 +125,64 @@ def _seq_key(request_id: str) -> str:
 
 def _stream_key(request_id: str) -> str:
     return f"chat:req:{request_id}:events"
+
+
+def _viewers_key(request_id: str) -> str:
+    return f"chat:req:{request_id}:viewers"
+
+
+def increment_request_viewers(request_id: str) -> int:
+    """Increment active live-viewer count for a request and return the new count."""
+    rid = str(request_id)
+    client, _ = _get_redis()
+    if client is not None:
+        try:
+            count = int(client.incr(_viewers_key(rid)))
+            client.expire(_viewers_key(rid), VIEWER_COUNT_TTL_SECONDS)
+            return max(0, count)
+        except Exception:
+            pass
+    with _viewer_lock:
+        count = _mem_viewers.get(rid, 0) + 1
+        _mem_viewers[rid] = count
+        return count
+
+
+def decrement_request_viewers(request_id: str) -> int:
+    """Decrement active live-viewer count for a request (clamped at 0)."""
+    rid = str(request_id)
+    client, _ = _get_redis()
+    if client is not None:
+        try:
+            count = int(client.decr(_viewers_key(rid)))
+            if count <= 0:
+                client.delete(_viewers_key(rid))
+                return 0
+            client.expire(_viewers_key(rid), VIEWER_COUNT_TTL_SECONDS)
+            return count
+        except Exception:
+            pass
+    with _viewer_lock:
+        count = max(0, _mem_viewers.get(rid, 0) - 1)
+        if count == 0:
+            _mem_viewers.pop(rid, None)
+        else:
+            _mem_viewers[rid] = count
+        return count
+
+
+def get_request_viewer_count(request_id: str) -> int:
+    """Return active live-viewer count for a request."""
+    rid = str(request_id)
+    client, _ = _get_redis()
+    if client is not None:
+        try:
+            raw = client.get(_viewers_key(rid))
+            return max(0, int(raw)) if raw is not None else 0
+        except Exception:
+            pass
+    with _viewer_lock:
+        return max(0, _mem_viewers.get(rid, 0))
 
 
 def _prune_mem_streams_locked() -> None:
@@ -199,7 +284,7 @@ def emit_request_event(
     client, emit_script = _get_redis()
     if client is not None and emit_script is not None:
         try:
-            payload_json = json.dumps({"type": event_type, "data": data}, separators=(",", ":"))
+            payload_json = _fast_dumps({"type": event_type, "data": data})
             seq = int(
                 emit_script(
                     keys=[_seq_key(rid), _stream_key(rid)],
@@ -286,7 +371,7 @@ def read_request_events(
                 raw_payload = fields.get("payload")
                 if not raw_payload:
                     continue
-                parsed = json.loads(raw_payload)
+                parsed = _fast_loads(raw_payload)
                 events.append({
                     "seq": seq,
                     "type": parsed.get("type"),
@@ -318,9 +403,13 @@ def clear_request_events(request_id: str) -> None:
     rid = str(request_id)
     with _mem_lock:
         _mem_streams.pop(rid, None)
+    with _viewer_lock:
+        _mem_viewers.pop(rid, None)
+    with _dispatch_lock:
+        _dispatch_queues.pop(rid, None)
     client, _ = _get_redis()
     if client is not None:
         try:
-            client.delete(_seq_key(rid), _stream_key(rid))
+            client.delete(_seq_key(rid), _stream_key(rid), _viewers_key(rid))
         except Exception:
             pass

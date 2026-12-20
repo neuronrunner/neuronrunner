@@ -1,0 +1,89 @@
+#!/bin/bash
+# Neuron Runner Desktop — macOS .pkg postinstall script
+# Checks for Docker / OrbStack and automatically installs Docker Desktop if missing.
+
+set -euo pipefail
+
+# Use root-owned /var/log rather than predictable /tmp paths to prevent symlink/TOCTOU attacks
+LOG_FILE="/var/log/neuronrunner-docker-postinstall.log"
+if [ -d "/var/log" ] && [ -w "/var/log" ]; then
+    exec >>"$LOG_FILE" 2>&1
+fi
+
+TMP_DIR=""
+cleanup() {
+    if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
+        rm -rf "$TMP_DIR"
+    fi
+}
+trap cleanup EXIT
+
+echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Neuron Runner postinstall: checking Docker dependency..."
+
+# Resolve the logged-in console user
+CONSOLE_USER="$(stat -f "%Su" /dev/console 2>/dev/null || true)"
+if [ "$CONSOLE_USER" = "root" ] || [ "$CONSOLE_USER" = "loginwindow" ]; then
+    CONSOLE_USER=""
+fi
+
+# Skip if Docker CLI, Docker Desktop, or OrbStack is already installed
+if command -v docker >/dev/null 2>&1 \
+    || [ -d "/Applications/Docker.app" ] \
+    || [ -d "/Applications/OrbStack.app" ] \
+    || [ -x "/usr/local/bin/docker" ] \
+    || [ -x "/opt/homebrew/bin/docker" ]; then
+    echo "Docker runtime already installed."
+    exit 0
+fi
+
+# 1. Try Homebrew Cask if Homebrew is installed for the console user
+BREW_BIN=""
+if [ -x "/opt/homebrew/bin/brew" ]; then
+    BREW_BIN="/opt/homebrew/bin/brew"
+elif [ -x "/usr/local/bin/brew" ]; then
+    BREW_BIN="/usr/local/bin/brew"
+fi
+
+if [ -n "$BREW_BIN" ] && [ -n "$CONSOLE_USER" ]; then
+    echo "Installing Docker Desktop via Homebrew for user ${CONSOLE_USER}..."
+    if su - "$CONSOLE_USER" -c "\"$BREW_BIN\" install --cask docker"; then
+        echo "Docker Desktop installed via Homebrew."
+        exit 0
+    fi
+    echo "Homebrew install failed, falling back to official Docker.dmg..."
+fi
+
+# 2. Fallback: Download official Docker.dmg matching Apple Silicon (arm64) or Intel (amd64)
+ARCH="$(uname -m)"
+if [ "$ARCH" = "arm64" ]; then
+    DMG_URL="https://desktop.docker.com/mac/main/arm64/Docker.dmg"
+else
+    DMG_URL="https://desktop.docker.com/mac/main/amd64/Docker.dmg"
+fi
+
+TMP_DIR="$(mktemp -d)"
+chmod 700 "$TMP_DIR"
+TMP_DMG="${TMP_DIR}/Docker.dmg"
+
+echo "Downloading ${DMG_URL}..."
+if curl -fsSL "$DMG_URL" -o "$TMP_DMG"; then
+    MOUNT_POINT="/Volumes/Docker"
+    hdiutil attach "$TMP_DMG" -nobrowse -quiet || true
+    if [ -x "${MOUNT_POINT}/Docker.app/Contents/MacOS/install" ]; then
+        echo "Running official Docker.app installer..."
+        if [ -n "$CONSOLE_USER" ]; then
+            "${MOUNT_POINT}/Docker.app/Contents/MacOS/install" --accept-license --user="$CONSOLE_USER" || true
+        else
+            "${MOUNT_POINT}/Docker.app/Contents/MacOS/install" --accept-license || true
+        fi
+    elif [ -d "${MOUNT_POINT}/Docker.app" ]; then
+        echo "Copying Docker.app to /Applications..."
+        cp -R "${MOUNT_POINT}/Docker.app" /Applications/ || true
+    fi
+    hdiutil detach "$MOUNT_POINT" -quiet || true
+    echo "Docker Desktop installation finished."
+else
+    echo "Warning: Could not download Docker.dmg (offline?). User can install Docker from inside Neuron Runner Desktop."
+fi
+
+exit 0

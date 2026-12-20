@@ -1,0 +1,1090 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import http from "node:http";
+import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
+import type { AddressInfo } from "node:net";
+
+import { ProfileStore } from "../src/main/profiles/profile-store";
+import { AuthKeychain, type SafeStorageAdapter } from "../src/main/auth/keychain";
+import { LoopbackStaticServer } from "../src/main/static-server";
+import { SSHManager, parseSSHConfigText } from "../src/main/ssh/ssh-manager";
+import {
+  PortForwardManager,
+  buildProxyTargetPath,
+  findAvailablePort,
+} from "../src/main/tunnel/port-forwarder";
+import { OAuthFlowManager } from "../src/main/auth/oauth-flow";
+import { buildMacDmgInstallScript } from "../src/main/local-runtime/docker-installer";
+import { isAllowedExternalUrl, isSameLoopbackOrigin } from "../src/main/window-manager";
+import {
+  LocalDockerRuntime,
+  isManagedContainerName,
+  sanitizeLocalContainerSlug,
+  validatePortMappings,
+  validateWorkspaceMountPath,
+  type DockerCommandRunner,
+} from "../src/main/local-runtime/docker-runtime";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { CloudSyncManager } from "../src/main/sync/sync-outbox";
+import {
+  LocalAgentManager,
+  parseCliStreamLine,
+  wrapWithBubblewrap,
+} from "../src/main/local-agent/local-agent-manager";
+
+function makeTmpDir(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "nr-desktop-test-"));
+}
+
+test("ProfileStore manages built-in and custom self-hosted profiles and tests connectivity", async () => {
+  const tmpDir = makeTmpDir();
+  const store = new ProfileStore(tmpDir);
+
+  const initial = store.list();
+  assert.equal(initial.activeProfileId, "cloud");
+  assert.ok(initial.profiles.some((p) => p.id === "cloud"));
+  assert.ok(initial.profiles.some((p) => p.id === "local"));
+
+  assert.throws(() => store.remove("cloud"), /cannot be removed/i);
+  assert.throws(
+    () => store.upsert({ name: "Bad", kind: "self-hosted", apiUrl: "ftp://example.com" }),
+    /http:\/\/ or https:\/\//i
+  );
+
+  // Spin up a real local mock health server
+  const healthSrv = http.createServer((req, res) => {
+    if (req.url === "/health/") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "ok" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((r) => healthSrv.listen(0, "127.0.0.1", r));
+  const { port } = healthSrv.address() as AddressInfo;
+
+  try {
+    const custom = store.upsert({
+      name: "My VPS",
+      kind: "self-hosted",
+      apiUrl: `http://127.0.0.1:${port}/`,
+    });
+    assert.equal(custom.apiUrl, `http://127.0.0.1:${port}`);
+
+    const testRes = await store.testConnection(custom.apiUrl);
+    assert.equal(testRes.ok, true);
+    assert.equal(testRes.status, 200);
+
+    store.setActive(custom.id);
+    assert.equal(store.getActive().id, custom.id);
+
+    // Persisted reload check
+    const reloaded = new ProfileStore(tmpDir);
+    assert.equal(reloaded.getActive().id, custom.id);
+
+    reloaded.remove(custom.id);
+    assert.equal(reloaded.getActive().id, "cloud");
+  } finally {
+    await new Promise<void>((r) => healthSrv.close(() => r()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("AuthKeychain encrypts tokens per profile and isolates sessions", () => {
+  const tmpDir = makeTmpDir();
+  const mockSafeStorage: SafeStorageAdapter = {
+    isEncryptionAvailable: () => true,
+    encryptString: (text) => Buffer.from(`ENC:${text}`, "utf8"),
+    decryptString: (buf) => {
+      const s = buf.toString("utf8");
+      assert.ok(s.startsWith("ENC:"));
+      return s.slice(4);
+    },
+  };
+
+  try {
+    const keychain = new AuthKeychain(tmpDir, mockSafeStorage);
+    const saveCloud = keychain.saveTokens("cloud", {
+      token: "cloud-jwt-123",
+      refreshToken: "cloud-refresh-456",
+      userJson: JSON.stringify({ email: "cloud@example.com" }),
+    });
+    assert.equal(saveCloud.encrypted, true);
+
+    keychain.saveTokens("local", {
+      token: "local-jwt-999",
+      refreshToken: null,
+      userJson: JSON.stringify({ email: "local@example.com" }),
+    });
+
+    assert.equal(keychain.getTokens("cloud")?.token, "cloud-jwt-123");
+    assert.equal(keychain.getTokens("local")?.token, "local-jwt-999");
+
+    // Verify raw file on disk does not contain plaintext token
+    const rawVault = fs.readFileSync(path.join(tmpDir, "auth-vault.json"), "utf8");
+    assert.equal(rawVault.includes("cloud-jwt-123"), false);
+
+    keychain.clearTokens("cloud");
+    assert.equal(keychain.getTokens("cloud"), null);
+    assert.equal(keychain.getTokens("local")?.token, "local-jwt-999");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("LoopbackStaticServer serves SPA routes, dynamic /config.js, and blocks traversal", async () => {
+  const tmpDir = makeTmpDir();
+  const rendererDir = path.join(tmpDir, "renderer");
+  fs.mkdirSync(rendererDir, { recursive: true });
+  fs.writeFileSync(path.join(rendererDir, "index.html"), "<html><body>NR_SPA</body></html>");
+  fs.writeFileSync(path.join(tmpDir, "secret.txt"), "TOP_SECRET");
+
+  let activeApiUrl = "https://api.neuronrunner.com";
+  const server = new LoopbackStaticServer({
+    rendererDir,
+    preferredPort: 0,
+    getActiveProfile: () => ({
+      id: "cloud",
+      name: "Cloud",
+      kind: "cloud",
+      apiUrl: activeApiUrl,
+      createdAt: new Date().toISOString(),
+    }),
+  });
+
+  try {
+    const origin = await server.start();
+
+    const cfg1 = await (await fetch(`${origin}/config.js`)).text();
+    assert.ok(cfg1.includes("https://api.neuronrunner.com"));
+    assert.ok(cfg1.includes('"DESKTOP_MODE":true'));
+
+    activeApiUrl = "http://127.0.0.1:8000";
+    const cfg2 = await (await fetch(`${origin}/config.js`)).text();
+    assert.ok(cfg2.includes("http://127.0.0.1:8000"));
+
+    // SPA fallback on /chat/abc
+    const spa = await fetch(`${origin}/chat/abc`);
+    assert.equal(spa.status, 200);
+    assert.ok((await spa.text()).includes("NR_SPA"));
+
+    // Health endpoint
+    const health = await (await fetch(`${origin}/__nr_desktop/health`)).json();
+    assert.equal(health.ok, true);
+    assert.equal(health.apiUrl, "http://127.0.0.1:8000");
+
+    // Path traversal blocked
+    const traversal = await fetch(`${origin}/..%2fsecret.txt`);
+    assert.equal(traversal.status, 403);
+  } finally {
+    await server.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("SSHManager parses ~/.ssh/config and generates Ed25519 keypair", () => {
+  const tmpDir = makeTmpDir();
+  try {
+    const sampleConfig = `
+# Sample SSH config
+Host *
+  ServerAliveInterval 60
+
+Host hetzner-gpu
+  HostName 203.0.113.50
+  User ubuntu
+  Port 2222
+  IdentityFile ~/.ssh/id_gpu
+
+Host staging
+  HostName staging.example.com
+  User deploy
+`;
+    const parsed = parseSSHConfigText(sampleConfig);
+    assert.equal(parsed.length, 2);
+    assert.equal(parsed[0].alias, "hetzner-gpu");
+    assert.equal(parsed[0].host, "203.0.113.50");
+    assert.equal(parsed[0].port, 2222);
+    assert.equal(parsed[0].username, "ubuntu");
+    assert.equal(parsed[1].alias, "staging");
+    assert.equal(parsed[1].port, 22);
+
+    const ssh = new SSHManager(tmpDir);
+    const key = ssh.ensureGeneratedKey();
+    assert.ok(key.publicKey.startsWith("ssh-ed25519 "));
+    assert.ok(fs.existsSync(key.keyPath));
+
+    const added = ssh.upsert({
+      name: "Hetzner GPU",
+      host: "203.0.113.50",
+      port: 2222,
+      username: "ubuntu",
+      authMethod: "generated-key",
+      remoteWorkdir: "/workspace",
+      useDocker: true,
+      dockerImage: "ghcr.io/neuronrunner/sandbox:latest",
+    });
+    assert.equal(ssh.list().length, 1);
+    assert.equal(ssh.getById(added.id)?.host, "203.0.113.50");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("PortForwardManager proxies HTTP traffic to 127.0.0.1 and rejects reserved/busy ports", async () => {
+  const tmpDir = makeTmpDir();
+  const ssh = new SSHManager(tmpDir);
+  const pf = new PortForwardManager(ssh);
+
+  const upstream = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        path: req.url,
+        auth: req.headers.authorization || null,
+      })
+    );
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamPort = (upstream.address() as AddressInfo).port;
+
+  try {
+    // Reserved port rejected with suggestion
+    const reserved = await pf.create({
+      label: "Reserved",
+      source: "http-proxy",
+      localPort: 6080,
+      targetUrl: `http://127.0.0.1:${upstreamPort}`,
+    });
+    assert.equal(reserved.ok, false);
+    assert.ok(reserved.suggestedPort && reserved.suggestedPort > 6080);
+
+    // Active HTTP proxy forward
+    const freePort = await findAvailablePort(18100);
+    const created = await pf.create({
+      label: "Upstream Test",
+      source: "http-proxy",
+      localPort: freePort,
+      targetUrl: `http://127.0.0.1:${upstreamPort}`,
+      authHeader: "Bearer test-secret",
+    });
+    assert.equal(created.ok, true);
+    assert.equal(created.rule?.status, "active");
+
+    const proxied = await (await fetch(`http://127.0.0.1:${freePort}/hello?x=1`)).json();
+    assert.equal(proxied.ok, true);
+    assert.equal(proxied.path, "/hello?x=1");
+    assert.equal(proxied.auth, "Bearer test-secret");
+
+    // Busy port conflict returns suggestedPort
+    const conflict = await pf.create({
+      label: "Conflict",
+      source: "http-proxy",
+      localPort: freePort,
+      targetUrl: `http://127.0.0.1:${upstreamPort}`,
+    });
+    assert.equal(conflict.ok, false);
+    assert.ok(conflict.suggestedPort && conflict.suggestedPort !== freePort);
+
+    await pf.stopAll();
+    assert.equal(pf.activeCount(), 0);
+  } finally {
+    await pf.stopAll();
+    await new Promise<void>((r) => upstream.close(() => r()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("OAuthFlowManager enforces state validation and completes loopback PKCE flow for GitHub and Google", async () => {
+  // 1. Deep-link callback rejects missing/mismatched state and accepts matching state
+  let openedUrl = "";
+  const oauth = new OAuthFlowManager(async (url) => {
+    openedUrl = url;
+  });
+
+  const mismatchPromise = oauth.start("github", { apiUrl: "https://api.neuronrunner.com" });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(openedUrl.startsWith("https://api.neuronrunner.com/auth/github/login/"));
+
+  // Missing state must fail
+  assert.equal(oauth.handleDeepLink("neuronrunner://auth/callback?token=stolen"), true);
+  const mismatchResult = await mismatchPromise;
+  assert.equal(mismatchResult.ok, false);
+  assert.match(mismatchResult.error || "", /state mismatch/i);
+
+  // 2. End-to-end loopback PKCE flow for both GitHub and Google
+  for (const provider of ["github", "google"] as const) {
+    let seenChallenge = "";
+    let seenNonce = "";
+    let seenExchangeBody: Record<string, string> | null = null;
+
+    const mockBackend = http.createServer((req, res) => {
+      if (req.method === "POST" && req.url === `/auth/${provider}/result/`) {
+        let body = "";
+        req.on("data", (chunk) => {
+          body += String(chunk);
+        });
+        req.on("end", () => {
+          seenExchangeBody = JSON.parse(body);
+          const computed = crypto
+            .createHash("sha256")
+            .update(seenExchangeBody!.code_verifier)
+            .digest("base64url");
+          if (computed !== seenChallenge || seenExchangeBody!.nonce !== seenNonce) {
+            res.writeHead(403, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "PKCE mismatch" }));
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              source: `${provider}-oauth`,
+              token: `${provider}-jwt-123`,
+              refresh: `${provider}-ref-456`,
+              user: { uuid: "u-1", email: "dev@example.com" },
+            })
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end("Not found");
+    });
+
+    await new Promise<void>((r) => mockBackend.listen(0, "127.0.0.1", r));
+    const backendPort = (mockBackend.address() as AddressInfo).port;
+
+    try {
+      const flow = new OAuthFlowManager(async (url) => {
+        const parsed = new URL(url);
+        assert.equal(parsed.pathname, `/auth/${provider}/login/`);
+        assert.equal(parsed.searchParams.get("desktop"), "1");
+        assert.equal(parsed.searchParams.get("code_challenge_method"), "S256");
+        seenChallenge = parsed.searchParams.get("code_challenge") || "";
+        seenNonce = parsed.searchParams.get("nonce") || "";
+        const desktopRedirect = parsed.searchParams.get("desktop_redirect") || "";
+        assert.match(desktopRedirect, /^http:\/\/127\.0\.0\.1:\d+\/oauth\/callback$/);
+
+        // Simulate system browser being redirected by backend back to desktop loopback
+        const cbUrl = new URL(desktopRedirect);
+        cbUrl.searchParams.set("code", "one-time-code-xyz");
+        cbUrl.searchParams.set("state", seenNonce);
+        const cbRes = await fetch(cbUrl.toString());
+        assert.equal(cbRes.status, 200);
+      });
+
+      const result = await flow.start(provider, { apiUrl: `http://127.0.0.1:${backendPort}` });
+      assert.equal(result.ok, true);
+      assert.equal(result.provider, provider);
+      assert.equal(result.token, `${provider}-jwt-123`);
+      assert.equal(result.refresh, `${provider}-ref-456`);
+      assert.ok(seenExchangeBody);
+    } finally {
+      mockBackend.closeAllConnections?.();
+      await new Promise<void>((r) => mockBackend.close(() => r()));
+    }
+  }
+});
+
+test("LocalDockerRuntime validates inputs and manages local container lifecycle", async () => {
+  const tmpDir = makeTmpDir();
+  const projectDir = path.join(tmpDir, "my-project");
+  fs.mkdirSync(projectDir, { recursive: true });
+
+  // Validation helpers
+  assert.equal(sanitizeLocalContainerSlug("My Dev Box!!"), "my-dev-box");
+  assert.equal(sanitizeLocalContainerSlug("   ---  "), "");
+  assert.equal(isManagedContainerName("nr-local-dev-box"), true);
+  assert.equal(isManagedContainerName("nr-sandbox-workspace-1"), true);
+  assert.equal(isManagedContainerName("postgres-prod"), false);
+
+  assert.equal(validateWorkspaceMountPath("/").ok, false);
+  assert.equal(validateWorkspaceMountPath("/etc").ok, false);
+  assert.equal(validateWorkspaceMountPath("/etc/ssh").ok, false);
+  assert.equal(validateWorkspaceMountPath("/var/run").ok, false);
+  assert.equal(validateWorkspaceMountPath("/root/.ssh").ok, false);
+  assert.equal(validateWorkspaceMountPath(`${projectDir},readonly`).ok, false);
+  assert.equal(validateWorkspaceMountPath(projectDir).ok, true);
+
+  assert.equal(validatePortMappings([{ hostPort: 22, containerPort: 22 }]).ok, false);
+  assert.equal(validatePortMappings([{ hostPort: 6080, containerPort: 6080 }]).ok, false);
+  const validPorts = validatePortMappings([{ hostPort: 3000, containerPort: 3000 }]);
+  assert.equal(validPorts.ok, true);
+  if (validPorts.ok) {
+    assert.deepEqual(validPorts.dockerArgs, ["-p", "127.0.0.1:3000:3000"]);
+  }
+
+  // Simulated Docker daemon
+  const containers = new Map<
+    string,
+    { id: string; name: string; image: string; state: string; status: string; displayName: string; workspacePath: string; cpus: string; mem: string }
+  >();
+  const executedCommands: string[][] = [];
+
+  const mockRunner: DockerCommandRunner = async (_cmd, args) => {
+    executedCommands.push(args);
+    if (args[0] === "version") return { ok: true, stdout: "27.3.1", stderr: "" };
+    if (args[0] === "info") return { ok: true, stdout: "Docker Desktop", stderr: "" };
+    if (args[0] === "compose") return { ok: true, stdout: "v2.29.0", stderr: "" };
+    if (args[0] === "image" && args[1] === "inspect") {
+      // Simulate neuronrunner-sandbox:latest not built yet -> fallback to python:3.11-slim
+      return { ok: false, stdout: "", stderr: "No such image" };
+    }
+    if (args[0] === "ps") {
+      const nameFilterIdx = args.indexOf("--filter");
+      if (nameFilterIdx >= 0 && args[nameFilterIdx + 1]?.startsWith("name=^/")) {
+        const wanted = args[nameFilterIdx + 1].replace(/^name=\^\//, "").replace(/\$$/, "");
+        return { ok: true, stdout: containers.has(wanted) ? wanted : "", stderr: "" };
+      }
+      if (args.includes("label=neuronrunner.desktop=true")) {
+        const lines = Array.from(containers.values()).map((c) =>
+          [c.id, c.name, c.image, c.status, c.state, "127.0.0.1:3000->3000/tcp", "2026-12-19", c.displayName, c.workspacePath, c.cpus, c.mem].join("\t")
+        );
+        return { ok: true, stdout: lines.join("\n"), stderr: "" };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    }
+    if (args[0] === "run") {
+      const nameIdx = args.indexOf("--name");
+      const containerName = args[nameIdx + 1];
+      const image = args[args.length - 3]; // ... <image> sleep infinity
+      const displayLabel = args.find((a) => a.startsWith("neuronrunner.display_name="))?.split("=")[1] || containerName;
+      const wsLabel = args.find((a) => a.startsWith("neuronrunner.workspace_path="))?.split("=")[1] || "";
+      const cpuLabel = args.find((a) => a.startsWith("neuronrunner.cpus="))?.split("=")[1] || "";
+      const memLabel = args.find((a) => a.startsWith("neuronrunner.memory_gb="))?.split("=")[1] || "";
+      containers.set(containerName, {
+        id: "abc123def456",
+        name: containerName,
+        image,
+        state: "running",
+        status: "Up 2 seconds",
+        displayName: displayLabel,
+        workspacePath: wsLabel,
+        cpus: cpuLabel,
+        mem: memLabel,
+      });
+      return { ok: true, stdout: "abc123def4567890", stderr: "" };
+    }
+    if (args[0] === "stop") {
+      const c = containers.get(args[1]);
+      if (c) {
+        c.state = "exited";
+        c.status = "Exited (0) 1 second ago";
+      }
+      return { ok: true, stdout: args[1], stderr: "" };
+    }
+    if (args[0] === "start") {
+      const c = containers.get(args[1]);
+      if (c) {
+        c.state = "running";
+        c.status = "Up 1 second";
+      }
+      return { ok: true, stdout: args[1], stderr: "" };
+    }
+    if (args[0] === "rm") {
+      containers.delete(args[2]);
+      return { ok: true, stdout: args[2], stderr: "" };
+    }
+    return { ok: false, stdout: "", stderr: `Unexpected command: ${args.join(" ")}` };
+  };
+
+  try {
+    const runtime = new LocalDockerRuntime({ commandRunner: mockRunner });
+
+    // Create container with auto image fallback, folder mount, CPU/RAM limits, and loopback port
+    const created = await runtime.createContainer({
+      name: "Swift Sandbox",
+      image: "auto",
+      workspacePath: projectDir,
+      cpuLimit: 4,
+      memoryGb: 8,
+      ports: [{ hostPort: 3000, containerPort: 3000 }],
+    });
+    assert.equal(created.ok, true);
+    assert.equal(created.container?.containerName, "nr-local-swift-sandbox");
+    assert.equal(created.container?.image, "python:3.11-slim");
+    assert.equal(created.container?.workspacePath, projectDir);
+    assert.equal(created.container?.cpuLimit, 4);
+    assert.equal(created.container?.memoryGb, 8);
+
+    const runCmd = executedCommands.find((a) => a[0] === "run");
+    assert.ok(runCmd);
+    assert.ok(runCmd.includes("127.0.0.1:3000:3000"));
+    assert.ok(runCmd.includes("--mount"));
+    assert.ok(runCmd.includes(`type=bind,source=${projectDir},target=/workspace`));
+
+    // Duplicate name rejected
+    const dup = await runtime.createContainer({ name: "Swift Sandbox" });
+    assert.equal(dup.ok, false);
+    assert.match(dup.error || "", /already exists/i);
+
+    // Stop, start, and reject unmanaged container
+    const stopped = await runtime.stopContainer("nr-local-swift-sandbox");
+    assert.equal(stopped.ok, true);
+    assert.equal(stopped.container?.state, "exited");
+
+    const started = await runtime.startContainer("nr-local-swift-sandbox");
+    assert.equal(started.ok, true);
+    assert.equal(started.container?.state, "running");
+
+    const forbidden = await runtime.removeContainer("unrelated-postgres");
+    assert.equal(forbidden.ok, false);
+
+    // Remove managed container
+    const removed = await runtime.removeContainer("nr-local-swift-sandbox");
+    assert.equal(removed.ok, true);
+    assert.equal(removed.containers?.length, 0);
+
+    // Docker unavailable handling
+    const offlineRuntime = new LocalDockerRuntime({
+      commandRunner: async () => ({ ok: false, stdout: "", stderr: "spawn docker ENOENT" }),
+    });
+    const offlineRes = await offlineRuntime.createContainer({ name: "test-box" });
+    assert.equal(offlineRes.ok, false);
+    assert.equal(offlineRes.dockerUnavailable, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("LocalDockerRuntime detects missing/stopped/permission states and auto-installs Docker", async () => {
+  const noSleep = async () => {};
+
+  // 1. Linux: Docker not installed -> auto-install via pkexec -> daemon running
+  let installed = false;
+  let daemonRunning = false;
+  const progressEvents: Array<{ stage: string; percent: number; done: boolean }> = [];
+  const linuxCalls: Array<{ cmd: string; args: string[] }> = [];
+
+  const linuxRuntime = new LocalDockerRuntime({
+    platform: "linux",
+    username: "devuser",
+    isRoot: false,
+    sleep: noSleep,
+    commandRunner: async (cmd, args) => {
+      linuxCalls.push({ cmd, args });
+      if (cmd === "docker" && args[0] === "version") {
+        if (installed && daemonRunning) return { ok: true, stdout: "27.4.0", stderr: "" };
+        if (installed) return { ok: false, stdout: "", stderr: "Cannot connect to the Docker daemon" };
+        return { ok: false, stdout: "", stderr: "spawn docker ENOENT" };
+      }
+      if (cmd === "docker" && args[0] === "--version") {
+        if (installed) return { ok: true, stdout: "Docker version 27.4.0", stderr: "" };
+        return { ok: false, stdout: "", stderr: "spawn docker ENOENT" };
+      }
+      if (cmd === "docker" && args[0] === "info") {
+        return { ok: true, stdout: "Ubuntu 24.04 LTS", stderr: "" };
+      }
+      if (cmd === "docker" && args[0] === "compose") {
+        return { ok: true, stdout: "Docker Compose version v2.29.1", stderr: "" };
+      }
+      if (cmd === "docker" && args[0] === "ps") {
+        return { ok: true, stdout: "", stderr: "" };
+      }
+      if (cmd === "which" && args[0] === "pkexec") {
+        return { ok: true, stdout: "/usr/bin/pkexec", stderr: "" };
+      }
+      if (cmd === "pkexec") {
+        installed = true;
+        daemonRunning = true;
+        return { ok: true, stdout: "Installed docker.io and started docker.service", stderr: "" };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+
+  const beforeStatus = await linuxRuntime.getStatus();
+  assert.equal(beforeStatus.dockerAvailable, false);
+  assert.equal(beforeStatus.dockerCliInstalled, false);
+  assert.equal(beforeStatus.dockerInstallState, "not_installed");
+
+  const installRes = await linuxRuntime.installDocker((p) => {
+    progressEvents.push({ stage: p.stage, percent: p.percent, done: p.done });
+  });
+  assert.equal(installRes.ok, true);
+  assert.equal(installRes.status?.dockerAvailable, true);
+  assert.equal(installRes.status?.dockerInstallState, "ready");
+  assert.equal(installRes.status?.dockerVersion, "27.4.0");
+  assert.ok(progressEvents.some((e) => e.stage === "installing"));
+  assert.ok(progressEvents.some((e) => e.done && e.percent === 100));
+  const pkexecCall = linuxCalls.find((c) => c.cmd === "pkexec");
+  assert.ok(pkexecCall);
+  assert.match(pkexecCall.args[2] || "", /docker\.io/);
+  assert.match(pkexecCall.args[2] || "", /usermod -aG docker "devuser"/);
+
+  // 2. Permission denied state on Linux -> fix permissions flags requiresRelogin
+  const permRuntime = new LocalDockerRuntime({
+    platform: "linux",
+    username: "devuser",
+    isRoot: false,
+    sleep: noSleep,
+    commandRunner: async (cmd, args) => {
+      if (cmd === "docker" && args[0] === "version") {
+        return { ok: false, stdout: "", stderr: "permission denied while trying to connect to the Docker daemon socket" };
+      }
+      if (cmd === "docker" && args[0] === "--version") {
+        return { ok: true, stdout: "Docker version 27.4.0", stderr: "" };
+      }
+      if (cmd === "which" && args[0] === "pkexec") {
+        return { ok: true, stdout: "/usr/bin/pkexec", stderr: "" };
+      }
+      if (cmd === "pkexec") {
+        return { ok: true, stdout: "Added devuser to docker group", stderr: "" };
+      }
+      return { ok: false, stdout: "", stderr: "" };
+    },
+  });
+
+  const permStatus = await permRuntime.getStatus();
+  assert.equal(permStatus.dockerAvailable, false);
+  assert.equal(permStatus.dockerCliInstalled, true);
+  assert.equal(permStatus.dockerPermissionDenied, true);
+  assert.equal(permStatus.dockerInstallState, "permission_denied");
+
+  const permFixRes = await permRuntime.installDocker();
+  assert.equal(permFixRes.ok, true);
+  assert.equal(permFixRes.requiresRelogin, true);
+
+  // 3. macOS: Docker CLI installed but daemon stopped -> startDockerDaemon launches Docker.app
+  let macDaemonUp = false;
+  const macCalls: string[] = [];
+  const macRuntime = new LocalDockerRuntime({
+    platform: "darwin",
+    arch: "arm64",
+    sleep: noSleep,
+    commandRunner: async (cmd, args) => {
+      macCalls.push(`${cmd} ${args.join(" ")}`);
+      if (cmd === "docker" && args[0] === "version") {
+        return macDaemonUp
+          ? { ok: true, stdout: "27.3.1", stderr: "" }
+          : { ok: false, stdout: "", stderr: "Cannot connect to the Docker daemon" };
+      }
+      if (cmd === "docker" && args[0] === "--version") {
+        return { ok: true, stdout: "Docker version 27.3.1", stderr: "" };
+      }
+      if (cmd === "test") return { ok: false, stdout: "", stderr: "" };
+      if (cmd === "open") {
+        macDaemonUp = true;
+        return { ok: true, stdout: "", stderr: "" };
+      }
+      if (cmd === "docker" && args[0] === "info") return { ok: true, stdout: "Docker Desktop", stderr: "" };
+      if (cmd === "docker" && args[0] === "compose") return { ok: true, stdout: "v2.29.0", stderr: "" };
+      if (cmd === "docker" && args[0] === "ps") return { ok: true, stdout: "", stderr: "" };
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+
+  const macBefore = await macRuntime.getStatus();
+  assert.equal(macBefore.dockerInstallState, "daemon_stopped");
+
+  const macStart = await macRuntime.startDockerDaemon();
+  assert.equal(macStart.ok, true);
+  assert.equal(macStart.status?.dockerAvailable, true);
+  assert.ok(macCalls.includes("open -a Docker"));
+
+  // 4. Linux install where CLI installs but daemon still fails (without permission denied) must return ok: false
+  let cliOnlyInstalled = false;
+  const linuxDaemonFail = new LocalDockerRuntime({
+    platform: "linux",
+    username: "devuser",
+    isRoot: false,
+    sleep: noSleep,
+    commandRunner: async (cmd, args) => {
+      if (cmd === "docker" && args[0] === "version") {
+        return { ok: false, stdout: "", stderr: "Cannot connect to the Docker daemon" };
+      }
+      if (cmd === "docker" && args[0] === "--version") {
+        return cliOnlyInstalled
+          ? { ok: true, stdout: "Docker version 27.4.0", stderr: "" }
+          : { ok: false, stdout: "", stderr: "spawn docker ENOENT" };
+      }
+      if (cmd === "which" && args[0] === "pkexec") return { ok: true, stdout: "/usr/bin/pkexec", stderr: "" };
+      if (cmd === "pkexec") {
+        cliOnlyInstalled = true;
+        return { ok: true, stdout: "Installed cli", stderr: "" };
+      }
+      return { ok: false, stdout: "", stderr: "" };
+    },
+  });
+  const daemonFailRes = await linuxDaemonFail.installDocker();
+  assert.equal(daemonFailRes.ok, false);
+  assert.equal(daemonFailRes.requiresRelogin, false);
+
+  // 5. Windows arm64 installer uses arm64 Docker Desktop URL
+  const winCalls: Array<{ cmd: string; args: string[] }> = [];
+  const winArmRuntime = new LocalDockerRuntime({
+    platform: "win32",
+    arch: "arm64",
+    sleep: noSleep,
+    commandRunner: async (cmd, args) => {
+      winCalls.push({ cmd, args });
+      if (cmd === "docker") return { ok: false, stdout: "", stderr: "not found" };
+      if (cmd === "where") return { ok: false, stdout: "", stderr: "not found" };
+      if (cmd === "powershell.exe") return { ok: true, stdout: "", stderr: "" };
+      return { ok: false, stdout: "", stderr: "" };
+    },
+  });
+  await winArmRuntime.installDocker();
+  const psCall = winCalls.find((c) => c.cmd === "powershell.exe" && c.args.some((a) => a.includes("desktop.docker.com")));
+  assert.ok(psCall);
+  assert.ok(psCall.args.some((a) => a.includes("/win/main/arm64/")));
+});
+
+test("macOS DMG install script and pkg postinstall script have valid shell syntax", () => {
+  const script = buildMacDmgInstallScript("/tmp/nr-test-dir/Docker.dmg", "alice");
+  assert.ok(!script.includes("then &&"), "must not join if/then with &&");
+  const syntaxCheck = spawnSync("sh", ["-n"], { input: script, encoding: "utf8" });
+  assert.equal(syntaxCheck.status, 0, syntaxCheck.stderr);
+
+  const postinstallPath = path.resolve(process.cwd(), "build", "macos", "pkg-scripts", "postinstall");
+  if (fs.existsSync(postinstallPath)) {
+    const bashCheck = spawnSync("bash", ["-n", postinstallPath], { encoding: "utf8" });
+    assert.equal(bashCheck.status, 0, bashCheck.stderr);
+  }
+});
+
+test("Security guards: URL origins, malformed static URLs, SSH flags, and proxy query strings", async () => {
+  // Window origin & external URL guards
+  assert.equal(isSameLoopbackOrigin("http://127.0.0.1:41937/chat/1", "http://127.0.0.1:41937"), true);
+  assert.equal(isSameLoopbackOrigin("http://127.0.0.1:419370/evil", "http://127.0.0.1:41937"), false);
+  assert.equal(isSameLoopbackOrigin("http://127.0.0.1:4193.evil.com/", "http://127.0.0.1:4193"), false);
+  assert.equal(isSameLoopbackOrigin("file:///etc/passwd", "http://127.0.0.1:41937"), false);
+  assert.equal(isAllowedExternalUrl("https://neuronrunner.com"), true);
+  assert.equal(isAllowedExternalUrl("file:///etc/passwd"), false);
+  assert.equal(isAllowedExternalUrl("javascript:alert(1)"), false);
+
+  // Proxy query string preservation
+  const mergedPath = buildProxyTargetPath(
+    new URL("https://proxy.example.com/app?token=abc"),
+    new URL("http://127.0.0.1:3000/api?page=2")
+  );
+  assert.equal(mergedPath, "/app/api?token=abc&page=2");
+
+  // SSH flag injection guards
+  const tmpDir = makeTmpDir();
+  try {
+    const ssh = new SSHManager(tmpDir);
+    assert.throws(
+      () =>
+        ssh.upsert({
+          name: "Evil Host",
+          host: "-oProxyCommand=id",
+          port: 22,
+          username: "ubuntu",
+          authMethod: "generated-key",
+          remoteWorkdir: "/workspace",
+          useDocker: false,
+          dockerImage: "",
+        }),
+      /Invalid SSH hostname/i
+    );
+    assert.throws(
+      () =>
+        ssh.upsert({
+          name: "Evil User",
+          host: "example.com",
+          port: 22,
+          username: "-root",
+          authMethod: "generated-key",
+          remoteWorkdir: "/workspace",
+          useDocker: false,
+          dockerImage: "",
+        }),
+      /Invalid SSH username/i
+    );
+    assert.throws(
+      () =>
+        ssh.upsert({
+          name: "Evil Workdir",
+          host: "example.com",
+          port: 22,
+          username: "ubuntu",
+          authMethod: "generated-key",
+          remoteWorkdir: "--evil-flag",
+          useDocker: false,
+          dockerImage: "",
+        }),
+      /Invalid remote working directory/i
+    );
+
+    const added = ssh.upsert({
+      name: "Good Host",
+      host: "10.0.0.1",
+      port: 22,
+      username: "ubuntu",
+      authMethod: "generated-key",
+      remoteWorkdir: "/workspace",
+      useDocker: false,
+      dockerImage: "",
+    });
+    const pf = new PortForwardManager(ssh);
+    const badRemote = await pf.create({
+      label: "Bad Remote Host",
+      source: "ssh-tunnel",
+      localPort: await findAvailablePort(18400),
+      sshServerId: added.id,
+      remoteHost: "-oProxyCommand=id",
+      remotePort: 3000,
+    });
+    assert.equal(badRemote.ok, false);
+    assert.match(badRemote.error || "", /Remote host is invalid/i);
+
+    // LoopbackStaticServer handles malformed URI encoding without crashing
+    const rendererDir = path.join(tmpDir, "renderer");
+    fs.mkdirSync(rendererDir, { recursive: true });
+    fs.writeFileSync(path.join(rendererDir, "index.html"), "<html>ok</html>");
+    const store = new ProfileStore(tmpDir);
+    const srv = new LoopbackStaticServer({
+      rendererDir,
+      preferredPort: 0,
+      getActiveProfile: () => store.getActive(),
+    });
+    const origin = await srv.start();
+    try {
+      const badRes = await fetch(`${origin}/%E0%A4%A`);
+      assert.equal(badRes.status, 400);
+      const okRes = await fetch(`${origin}/config.js`);
+      assert.equal(okRes.status, 200);
+      const cfgText = await okRes.text();
+      assert.ok(cfgText.includes('"DESKTOP_PROFILE_ID":"cloud"'));
+    } finally {
+      await srv.stop();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("CloudSyncManager persists outbox retries and flushes idempotently", async () => {
+  const tmpDir = makeTmpDir();
+  const requests: Array<{ url: string; body: any }> = [];
+  let failOnce = true;
+
+  const mockFetch = (async (url: string | URL, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    requests.push({ url: String(url), body });
+    if (failOnce) {
+      failOnce = false;
+      return new Response(JSON.stringify({ error: "temporary 503" }), { status: 503 });
+    }
+    return new Response(JSON.stringify({ ok: true, synced_count: 2 }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  try {
+    const sync = new CloudSyncManager({
+      userDataDir: tmpDir,
+      getCredentials: () => ({ apiUrl: "https://api.example.com", token: "jwt-token" }),
+      fetchImpl: mockFetch,
+    });
+
+    sync.enqueueConversationSync("conv-1", { conversation_uuid: "conv-1", messages: [] }, "req-1");
+    await sync.flush();
+
+    // First attempt failed with 503 -> item remains safely persisted in outbox
+    assert.equal(sync.getStatus().pendingCount, 1);
+
+    // Reload from disk to prove durability across app restarts
+    const reloaded = new CloudSyncManager({
+      userDataDir: tmpDir,
+      getCredentials: () => ({ apiUrl: "https://api.example.com", token: "jwt-token" }),
+      fetchImpl: mockFetch,
+    });
+    assert.equal(reloaded.getStatus().pendingCount, 1);
+
+    // Clear retry backoff for immediate flush test
+    const outboxPath = path.join(tmpDir, "cloud-sync-outbox.json");
+    const persisted = JSON.parse(fs.readFileSync(outboxPath, "utf8"));
+    persisted.queue[0].nextRetryAt = 0;
+    fs.writeFileSync(outboxPath, JSON.stringify(persisted));
+
+    const reloaded2 = new CloudSyncManager({
+      userDataDir: tmpDir,
+      getCredentials: () => ({ apiUrl: "https://api.example.com", token: "jwt-token" }),
+      fetchImpl: mockFetch,
+    });
+    const afterFlush = await reloaded2.flush();
+    assert.equal(afterFlush.pendingCount, 0);
+    assert.ok(afterFlush.syncedConversations["conv-1"]);
+
+    // Disabling sync stops pushes
+    const disabled = reloaded2.setEnabled(false);
+    assert.equal(disabled.enabled, false);
+    sync.dispose();
+    reloaded.dispose();
+    reloaded2.dispose();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("LocalAgentManager streams locally, relays to Cloud ONLY when viewers > 0, and honors remote cancel", async () => {
+  const tmpDir = makeTmpDir();
+  const projectDir = path.join(tmpDir, "my-project");
+  fs.mkdirSync(projectDir, { recursive: true });
+
+  // Verify parser + bwrap wrapper helpers
+  const claudeLine = parseCliStreamLine(
+    JSON.stringify({
+      type: "assistant",
+      session_id: "sess-abc",
+      message: { content: [{ type: "text", text: "Hello from Claude" }] },
+    }),
+    "claude"
+  );
+  assert.equal(claudeLine?.contentDelta, "Hello from Claude");
+  assert.equal(claudeLine?.externalSessionId, "sess-abc");
+
+  const wrapped = wrapWithBubblewrap(projectDir, "claude", ["-p", "hi"], "claude");
+  assert.equal(wrapped.command, "bwrap");
+  assert.ok(wrapped.args.includes("--bind"));
+  assert.ok(wrapped.args.includes(projectDir));
+
+  // Verify multi-turn Claude output is NOT overwritten by final `result`, and
+  // Docker exec passes secret env var names without exposing values in cmdline args.
+  const dockerSpawnArgs: string[][] = [];
+  const multiTurnEvents: any[] = [];
+  const multiEmitter = new EventEmitter();
+  const multiStdout = new PassThrough();
+  const multiStderr = new PassThrough();
+  const dummySync = new CloudSyncManager({
+    userDataDir: tmpDir,
+    getCredentials: () => ({ apiUrl: "https://api.example.com", token: "super-secret-jwt" }),
+    fetchImpl: (async () => new Response(JSON.stringify({ ok: true, viewers: 0, canceled: false }), { status: 200 })) as unknown as typeof fetch,
+  });
+  try {
+    const dockerManager = new LocalAgentManager({
+      userDataDir: tmpDir,
+      cloudSync: dummySync,
+      getSyncCredentials: () => ({ apiUrl: "https://api.example.com", token: "super-secret-jwt" }),
+      onStreamEvent: (ev) => multiTurnEvents.push(ev),
+      whichImpl: async () => true,
+      spawnImpl: (_cmd, args) => {
+        dockerSpawnArgs.push(args);
+        return {
+          stdout: multiStdout,
+          stderr: multiStderr,
+          kill: () => true,
+          on: (ev: string, fn: (...a: any[]) => void) => multiEmitter.on(ev, fn),
+        };
+      },
+    });
+    await dockerManager.startRun({
+      prompt: "Multi turn",
+      provider: "claude",
+      target: { kind: "docker", containerName: "nr-local-dev" },
+    });
+    assert.equal(dockerSpawnArgs.length, 1);
+    assert.ok(dockerSpawnArgs[0].includes("NR_MCP_BRIDGE_TOKEN"));
+    assert.ok(!dockerSpawnArgs[0].some((a) => a.includes("super-secret-jwt")), "JWT must not appear in docker exec args");
+
+    multiStdout.write(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Turn 1" }] } }) + "\n");
+    multiStdout.write(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Turn 2" }] } }) + "\n");
+    multiStdout.write(JSON.stringify({ type: "result", result: "Turn 2" }) + "\n");
+    multiEmitter.emit("close", 0);
+    for (let i = 0; i < 40 && !multiTurnEvents.some((e) => e.type === "terminal"); i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const finalEv = multiTurnEvents.find((e) => e.type === "terminal");
+    assert.ok(finalEv?.data?.request?.partial_content?.includes("Turn 1"));
+    assert.ok(finalEv?.data?.request?.partial_content?.includes("Turn 2"));
+  } finally {
+    dummySync.dispose();
+  }
+
+  const apiCalls: Array<{ path: string; body: any }> = [];
+  const mockFetch = (async (url: string | URL, init?: RequestInit) => {
+    const pathname = new URL(String(url)).pathname;
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    apiCalls.push({ path: pathname, body });
+    if (pathname === "/conversations/sync/start/") {
+      return new Response(JSON.stringify({ ok: true, viewers: 0, canceled: false }), { status: 200 });
+    }
+    if (pathname === "/conversations/sync/delta/") {
+      return new Response(JSON.stringify({ ok: true, viewers: 1, canceled: false }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  const cloudSync = new CloudSyncManager({
+    userDataDir: tmpDir,
+    getCredentials: () => ({ apiUrl: "https://api.example.com", token: "jwt-live" }),
+    fetchImpl: mockFetch,
+  });
+
+  const localEvents: any[] = [];
+  const procEmitter = new EventEmitter();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  let killed = false;
+
+  const manager = new LocalAgentManager({
+    userDataDir: tmpDir,
+    cloudSync,
+    getSyncCredentials: () => ({ apiUrl: "https://api.example.com", token: "jwt-live" }),
+    onStreamEvent: (ev) => localEvents.push(ev),
+    whichImpl: async (cmd) => cmd === "claude",
+    liveDeltaIntervalMs: 40,
+    spawnImpl: () => ({
+      stdout,
+      stderr,
+      kill: () => {
+        killed = true;
+        procEmitter.emit("close", 143);
+        return true;
+      },
+      on: (event: string, listener: (...args: any[]) => void) => procEmitter.on(event, listener),
+    }),
+  });
+
+  try {
+    const started = await manager.startRun({
+      prompt: "Fix unit tests",
+      provider: "claude",
+      target: { kind: "folder", folderPath: projectDir },
+    });
+    assert.equal(started.ok, true);
+    assert.ok(started.requestId);
+
+    // Emit local output while viewers == 0
+    stdout.write(
+      JSON.stringify({
+        type: "assistant",
+        message: { content: [{ type: "text", text: "Step 1 complete." }] },
+      }) + "\n"
+    );
+    await new Promise((r) => setTimeout(r, 120));
+
+    // Local UI got the delta immediately, but Cloud received ZERO delta pushes while viewers == 0!
+    assert.ok(localEvents.some((e) => e.type === "delta" && e.data.content === "Step 1 complete."));
+    assert.equal(
+      apiCalls.filter((c) => c.path === "/conversations/sync/delta/").length,
+      0,
+      "Expected 0 Cloud delta calls when viewers == 0"
+    );
+
+    // Remote device opens the chat -> viewers becomes 1 -> immediate live delta push!
+    manager.handleViewerCountChange(started.requestId!, 1);
+    await new Promise((r) => setTimeout(r, 100));
+    const deltaCalls = apiCalls.filter((c) => c.path === "/conversations/sync/delta/");
+    assert.ok(deltaCalls.length >= 1, "Expected live delta push once viewers > 0");
+    assert.equal(deltaCalls[0].body.content, "Step 1 complete.");
+
+    // Remote device clicks Cancel -> local process is terminated and finish is synced!
+    manager.handleRemoteCancel(started.requestId!);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(killed, true);
+    assert.ok(localEvents.some((e) => e.type === "terminal" && e.status === "canceled"));
+    await cloudSync.flush();
+    assert.ok(apiCalls.some((c) => c.path === "/conversations/sync/finish/" && c.body.status === "canceled"));
+  } finally {
+    cloudSync.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

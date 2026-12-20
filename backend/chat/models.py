@@ -219,6 +219,7 @@ class Request(models.Model):
         indexes = [
             models.Index(fields=['user', '-created_at'], name='idx_request_user_created'),
             models.Index(fields=['conversation', 'status', 'created_at']),
+            models.Index(fields=['conversation', 'parent'], name='idx_request_conv_parent'),
             models.Index(fields=['-created_at'], name='idx_request_created'),
         ]
         ordering = ['-created_at']

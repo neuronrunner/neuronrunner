@@ -76,6 +76,9 @@ export const API_BASE = env.API_URL || "";
 
 export const clearAuthSession = () => {
   if (typeof window === "undefined") return;
+  if (window.nrDesktop?.isDesktop) {
+    void window.nrDesktop.auth.clearTokens().catch(() => {});
+  }
   localStorage.removeItem("token");
   localStorage.removeItem("refreshToken");
   localStorage.removeItem("user");
@@ -182,6 +185,15 @@ const handle401Response = async (error: any, axiosInstance: any) => {
         if (res.status === 200 && res.data.access) {
           const newAccessToken = res.data.access as string;
           localStorage.setItem("token", newAccessToken);
+          if (window.nrDesktop?.isDesktop) {
+            void window.nrDesktop.auth
+              .saveTokens({
+                token: newAccessToken,
+                refreshToken,
+                userJson: localStorage.getItem("user"),
+              })
+              .catch(() => {});
+          }
           try {
             useAuthStore.getState().setToken(newAccessToken);
           } catch {}

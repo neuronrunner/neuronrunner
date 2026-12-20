@@ -103,7 +103,7 @@ const Navbar = (_props?: NavbarProps) => {
   return (
     <header
       className={cn(
-        "fixed top-0 inset-x-0 z-50 transition-colors duration-200 pointer-events-auto",
+        "fixed top-[var(--desktop-titlebar-height,0px)] inset-x-0 z-50 transition-colors duration-200 pointer-events-auto",
         isAtTop
           ? "bg-transparent border-b border-transparent shadow-none"
           : "bg-background/80 backdrop-blur-md border-b border-border/50 shadow-xs"

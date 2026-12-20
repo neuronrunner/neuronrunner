@@ -1,10 +1,17 @@
 // stores/auth.ts
 import { env } from "@/lib/env";
 import { getStoredAttribution } from "@/lib/attribution";
+import {
+    DESKTOP_PROFILE_STORAGE_KEY,
+    clearLocalAuthStorageForProfileSwitch,
+} from "@/lib/desktop-bridge";
 import { create } from 'zustand';
 import axios from 'axios';
 import i18n from '@/i18n';
 import type { IUser } from '@/types/user';
+
+const getDesktopAuthBridge = () =>
+    typeof window !== 'undefined' && window.nrDesktop?.isDesktop ? window.nrDesktop.auth : null;
 
 interface AuthState {
     user: IUser | null;
@@ -12,6 +19,7 @@ interface AuthState {
     token: string | null;
     refreshToken: string | null;
     setToken: (token: string | null) => void;
+    setRefreshToken: (refreshToken: string | null) => void;
     signIn: (email: string, password: string) => Promise<void>;
     signOut: () => void;
     signUp: (username: string, email: string, password: string, otp: string, turnstileToken?: string) => Promise<void>;
@@ -27,6 +35,21 @@ const getInitialAuthState = () => {
         return { user: null, token: null, refreshToken: null };
     }
     try {
+        // In Electron Desktop, all server profiles share the loopback origin
+        // (127.0.0.1:<port>) and therefore the same localStorage. If the active
+        // profile injected via /config.js differs from the last hydrated profile,
+        // immediately clear localStorage BEFORE any component mounts so tokens
+        // from one server (e.g. Cloud) are never sent to another server.
+        const desktopProfileId = env.DESKTOP_PROFILE_ID;
+        if (desktopProfileId) {
+            const lastProfileId = localStorage.getItem(DESKTOP_PROFILE_STORAGE_KEY);
+            if (lastProfileId !== desktopProfileId) {
+                clearLocalAuthStorageForProfileSwitch();
+                localStorage.setItem(DESKTOP_PROFILE_STORAGE_KEY, desktopProfileId);
+                return { user: null, token: null, refreshToken: null };
+            }
+        }
+
         const storedUser = localStorage.getItem('user');
         const token = localStorage.getItem('token');
         const refreshToken = localStorage.getItem('refreshToken');
@@ -64,6 +87,14 @@ const useAuthStore = create<AuthState>((set, get) => ({
         }
         set({ token });
     },
+    setRefreshToken: (refreshToken) => {
+        if (refreshToken) {
+            localStorage.setItem('refreshToken', refreshToken);
+        } else {
+            localStorage.removeItem('refreshToken');
+        }
+        set({ refreshToken });
+    },
     signIn: async (email, password) => {
         const response = await axios.post(`${env.API_URL}/auth/login/`, {
             email,
@@ -80,6 +111,11 @@ const useAuthStore = create<AuthState>((set, get) => ({
                 localStorage.removeItem('refreshToken');
             }
             localStorage.setItem('user', JSON.stringify(user));
+            void getDesktopAuthBridge()?.saveTokens({
+                token: accessToken,
+                refreshToken: refresh || null,
+                userJson: JSON.stringify(user),
+            }).catch(() => {});
         } else {
             throw new Error(i18n.t('auth:errors.invalidCredentials'));
         }
@@ -110,6 +146,7 @@ const useAuthStore = create<AuthState>((set, get) => ({
             } catch {}
         }
         set({ user: null, token: null, refreshToken: null });
+        void getDesktopAuthBridge()?.clearTokens().catch(() => {});
 
         try {
             import("./workspaces").then((m) => m.default.getState().resetWorkspaces?.()).catch(() => {});
@@ -164,6 +201,11 @@ const useAuthStore = create<AuthState>((set, get) => ({
                 localStorage.removeItem('refreshToken');
             }
             localStorage.setItem('user', JSON.stringify(user));
+            void getDesktopAuthBridge()?.saveTokens({
+                token: accessToken,
+                refreshToken: refresh || null,
+                userJson: JSON.stringify(user),
+            }).catch(() => {});
         } else {
             throw new Error(i18n.t('auth:errors.signUpFailed'));
         }
@@ -223,6 +265,11 @@ const useAuthStore = create<AuthState>((set, get) => ({
                 localStorage.removeItem('refreshToken');
             }
             localStorage.setItem('user', JSON.stringify(user));
+            void getDesktopAuthBridge()?.saveTokens({
+                token: accessToken,
+                refreshToken: refresh || null,
+                userJson: JSON.stringify(user),
+            }).catch(() => {});
         } else {
             throw new Error(i18n.t('auth:errors.socialLoginFailed'));
         }

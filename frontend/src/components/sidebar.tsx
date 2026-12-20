@@ -643,7 +643,7 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
           width: typeof window !== "undefined" && window.innerWidth >= 768 ? `${width}px` : undefined,
         }}
         className={cn(
-          "fixed top-0 left-0 h-[100dvh] w-[min(90vw,320px)] md:w-[var(--app-sidebar-width)] z-[1000] flex flex-col overflow-hidden border-r shadow-2xl md:shadow-none",
+          "fixed top-[var(--desktop-titlebar-height,0px)] left-0 h-[calc(100dvh-var(--desktop-titlebar-height,0px)-var(--desktop-statusbar-height,0px))] w-[min(90vw,320px)] md:w-[var(--app-sidebar-width)] z-[1000] flex flex-col overflow-hidden border-r shadow-2xl md:shadow-none",
           !isResizing && "transition-transform duration-250 ease-in-out",
           isLight
             ? "bg-white/90 border-gray-200 backdrop-blur-xl"

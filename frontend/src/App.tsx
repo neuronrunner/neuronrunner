@@ -13,6 +13,7 @@ import useWorkspacesStore from "@/stores/workspaces";
 import frontendExtension from "@cloud";
 
 const Home = lazy(() => import("@/app/page"));
+const DesktopAuthScreen = lazy(() => import("@/components/desktop/desktop-auth-screen"));
 const ChatWorkspace = lazy(() => import("@/components/chat/chat-workspace"));
 const Project = lazy(() => import("@/app/projects/[slug]/page"));
 const WorkspaceInvitations = lazy(() => import("@/app/workspaces/invitations/page"));
@@ -42,12 +43,19 @@ function NavigationEffects() {
   return null;
 }
 
+function isDesktopRuntime(): boolean {
+  return typeof window !== "undefined" && Boolean(window.nrDesktop?.isDesktop);
+}
+
 function HomeRoute() {
   const user = useAuthStore((state) => state.user);
   const token = useAuthStore((state) => state.token);
   const location = useLocation();
   if (user && token) {
     return <Navigate replace to={`/new${location.search}${location.hash}`} />;
+  }
+  if (isDesktopRuntime()) {
+    return <DesktopAuthScreen />;
   }
   return <Home />;
 }

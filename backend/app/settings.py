@@ -135,6 +135,7 @@ else:
             'PORT': getenv('DB_PORT', '5432'),
             'CONN_MAX_AGE': int(getenv('DB_CONN_MAX_AGE', '60')),
             'CONN_HEALTH_CHECKS': True,
+            'DISABLE_SERVER_SIDE_CURSORS': getenv('DB_DISABLE_SERVER_SIDE_CURSORS', 'false').lower() in ('1', 'true', 't'),
         }
     }
 
@@ -151,6 +152,8 @@ if REDIS_URL and 'test' not in sys.argv:
             'BACKEND': 'channels_redis.core.RedisChannelLayer',
             'CONFIG': {
                 'hosts': [REDIS_URL],
+                'capacity': int(getenv('CHANNELS_CAPACITY', '1500')),
+                'expiry': int(getenv('CHANNELS_EXPIRY', '60')),
             },
         },
     }
@@ -198,9 +201,13 @@ REST_FRAMEWORK = {
         'oauth_start': getenv('THROTTLE_OAUTH_START_RATE', '30/minute'),
     },
     'DEFAULT_RENDERER_CLASSES': [
-        'rest_framework.renderers.JSONRenderer',
+        'app.renderers.OrjsonRenderer',
         'app.renderers.ServerSentEventRenderer',
-        'rest_framework.renderers.BrowsableAPIRenderer',
+        *(
+            ['rest_framework.renderers.BrowsableAPIRenderer']
+            if DEBUG
+            else []
+        ),
     ],
     'TEST_REQUEST_DEFAULT_FORMAT': 'json',
 }
@@ -305,6 +312,8 @@ for origin in [
     'http://127.0.0.1:5173',
     'http://localhost:8000',
     'http://127.0.0.1:8000',
+    'http://localhost:41937',
+    'http://127.0.0.1:41937',
 ]:
     if origin not in CORS_ALLOWED_ORIGINS:
         CORS_ALLOWED_ORIGINS.append(origin)
@@ -385,6 +394,7 @@ AUTHENTICATION_BACKENDS = (
 
 SOCIAL_AUTH_GOOGLE_OAUTH2_KEY = getenv('GOOGLE_CLIENT_ID')
 SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET = getenv('GOOGLE_CLIENT_SECRET')
+GOOGLE_REDIRECT_URI = getenv('GOOGLE_REDIRECT_URI', '').strip() or None
 SOCIAL_AUTH_GITHUB_KEY = getenv('GITHUB_CLIENT_ID')
 SOCIAL_AUTH_GITHUB_SECRET = getenv('GITHUB_CLIENT_SECRET')
 GITHUB_REDIRECT_URI = getenv('GITHUB_REDIRECT_URI', '').strip() or None
