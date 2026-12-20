@@ -55,7 +55,13 @@ async def async_streaming_response(sync_gen):
         yield chunk
 
 
-def build_parent_chain(message) -> list:
+def build_parent_chain(
+    message,
+    *,
+    recent_tool_turns: int = 4,
+    recent_tool_max_chars: int = 8000,
+    older_tool_max_chars: int = 1200,
+) -> list:
     """Build the message chain from parent to current message."""
     from chat.models import Message
 
@@ -78,11 +84,15 @@ def build_parent_chain(message) -> list:
             message = message.parent
     from chat.tools.view_image import image_context_from_tools
     from chat.services.tool_history import tool_history_text
+    ordered = list(reversed(chain))
+    assistant_indices = [idx for idx, item in enumerate(ordered) if item.role == "assistant"]
+    recent_assistant_indices = set(assistant_indices[-recent_tool_turns:]) if recent_tool_turns > 0 else set()
     messages = []
-    for message in reversed(chain):
+    for idx, message in enumerate(ordered):
         content = message.content
         if message.role == "assistant":
-            activity = tool_history_text(getattr(message, "tool_calls", None))
+            tool_limit = recent_tool_max_chars if idx in recent_assistant_indices else older_tool_max_chars
+            activity = tool_history_text(getattr(message, "tool_calls", None), max_chars=tool_limit) if tool_limit > 0 else ""
             if activity:
                 content = f"{content}\n\n{activity}"
         messages.append({"role": message.role, "content": content})

@@ -35,6 +35,67 @@ class Conversation(models.Model):
     def __str__(self):
         return f"Conversation {self.pk} - {self.title or 'Untitled'}"
 
+
+class ConversationProviderSession(models.Model):
+    """Tracks a BYOS CLI's native session cursor for a conversation.
+
+    Enables same-agent session resume and cross-agent delta synchronization:
+    NeuronRunner's DB remains the source of truth, and each BYOS provider CLI
+    records the last synced assistant message in the conversation tree so it can
+    resume cleanly or catch up on turns handled by other agents.
+    """
+    uuid = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    conversation = models.ForeignKey(
+        Conversation,
+        on_delete=models.CASCADE,
+        related_name='provider_sessions',
+    )
+    provider = models.CharField(
+        max_length=32,
+        help_text="BYOS provider identifier (e.g. antigravity_sub, anthropic_sub, openai_sub, opencode_sub)",
+    )
+    external_session_id = models.CharField(
+        max_length=255,
+        help_text="Native CLI session / conversation / thread identifier inside the sandbox",
+    )
+    last_synced_message = models.ForeignKey(
+        'Message',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='+',
+        help_text="Last assistant message synchronized into this provider CLI session",
+    )
+    cwd = models.CharField(
+        max_length=500,
+        blank=True,
+        default='',
+        help_text="Working directory used when this CLI session was created",
+    )
+    cli_binary = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        help_text="Optional CLI binary name (e.g. agy vs gemini) to avoid cross-binary resume mismatches",
+    )
+    system_prompt_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        default='',
+        help_text="SHA-256 hash of the system prompt active when this CLI session was initialized",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('conversation', 'provider')
+        indexes = [
+            models.Index(fields=['conversation', 'provider']),
+        ]
+
+    def __str__(self):
+        return f"Session {self.provider}:{self.external_session_id[:16]} for {self.conversation_id}"
+
 class Message(models.Model):
     MESSAGE_TYPE_CHOICES = [
         ('text', 'Text'),
@@ -131,6 +192,11 @@ class Request(models.Model):
     # Tokens
     input_tokens = models.IntegerField(null=True, blank=True, help_text="Number of input tokens")
     output_tokens = models.IntegerField(null=True, blank=True, help_text="Number of output tokens")
+    last_context_tokens = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Single-window context occupancy (input + output tokens) of the final model step in this request",
+    )
 
     # LLM Settings (only for text models)
     temperature = models.FloatField(null=True, blank=True, help_text="Temperature for sampling")

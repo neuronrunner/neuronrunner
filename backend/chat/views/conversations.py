@@ -15,7 +15,7 @@ from rest_framework.response import Response
 logger = logging.getLogger(__name__)
 
 from chat.constants import ACTIVE_REQUEST_STATUSES
-from chat.models import Conversation, Message, Request
+from chat.models import Conversation, ConversationProviderSession, Message, Request
 
 from .helpers import coerce_int
 from .serializers import maybe_mark_request_timed_out, serialize_request
@@ -452,6 +452,13 @@ def undo_message(request, message_uuid, conversation_id=None):
             req.status = 'canceled'
             req.save(update_fields=['status'])
 
+    # Invalidate BYOS native CLI sessions whose synced cursor was undone so the
+    # next turn does not resume a CLI session that still remembers undone turns.
+    ConversationProviderSession.objects.filter(
+        conversation=conversation,
+        last_synced_message_id__in=delete_ids,
+    ).delete()
+
     Message.objects.filter(pk__in=delete_ids).delete()
 
     return Response({
@@ -460,4 +467,32 @@ def undo_message(request, message_uuid, conversation_id=None):
         "deleted_uuids": deleted_uuids,
         "message": "Message undone successfully",
     }, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_conversation_context(request, conversation_id):
+    """Return token-based context window usage and category breakdown for a conversation."""
+    from chat.services.context_usage import compute_conversation_context_usage
+
+    conversation = get_object_or_404(_accessible_conversations(request.user), uuid=conversation_id)
+    model_name = request.query_params.get('model') or None
+    system_prompt = request.query_params.get('system_prompt') or None
+    system_prompt_chars = None
+    raw_chars = request.query_params.get('system_prompt_chars')
+    if raw_chars is not None and raw_chars != '':
+        try:
+            parsed_chars = int(raw_chars)
+            if parsed_chars >= 0:
+                system_prompt_chars = parsed_chars
+        except (TypeError, ValueError):
+            pass
+    payload = compute_conversation_context_usage(
+        conversation,
+        user=request.user,
+        model_name=model_name,
+        system_prompt=system_prompt,
+        system_prompt_chars=system_prompt_chars,
+    )
+    return Response(payload, status=status.HTTP_200_OK)
 

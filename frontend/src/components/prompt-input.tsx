@@ -3,6 +3,7 @@
 import React, { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import CloudAgentSelector from "@/components/chat/cloud-agent-selector";
+import ContextUsageIndicator from "@/components/chat/context-usage-indicator";
 import ImageLightbox from "@/components/image-lightbox";
 import type { ImageData } from "@/stores/chat";
 import {
@@ -1421,6 +1422,16 @@ const PromptInput: React.FC<PromptInputProps> = ({
                             >
                                 {message.length}/{maxLength}
                             </span>
+                        )}
+
+                        {/* Context Usage Ring Indicator */}
+                        {modelType !== "image" && (
+                            <ContextUsageIndicator
+                                currentModel={currentModel}
+                                draftMessage={message}
+                                stagedFiles={uploadedFiles}
+                                loading={loading}
+                            />
                         )}
 
                         {/* Voice Input */}
