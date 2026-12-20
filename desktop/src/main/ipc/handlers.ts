@@ -20,6 +20,7 @@ import type { LocalDockerRuntime } from "../local-runtime/docker-runtime";
 import type { LocalAgentManager } from "../local-agent/local-agent-manager";
 import type { CloudSyncManager } from "../sync/sync-outbox";
 import type { NotificationManager } from "../integrations/notifications";
+import type { AppUpdaterManager } from "../integrations/updater";
 import type { TrayManager } from "../integrations/tray";
 import { isAllowedExternalUrl, type WindowManager } from "../window-manager";
 
@@ -33,6 +34,7 @@ export interface IPCServices {
   localAgent: LocalAgentManager;
   cloudSync: CloudSyncManager;
   notifications: NotificationManager;
+  updater: AppUpdaterManager;
   tray: TrayManager;
   windows: WindowManager;
   getLoopbackOrigin: () => string;
@@ -329,4 +331,10 @@ export function registerIpcHandlers(services: IPCServices): void {
     return services.cloudSync.setEnabled(Boolean(enabled));
   });
   ipcMain.handle("nr:localAgent:flushSync", () => services.cloudSync.flush());
+
+  // ─── Auto-Updater (electron-updater) ───────────────────────────────────
+  ipcMain.handle("nr:updater:getStatus", () => services.updater.getStatus());
+  ipcMain.handle("nr:updater:checkForUpdates", () => services.updater.checkForUpdates());
+  ipcMain.handle("nr:updater:downloadUpdate", () => services.updater.downloadUpdate());
+  ipcMain.handle("nr:updater:quitAndInstall", () => services.updater.quitAndInstall());
 }

@@ -36,6 +36,7 @@ import {
   parseCliStreamLine,
   wrapWithBubblewrap,
 } from "../src/main/local-agent/local-agent-manager";
+import { AppUpdaterManager } from "../src/main/integrations/updater";
 
 function makeTmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "nr-desktop-test-"));
@@ -1087,4 +1088,43 @@ test("LocalAgentManager streams locally, relays to Cloud ONLY when viewers > 0, 
     cloudSync.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("AppUpdaterManager tracks update lifecycle and safely guards unpackaged builds", async () => {
+  const devUpdater = new AppUpdaterManager({ currentVersion: "0.1.0", isPackaged: false, autoUpdaterImpl: null });
+  const devStatus = await devUpdater.checkForUpdates();
+  assert.equal(devStatus.autoUpdateSupported, false);
+  assert.equal(devUpdater.quitAndInstall().ok, false);
+
+  const emitter = new EventEmitter();
+  let installed = false;
+  const states: string[] = [];
+  const prodUpdater = new AppUpdaterManager({
+    currentVersion: "0.1.0",
+    isPackaged: true,
+    onStatusChanged: (st) => states.push(st.state),
+    autoUpdaterImpl: {
+      autoDownload: false,
+      autoInstallOnAppQuit: false,
+      on: (ev, fn) => emitter.on(ev, fn),
+      checkForUpdates: async () => {
+        emitter.emit("checking-for-update");
+        emitter.emit("update-available", { version: "0.2.0" });
+        emitter.emit("download-progress", { percent: 65 });
+        emitter.emit("update-downloaded", { version: "0.2.0" });
+      },
+      downloadUpdate: async () => {},
+      quitAndInstall: () => {
+        installed = true;
+      },
+    },
+  });
+  prodUpdater.init();
+  const res = await prodUpdater.checkForUpdates();
+  assert.equal(res.state, "downloaded");
+  assert.equal(res.availableVersion, "0.2.0");
+  assert.ok(states.includes("downloading"));
+  assert.equal(prodUpdater.quitAndInstall().ok, true);
+  assert.equal(installed, true);
+  prodUpdater.dispose();
 });

@@ -10,6 +10,7 @@ import { LocalDockerRuntime } from "./local-runtime/docker-runtime";
 import { LocalAgentManager } from "./local-agent/local-agent-manager";
 import { CloudSyncManager } from "./sync/sync-outbox";
 import { NotificationManager } from "./integrations/notifications";
+import { AppUpdaterManager } from "./integrations/updater";
 import { TrayManager } from "./integrations/tray";
 import { WindowManager } from "./window-manager";
 import { registerIpcHandlers } from "./ipc/handlers";
@@ -44,6 +45,7 @@ let windowManager: WindowManager | null = null;
 let oauthManager: OAuthFlowManager | null = null;
 let cloudSyncManager: CloudSyncManager | null = null;
 let localAgentManager: LocalAgentManager | null = null;
+let appUpdaterManager: AppUpdaterManager | null = null;
 
 function buildAppMenu(windows: WindowManager): void {
   const isMac = process.platform === "darwin";
@@ -215,6 +217,15 @@ app.whenReady().then(async () => {
   cloudSyncManager.ensureControlLink();
   void cloudSyncManager.flush();
 
+  appUpdaterManager = new AppUpdaterManager({
+    currentVersion: app.getVersion(),
+    isPackaged: app.isPackaged,
+    onStatusChanged: (status) => {
+      windowManager?.sendToAll("nr:event:updateStatusChanged", status);
+    },
+  });
+  appUpdaterManager.init();
+
   trayManager = new TrayManager(trayIconPath, {
     getActiveProfile: () => profileStore.getActive(),
     getActiveForwardCount: () => portForwards?.activeCount() || 0,
@@ -239,6 +250,7 @@ app.whenReady().then(async () => {
     localAgent: localAgentManager,
     cloudSync: cloudSyncManager,
     notifications,
+    updater: appUpdaterManager,
     tray: trayManager,
     windows: windowManager,
     getLoopbackOrigin: () => staticServer?.origin || "",
@@ -264,6 +276,7 @@ app.on("before-quit", (event) => {
   trayManager?.dispose();
   oauthManager?.cancelPending();
   cloudSyncManager?.dispose();
+  appUpdaterManager?.dispose();
   void Promise.allSettled([
     localAgentManager ? localAgentManager.stopAll() : Promise.resolve(),
     portForwards ? portForwards.stopAll() : Promise.resolve(),

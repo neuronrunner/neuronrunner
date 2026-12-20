@@ -279,6 +279,26 @@ export interface CloudSyncStatus {
   syncedConversations: Record<string, { syncedAt: string; lastRequestId?: string }>;
 }
 
+export type DesktopUpdateState =
+  | "idle"
+  | "checking"
+  | "available"
+  | "downloading"
+  | "downloaded"
+  | "up_to_date"
+  | "error";
+
+export interface DesktopUpdateStatus {
+  state: DesktopUpdateState;
+  currentVersion: string;
+  availableVersion?: string;
+  progressPercent?: number;
+  releaseNotes?: string;
+  lastCheckedAt?: string;
+  error?: string;
+  autoUpdateSupported: boolean;
+}
+
 export interface DesktopAppInfo {
   version: string;
   electronVersion: string;
@@ -370,6 +390,13 @@ export interface DesktopBridgeAPI {
     flushSync: () => Promise<CloudSyncStatus>;
   };
 
+  updater: {
+    getStatus: () => Promise<DesktopUpdateStatus>;
+    checkForUpdates: () => Promise<DesktopUpdateStatus>;
+    downloadUpdate: () => Promise<DesktopUpdateStatus>;
+    quitAndInstall: () => Promise<{ ok: boolean; error?: string }>;
+  };
+
   events: {
     onOpenControlCenter: (cb: (tab?: string) => void) => () => void;
     onNavigate: (cb: (route: string) => void) => () => void;
@@ -379,5 +406,6 @@ export interface DesktopBridgeAPI {
     onPortForwardsChanged: (cb: (rules: PortForwardRule[]) => void) => () => void;
     onLocalAgentStream: (cb: (event: LocalAgentStreamEvent) => void) => () => void;
     onCloudSyncStatusChanged: (cb: (status: CloudSyncStatus) => void) => () => void;
+    onUpdateStatusChanged: (cb: (status: DesktopUpdateStatus) => void) => () => void;
   };
 }

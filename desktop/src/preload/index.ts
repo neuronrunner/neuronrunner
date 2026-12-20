@@ -6,6 +6,7 @@ import type {
   DesktopAuthTokens,
   DesktopBridgeAPI,
   DesktopNotificationPayload,
+  DesktopUpdateStatus,
   DockerInstallProgress,
   LocalAgentStreamEvent,
   SSHServerProfile,
@@ -103,6 +104,13 @@ const desktopBridge: DesktopBridgeAPI = {
     flushSync: () => ipcRenderer.invoke("nr:localAgent:flushSync"),
   },
 
+  updater: {
+    getStatus: () => ipcRenderer.invoke("nr:updater:getStatus"),
+    checkForUpdates: () => ipcRenderer.invoke("nr:updater:checkForUpdates"),
+    downloadUpdate: () => ipcRenderer.invoke("nr:updater:downloadUpdate"),
+    quitAndInstall: () => ipcRenderer.invoke("nr:updater:quitAndInstall"),
+  },
+
   events: {
     onOpenControlCenter: (cb: (tab?: string) => void) => {
       const listener = (_event: Electron.IpcRendererEvent, tab?: string) => cb(tab);
@@ -143,6 +151,11 @@ const desktopBridge: DesktopBridgeAPI = {
       const listener = (_event: Electron.IpcRendererEvent, status: CloudSyncStatus) => cb(status);
       ipcRenderer.on("nr:event:cloudSyncStatusChanged", listener);
       return () => ipcRenderer.removeListener("nr:event:cloudSyncStatusChanged", listener);
+    },
+    onUpdateStatusChanged: (cb: (status: DesktopUpdateStatus) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, status: DesktopUpdateStatus) => cb(status);
+      ipcRenderer.on("nr:event:updateStatusChanged", listener);
+      return () => ipcRenderer.removeListener("nr:event:updateStatusChanged", listener);
     },
   },
 };

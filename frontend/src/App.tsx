@@ -22,6 +22,7 @@ const Issues = lazy(() => import("@/app/issues/page"));
 const PullRequests = lazy(() => import("@/app/pull-requests/page"));
 const MCPOAuthCallback = lazy(() => import("@/app/integrations/oauth/callback"));
 const Integrations = lazy(() => import("@/app/integrations/page"));
+const DownloadPage = lazy(() => import("@/app/download/page"));
 import Terms from "@/app/terms-of-service/page";
 import Privacy from "@/app/privacy-policy/page";
 const NotFound = lazy(() => import("@/app/not-found"));
@@ -155,6 +156,7 @@ export default function App() {
           <Route path="/integrations/oauth/callback" element={<MCPOAuthCallback />} />
           <Route path="/connectors/oauth/callback" element={<LegacyConnectorsRedirect to="/integrations/oauth/callback" />} />
           <Route path="/integrations" element={<Integrations />} />
+          <Route path="/download" element={<DownloadPage />} />
           <Route path="/connectors" element={<LegacyConnectorsRedirect to="/integrations" />} />
           <Route path="/terms-of-service" element={<Terms />} />
           <Route path="/privacy-policy" element={<Privacy />} />

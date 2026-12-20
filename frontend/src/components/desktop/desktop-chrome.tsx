@@ -8,6 +8,7 @@ import {
   getDesktopBridge,
   type CloudSyncStatus,
   type DesktopAppInfo,
+  type DesktopUpdateStatus,
   type LocalRuntimeStatus,
   type ServerProfile,
 } from "@/lib/desktop-bridge";
@@ -33,6 +34,7 @@ export default function DesktopChrome() {
   const [activePortCount, setActivePortCount] = useState(0);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus | null>(null);
   const [liveViewerCount, setLiveViewerCount] = useState(0);
+  const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
   const [appInfo, setAppInfo] = useState<DesktopAppInfo | null>(null);
   const [dockerPromptDismissed, setDockerPromptDismissed] = useState<boolean>(() => {
     try {
@@ -46,7 +48,7 @@ export default function DesktopChrome() {
   const refreshSummary = useCallback(async () => {
     if (!bridge) return;
     try {
-      const [profilesRes, localRes, sshRes, portsRes, infoRes, syncRes, activeRuns] = await Promise.all([
+      const [profilesRes, localRes, sshRes, portsRes, infoRes, syncRes, activeRuns, updateRes] = await Promise.all([
         bridge.profiles.list(),
         bridge.localRuntime.getStatus(),
         bridge.ssh.list(),
@@ -54,6 +56,7 @@ export default function DesktopChrome() {
         bridge.getAppInfo(),
         bridge.localAgent?.getSyncStatus ? bridge.localAgent.getSyncStatus() : Promise.resolve(null),
         bridge.localAgent?.listActiveRuns ? bridge.localAgent.listActiveRuns() : Promise.resolve([]),
+        bridge.updater?.getStatus ? bridge.updater.getStatus() : Promise.resolve(null),
       ]);
       const found =
         profilesRes.profiles.find((p) => p.id === profilesRes.activeProfileId) ||
@@ -65,6 +68,7 @@ export default function DesktopChrome() {
       setActivePortCount(portsRes.filter((r) => r.status === "active").length);
       setAppInfo(infoRes);
       if (syncRes) setSyncStatus(syncRes);
+      if (updateRes) setUpdateStatus(updateRes);
       setLiveViewerCount(activeRuns.reduce((sum, r) => sum + (r.viewers || 0), 0));
     } catch {
       // Ignore transient IPC errors
@@ -96,6 +100,9 @@ export default function DesktopChrome() {
       ? bridge.events.onCloudSyncStatusChanged((status) => {
           setSyncStatus(status);
         })
+      : () => {};
+    const offUpdate = bridge.events.onUpdateStatusChanged
+      ? bridge.events.onUpdateStatusChanged((st) => setUpdateStatus(st))
       : () => {};
     const offLocalStream = bridge.events.onLocalAgentStream
       ? bridge.events.onLocalAgentStream((ev) => {
@@ -137,6 +144,7 @@ export default function DesktopChrome() {
       offProfile();
       offPorts();
       offSync();
+      offUpdate();
       offLocalStream();
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("nr-desktop:open-control-center", onWindowOpenControlCenter);
@@ -388,6 +396,24 @@ export default function DesktopChrome() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {updateStatus?.state === "downloaded" && (
+            <button
+              type="button"
+              data-testid="desktop-bar-install-update"
+              onClick={() => void bridge.updater?.quitAndInstall()}
+              className="flex items-center gap-1 rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-emerald-500 hover:bg-emerald-500/25 transition-colors font-medium"
+              title="Restart to install the downloaded update"
+            >
+              <Download className="h-3 w-3" />
+              <span>Restart to update{updateStatus.availableVersion ? ` (v${updateStatus.availableVersion})` : ""}</span>
+            </button>
+          )}
+          {updateStatus?.state === "downloading" && (
+            <span className="flex items-center gap-1 rounded px-1.5 py-0.5 text-sky-400">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              <span>Updating {updateStatus.progressPercent ?? 0}%</span>
+            </span>
+          )}
           <button
             type="button"
             onClick={() =>

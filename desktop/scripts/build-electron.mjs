@@ -10,7 +10,7 @@ const sharedOptions = {
   target: "node20",
   format: "cjs",
   sourcemap: true,
-  external: ["electron"],
+  external: ["electron", "electron-updater"],
   logLevel: "info",
 };
 

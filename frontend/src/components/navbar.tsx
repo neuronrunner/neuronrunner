@@ -83,6 +83,7 @@ const Navbar = (_props?: NavbarProps) => {
   const hasBlogRoute = frontendExtension.routes.some((r) => r.path === "/blog");
   const navLinks = [
     ...(hasPricingRoute ? [{ to: "/pricing", label: t("navbar.links.pricing") }] : []),
+    { to: "/download", label: t("navbar.links.download", { defaultValue: "Download" }) },
     { to: "/integrations", label: t("navbar.links.integrations") },
     ...(hasBlogRoute ? [{ to: "/blog", label: t("navbar.links.blog", { defaultValue: "Blog" }) }] : []),
     ...(env.ENABLE_DOCS ? [{ to: "/docs", label: t("navbar.links.docs") }] : []),

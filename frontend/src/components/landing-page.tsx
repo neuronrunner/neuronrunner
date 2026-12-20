@@ -9,6 +9,7 @@ import {
   LuArrowRight,
   LuBot,
   LuCode,
+  LuDownload,
   LuGitPullRequest,
   LuKeyRound,
   LuMonitor,
@@ -263,6 +264,14 @@ const LandingPage = () => {
                 {t("hero.launchCta")}
                 <LuArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
               </button>
+              <Link
+                to="/download"
+                data-testid="landing-download-cta"
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-border/80 bg-background/80 px-5 text-sm font-semibold text-foreground backdrop-blur-md transition-all duration-200 hover:-translate-y-0.5 hover:bg-muted/70"
+              >
+                <LuDownload className="h-4 w-4" />
+                <span>{t("hero.downloadDesktopCta", { defaultValue: "Download Desktop" })}</span>
+              </Link>
             </div>
 
             <div className="anim-fade-in-up mt-4 flex flex-wrap items-center justify-center gap-2" style={{ animationDelay: "0.22s" }}>
