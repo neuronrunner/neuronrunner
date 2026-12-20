@@ -425,12 +425,21 @@ class RateLimitingSecurityTests(TestCase):
 
 class DesktopOAuthAndOriginTests(TestCase):
     def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
         self.user = User.objects.create_user(
             username="desktopuser",
             email="desktop@example.com",
             password="StrongPassword123!",
         )
         self.client = APIClient()
+
+    def tearDown(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        super().tearDown()
 
     @staticmethod
     def _pkce():
@@ -445,7 +454,7 @@ class DesktopOAuthAndOriginTests(TestCase):
         SOCIAL_AUTH_GITHUB_SECRET="test-secret",
         FRONTEND_BASE_URL="https://app.neuronrunner.com",
         CORS_ALLOWED_ORIGINS=["https://app.neuronrunner.com"],
-        CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "desktop-oauth-github-test"}},
     )
     def test_github_desktop_pkce_flow_and_one_time_exchange(self):
         from urllib.parse import parse_qs, urlsplit
@@ -542,7 +551,7 @@ class DesktopOAuthAndOriginTests(TestCase):
         SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET="google-client-secret",
         FRONTEND_BASE_URL="https://app.neuronrunner.com",
         CORS_ALLOWED_ORIGINS=["https://app.neuronrunner.com"],
-        CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "desktop-oauth-google-test"}},
     )
     def test_google_desktop_pkce_flow_and_rejects_evil_redirect(self):
         from urllib.parse import parse_qs, urlsplit

@@ -2,6 +2,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 from social_django.models import UserSocialAuth
@@ -12,6 +13,7 @@ from sandbox.services.sandbox_service import SandboxBootstrapService
 @override_settings(SOCIAL_AUTH_GITHUB_KEY="test-client", SOCIAL_AUTH_GITHUB_SECRET="test-secret", FRONTEND_BASE_URL="http://localhost:3000", CORS_ALLOWED_ORIGINS=["http://localhost:3000"], CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}})
 class GithubConnectionTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.user = get_user_model().objects.create_user(username="github-connect", email="connect@example.com")
         self.client = APIClient()
         self.client.force_authenticate(self.user)
