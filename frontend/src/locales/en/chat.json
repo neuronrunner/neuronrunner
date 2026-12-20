@@ -39,6 +39,30 @@
     "sendMessage": "Send message",
     "sendMessageShortcut": "Send message (Enter)",
     "typeMessageToSend": "Type a message to send",
+    "context": {
+      "title": "Context Window",
+      "tooltip": "Context: {{remainingPercent}}% left ({{remainingTokens}} / {{limitTokens}} tokens)",
+      "remainingBadge": "{{percent}}% left",
+      "usedSummary": "{{used}} / {{limit}} tokens ({{percent}}%)",
+      "leftSummary": "{{remaining}} left",
+      "tokensUnit": "tokens",
+      "cachedBadge": "{{tokens}} cached",
+      "syncResume": "Native session synced",
+      "syncDelta": "Cross-agent delta sync (+{{count}})",
+      "syncFresh": "Fresh handoff",
+      "sourceActual": "Provider usage",
+      "sourceEstimated": "Estimated",
+      "categories": {
+        "system": "System & instructions",
+        "tools": "Tool definitions",
+        "user_messages": "User messages",
+        "assistant_messages": "Assistant responses",
+        "tool_activity": "Tool outputs",
+        "attachments": "Attachments & images",
+        "session_overhead": "CLI / session context",
+        "draft": "Current draft"
+      }
+    },
     "reasoning": {
       "default": "default",
       "none": "Off",

@@ -39,6 +39,30 @@
     "sendMessage": "Mesajı gönder",
     "sendMessageShortcut": "Mesajı gönder (Enter)",
     "typeMessageToSend": "Göndermek için bir mesaj yazın",
+    "context": {
+      "title": "Bağlam Penceresi",
+      "tooltip": "Bağlam: %{{remainingPercent}} kaldı ({{remainingTokens}} / {{limitTokens}} token)",
+      "remainingBadge": "%{{percent}} kaldı",
+      "usedSummary": "{{used}} / {{limit}} token (%{{percent}})",
+      "leftSummary": "{{remaining}} kaldı",
+      "tokensUnit": "token",
+      "cachedBadge": "{{tokens}} önbellek",
+      "syncResume": "Oturum senkronize",
+      "syncDelta": "Agent arası delta (+{{count}})",
+      "syncFresh": "Yeni devir",
+      "sourceActual": "Sağlayıcı verisi",
+      "sourceEstimated": "Tahmini",
+      "categories": {
+        "system": "Sistem ve talimatlar",
+        "tools": "Araç tanımları",
+        "user_messages": "Kullanıcı mesajları",
+        "assistant_messages": "Asistan yanıtları",
+        "tool_activity": "Araç çıktıları",
+        "attachments": "Ekler ve görseller",
+        "session_overhead": "CLI / oturum bağlamı",
+        "draft": "Mevcut taslak"
+      }
+    },
     "reasoning": {
       "default": "varsayılan",
       "none": "Kapalı",

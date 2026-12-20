@@ -37,7 +37,7 @@ from .utils import (
     sse_event,
 )
 from .request_heartbeat import RequestHeartbeat
-from .byos_runner import is_byos_model, run_byos_cli_sync, stream_byos_cli
+from .byos_runner import is_byos_model, run_byos_cli_sync, save_byos_session_cursor, stream_byos_cli
 from .tool_execution import execute_tool_batch
 from .tool_history import bounded_tool_result, bounded_tool_result_text
 from .title_generation import save_generated_title, title_generation_available
@@ -128,7 +128,8 @@ class ChatService:
         self.user_msg = params.get('user_msg')
         self.tools = params.get('tools')
         self.tool_choice = params.get('tool_choice')
-        self.max_context_tokens = params.get('max_context_tokens', 16384)
+        self.max_context_tokens = self._resolve_max_context_tokens(model, params.get('max_context_tokens'))
+        self._byos_session_update = None
         self._start_memory_thread = Thread(target=self._start_memory_job, daemon=True)
         self._last_cancel_check = 0.0
         self._last_partial_save = 0.0
@@ -213,22 +214,47 @@ class ChatService:
                 tokens += self._estimate_tokens(str(val))
         return tokens
 
+    @staticmethod
+    def _resolve_max_context_tokens(model, explicit_limit=None) -> int:
+        """Resolve context window limit from explicit param, model.context_length, or llm_config."""
+        llm_cfg = None
+        try:
+            llm_cfg = getattr(model, 'llm_config', None)
+        except Exception:
+            llm_cfg = None
+        for candidate in (
+            explicit_limit,
+            getattr(model, 'context_length', None),
+            getattr(llm_cfg, 'context_length', None),
+        ):
+            try:
+                val = int(candidate)
+                if val > 0:
+                    return val
+            except (TypeError, ValueError):
+                continue
+        return 16384
+
     def _trim_messages_to_context(self, messages: list) -> list:
         """Trim messages to fit within context window, keeping system and recent messages."""
         if not messages:
             return messages
 
+        max_ctx = int(getattr(self, 'max_context_tokens', 0) or 16384)
         reserved_for_response = 4096
-        available = self.max_context_tokens - reserved_for_response
+        available = max_ctx - reserved_for_response
 
-        # Estimate tool definition tokens
+        # Estimate tool definition tokens for API/local models. BYOS CLI agents
+        # manage their own tools natively and receive workspace tools via MCP.
         tool_tokens = 0
-        if self.tools:
+        model_tag = getattr(self, 'model_tag', None) or getattr(self, 'model', None)
+        if self.tools and not (model_tag is not None and is_byos_model(model_tag)):
             tool_tokens = self._estimate_tokens(str(self.tools))
         available -= tool_tokens
 
         if available <= 0:
-            return messages
+            # Never silently skip trimming when tool schemas exceed a small/default limit.
+            available = max(2048, max_ctx // 2)
 
         # Separate system messages from conversation
         system_msgs = []
@@ -972,6 +998,11 @@ class ChatService:
                     final_thinking = thinking_content
                     final_input_tokens += input_tokens
                     final_output_tokens += output_tokens
+                    if not is_byos_model(self.model_tag):
+                        self._last_context_tokens = (
+                            (int(input_tokens or 0) + int(output_tokens or 0))
+                            if input_tokens else None
+                        )
                     break
 
                 self._check_workspace_balance()
@@ -1300,6 +1331,11 @@ class ChatService:
                     final_content = content
                     final_input_tokens += input_tokens
                     final_output_tokens += output_tokens
+                    if not is_byos_model(self.model_tag):
+                        self._last_context_tokens = (
+                            (int(input_tokens or 0) + int(output_tokens or 0))
+                            if input_tokens else None
+                        )
                     break
 
                 # Add assistant message with tool_calls to history
@@ -2059,16 +2095,38 @@ class ChatService:
             file_diff=file_diff_data,
         )
 
+        # Commit BYOS native CLI session cursor pointing to this assistant turn
+        byos_session_update = getattr(self, '_byos_session_update', None)
+        if isinstance(byos_session_update, dict) and byos_session_update.get('session_id'):
+            try:
+                save_byos_session_cursor(
+                    self.conversation,
+                    byos_session_update['provider'],
+                    byos_session_update['session_id'],
+                    assistant_msg,
+                    cwd=byos_session_update.get('cwd', ''),
+                    cli_binary=byos_session_update.get('cli_binary', ''),
+                    system_prompt_hash=byos_session_update.get('system_prompt_hash'),
+                )
+            except Exception as sess_err:
+                logger.warning("Failed to save BYOS provider session cursor: %s", sess_err)
+            self._byos_session_update = None
+
         # Mark request as completed
         self.current_request.status = 'completed'
         self.current_request.completed_at = timezone.now()
         self.current_request.input_tokens = input_tokens
         self.current_request.output_tokens = output_tokens
+        last_ctx_tokens = getattr(self, '_last_context_tokens', None)
+        self.current_request.last_context_tokens = int(last_ctx_tokens) if last_ctx_tokens else None
         self.current_request.partial_content = None
         self.current_request.partial_thinking = None
         self.current_request.partial_phases = None
         self.current_request.partial_tool_calls = None
-        self.current_request.save(update_fields=['status', 'completed_at', 'input_tokens', 'output_tokens', 'partial_content', 'partial_thinking', 'partial_phases', 'partial_tool_calls'])
+        self.current_request.save(update_fields=[
+            'status', 'completed_at', 'input_tokens', 'output_tokens', 'last_context_tokens',
+            'partial_content', 'partial_thinking', 'partial_phases', 'partial_tool_calls',
+        ])
 
         from utils.cache import clear_request_stream_state
         clear_request_stream_state(str(self.current_request.uuid))

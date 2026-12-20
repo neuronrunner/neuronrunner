@@ -7,6 +7,7 @@ urlpatterns = [
 
     path('attachments/<uuid:attachment_id>/download/', views.download_attachment, name='download_attachment'),
     path('conversations/<uuid:conversation_id>/', views.get_chat, name='get_chat'),
+    path('conversations/<uuid:conversation_id>/context/', views.get_conversation_context, name='get_conversation_context'),
     path('conversations/<uuid:conversation_id>/rename/', views.rename_conversation, name='rename_conversation'),
     path('conversations/<uuid:conversation_id>/delete/', views.delete_conversation, name='delete_conversation'),
     path('conversations/<uuid:conversation_id>/messages/<uuid:message_uuid>/undo/', views.undo_message, name='undo_message'),

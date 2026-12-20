@@ -3,6 +3,7 @@ from .byos_mcp import byos_mcp_bridge
 from .conversations import (
     delete_conversation,
     get_chat,
+    get_conversation_context,
     get_conversations,
     rename_conversation,
     undo_message,
@@ -27,6 +28,7 @@ from .tool_executor import execute_tool, execute_tool_stream
 __all__ = [
     'predict',
     'get_chat',
+    'get_conversation_context',
     'get_conversations',
     'rename_conversation',
     'delete_conversation',
