@@ -64,6 +64,7 @@ loaded.filename = filename;
 loaded.paths = Module._nodeModulePaths(path.dirname(filename));
 loaded.require = id => {
   if (id === '@/lib/env') return { env: { API_URL: 'http://test-api' } };
+  if (id === '@/lib/desktop-bridge') return { clearDesktopKeychain: () => {}, syncAuthToDesktopKeychain: () => {}, hydrateAuthFromDesktopKeychain: async () => null, isDesktopApp: () => false };
   if (id === '@/lib/attribution') return { readSignupAttribution: () => ({}), clearSignupAttribution: () => {} };
   if (id === '@/i18n') return { __esModule: true, default: { t: k => k } };
   if (id === 'axios') return { default: mockAxios, ...mockAxios };

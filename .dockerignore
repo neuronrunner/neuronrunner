@@ -9,6 +9,9 @@ backend/workspaces/
 workspaces/
 frontend/node_modules/
 frontend/dist/
+desktop/node_modules/
+desktop/out/
+desktop/release/
 *.bak
 *.tmp
 .DS_Store

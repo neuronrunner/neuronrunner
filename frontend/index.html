@@ -16,9 +16,15 @@
           var t = localStorage.getItem("theme");
           var dark = t === "dark" || ((!t || t === "system") && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
           if (dark) document.documentElement.classList.add("dark");
+          var isDesktop = !!(window.nrDesktop && window.nrDesktop.isDesktop);
+          if (isDesktop) {
+            document.documentElement.classList.add("nr-desktop-app");
+            document.documentElement.setAttribute("data-hide-prerender", "1");
+          }
           var p = window.location.pathname.replace(/\/+$/, "") || "/";
           var authed = !!(localStorage.getItem("token") && localStorage.getItem("user"));
           if (
+            isDesktop ||
             (authed && p === "/") ||
             p === "/new" ||
             p === "/chat" ||

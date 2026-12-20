@@ -71,16 +71,35 @@ def _request_duration_ms(req):
 @permission_classes([IsAuthenticated])
 def get_chat(request, conversation_id):
     """
-    Get the complete chat for a conversation, including messages and image parameters.
+    Get the chat for a conversation, including messages and image parameters.
+    Supports optional cursor pagination (?limit=50&before=<message_uuid>) while
+    remaining fully backward compatible when omitted.
     """
     conversation = get_object_or_404(_accessible_conversations(request.user), uuid=conversation_id)
-    messages = list(
+    limit_param = request.query_params.get('limit')
+    before_uuid = (request.query_params.get('before') or '').strip()
+
+    base_qs = (
         conversation.messages
         .select_related('parent')
-        .prefetch_related('images', 'attachments')
+        .prefetch_related('images__model', 'attachments')
         .defer('search_vector')
-        .order_by('created_at')
     )
+    has_more = False
+    if limit_param is not None:
+        page_limit = max(1, min(coerce_int(limit_param, 50), 200))
+        if before_uuid:
+            cursor_msg = conversation.messages.filter(uuid=before_uuid).only('created_at', 'id').first()
+            if cursor_msg is not None:
+                base_qs = base_qs.filter(
+                    Q(created_at__lt=cursor_msg.created_at)
+                    | Q(created_at=cursor_msg.created_at, id__lt=cursor_msg.id)
+                )
+        page_desc = list(base_qs.order_by('-created_at', '-id')[: page_limit + 1])
+        has_more = len(page_desc) > page_limit
+        messages = list(reversed(page_desc[:page_limit]))
+    else:
+        messages = list(base_qs.order_by('created_at', 'id'))
 
     # Deduplicate redundant assistant messages for the same parent created during cancellation race conditions
     deduped_messages = []
@@ -119,13 +138,16 @@ def get_chat(request, conversation_id):
     # Map assistant messages to their corresponding completed/failed request model/tag/error.
     # Requests are linked via parent (user message) and are consumed in chronological order.
     requests_by_parent = defaultdict(list)
-    completed_requests = (
+    completed_requests_qs = (
         Request.objects
         .filter(conversation=conversation, status__in=['completed', 'failed', 'canceled'], parent__isnull=False)
         .select_related('model', 'parent')
         .order_by('created_at')
     )
-    for req in completed_requests:
+    if limit_param is not None:
+        page_message_ids = [m.id for m in messages]
+        completed_requests_qs = completed_requests_qs.filter(parent_id__in=page_message_ids)
+    for req in completed_requests_qs:
         parent_uuid = str(req.parent.uuid)
         requests_by_parent[parent_uuid].append(req)
 
@@ -263,7 +285,7 @@ def get_chat(request, conversation_id):
     from sandbox.services.sandbox_service import SandboxBootstrapService
 
     worktree_path = active_worktree_path(conversation, SandboxBootstrapService.conversation_project(conversation)) or ""
-    return Response({
+    payload = {
         "conversation": {
             "uuid": str(conversation.uuid),
             "title": conversation.title,
@@ -272,7 +294,13 @@ def get_chat(request, conversation_id):
             "messages": message_list,
             "active_request": active_request_data,
         }
-    })
+    }
+    if limit_param is not None:
+        payload["pagination"] = {
+            "has_more": has_more,
+            "next_before": str(messages[0].uuid) if (has_more and messages) else None,
+        }
+    return Response(payload)
 
 
 @api_view(['GET'])

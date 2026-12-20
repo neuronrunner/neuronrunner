@@ -1,0 +1,411 @@
+export type ServerProfileKind = "cloud" | "local" | "self-hosted";
+
+export interface ServerProfile {
+  id: string;
+  name: string;
+  kind: ServerProfileKind;
+  apiUrl: string;
+  googleClientId?: string;
+  turnstileSiteKey?: string;
+  isBuiltIn?: boolean;
+  createdAt: string;
+}
+
+export interface ServerConnectionTestResult {
+  ok: boolean;
+  status?: number;
+  latencyMs: number;
+  url: string;
+  message: string;
+}
+
+export interface DesktopAuthTokens {
+  token: string;
+  refreshToken?: string | null;
+  userJson?: string | null;
+}
+
+export interface DesktopOAuthResult {
+  ok: boolean;
+  provider: "google" | "github";
+  accessToken?: string;
+  token?: string;
+  refresh?: string;
+  user?: Record<string, unknown>;
+  error?: string;
+}
+
+export type SSHAuthMethod = "generated-key" | "agent" | "key-file";
+
+export interface SSHServerProfile {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  authMethod: SSHAuthMethod;
+  privateKeyPath?: string;
+  remoteWorkdir: string;
+  useDocker: boolean;
+  dockerImage: string;
+  knownHostFingerprint?: string;
+  lastTestedAt?: string;
+  lastStatus?: "connected" | "error" | "unknown";
+  lastError?: string;
+  createdAt: string;
+}
+
+export interface SSHConfigHostCandidate {
+  alias: string;
+  host: string;
+  port: number;
+  username: string;
+  identityFile?: string;
+}
+
+export interface SSHConnectionTestResult {
+  ok: boolean;
+  latencyMs: number;
+  hostname?: string;
+  osInfo?: string;
+  dockerAvailable?: boolean;
+  dockerVersion?: string;
+  fingerprint?: string;
+  error?: string;
+}
+
+export interface SSHExecResult {
+  ok: boolean;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+export type PortForwardSource = "http-proxy" | "ssh-tunnel";
+
+export interface PortForwardRule {
+  id: string;
+  label: string;
+  source: PortForwardSource;
+  localPort: number;
+  targetUrl?: string;
+  authHeader?: string;
+  sshServerId?: string;
+  remoteHost?: string;
+  remotePort?: number;
+  status: "active" | "stopped" | "error";
+  error?: string;
+  connections: number;
+  createdAt: string;
+}
+
+export interface CreatePortForwardInput {
+  label: string;
+  source: PortForwardSource;
+  localPort: number;
+  targetUrl?: string;
+  authHeader?: string;
+  sshServerId?: string;
+  remoteHost?: string;
+  remotePort?: number;
+}
+
+export interface LocalDockerContainer {
+  id: string;
+  name: string;
+  containerName: string;
+  image: string;
+  status: string;
+  state: string;
+  workspacePath?: string;
+  ports?: string;
+  cpuLimit?: number;
+  memoryGb?: number;
+  createdAt?: string;
+  managed: boolean;
+}
+
+export interface LocalContainerPortMapping {
+  hostPort: number;
+  containerPort: number;
+}
+
+export interface CreateLocalContainerInput {
+  name: string;
+  image?: string;
+  workspacePath?: string;
+  cpuLimit?: number;
+  memoryGb?: number;
+  ports?: LocalContainerPortMapping[];
+}
+
+export interface LocalContainerActionResult {
+  ok: boolean;
+  container?: LocalDockerContainer;
+  containers?: LocalDockerContainer[];
+  error?: string;
+  dockerUnavailable?: boolean;
+}
+
+export type DockerInstallState =
+  | "ready"
+  | "daemon_stopped"
+  | "permission_denied"
+  | "not_installed"
+  | "installing";
+
+export interface DockerInstallProgress {
+  stage: "checking" | "downloading" | "installing" | "configuring" | "starting" | "done" | "error";
+  percent: number;
+  message: string;
+  logs?: string;
+  done: boolean;
+  ok?: boolean;
+  requiresRelogin?: boolean;
+  error?: string;
+}
+
+export interface DockerInstallResult {
+  ok: boolean;
+  alreadyInstalled?: boolean;
+  requiresRelogin?: boolean;
+  message: string;
+  logs?: string;
+  error?: string;
+  status?: LocalRuntimeStatus;
+}
+
+export interface LocalRuntimeStatus {
+  dockerAvailable: boolean;
+  dockerCliInstalled?: boolean;
+  dockerPermissionDenied?: boolean;
+  dockerInstallState?: DockerInstallState;
+  dockerInstallMethod?: string;
+  dockerRuntime: string | null;
+  dockerVersion: string | null;
+  composeAvailable: boolean;
+  composeFilePath: string | null;
+  stackStatus: "running" | "starting" | "stopped" | "unavailable" | "error";
+  backendUrl: string;
+  backendHealthy: boolean;
+  containers: Array<{
+    name: string;
+    status: string;
+    state: string;
+  }>;
+  managedContainers?: LocalDockerContainer[];
+  error?: string;
+}
+
+export interface DesktopNotificationPayload {
+  title: string;
+  body: string;
+  route?: string;
+  silent?: boolean;
+}
+
+export interface DetectedIDE {
+  id: string;
+  name: string;
+  command: string;
+}
+
+export type LocalAgentTargetKind = "docker" | "folder";
+
+export type LocalAgentProvider = "auto" | "claude" | "codex" | "opencode" | "antigravity";
+
+export interface LocalAgentTarget {
+  kind: LocalAgentTargetKind;
+  label?: string;
+  containerName?: string;
+  folderPath?: string;
+  workdir?: string;
+  useBwrap?: boolean;
+}
+
+export interface LocalAgentProviderStatus {
+  id: Exclude<LocalAgentProvider, "auto">;
+  name: string;
+  command: string;
+  available: boolean;
+}
+
+export interface LocalAgentCapabilities {
+  bwrapAvailable: boolean;
+  providers: LocalAgentProviderStatus[];
+  activeRunIds: string[];
+}
+
+export interface StartLocalAgentRunInput {
+  conversationId?: string;
+  requestId?: string;
+  userMessageId?: string;
+  parentMessageId?: string;
+  prompt: string;
+  title?: string;
+  provider?: LocalAgentProvider;
+  modelName?: string;
+  target: LocalAgentTarget;
+  resumeSessionId?: string;
+}
+
+export interface StartLocalAgentRunResult {
+  ok: boolean;
+  conversationId?: string;
+  requestId?: string;
+  userMessageId?: string;
+  assistantMessageId?: string;
+  provider?: string;
+  error?: string;
+}
+
+export interface LocalAgentStreamEvent {
+  requestId: string;
+  conversationId: string;
+  seq: number;
+  type: "delta" | "snapshot" | "title" | "terminal" | "viewers";
+  status?: "processing" | "completed" | "failed" | "canceled";
+  viewers?: number;
+  data: Record<string, any>;
+}
+
+export interface CloudSyncStatus {
+  enabled: boolean;
+  connected: boolean;
+  controlLinkConnected: boolean;
+  pendingCount: number;
+  lastSyncedAt?: string;
+  lastError?: string;
+  syncedConversations: Record<string, { syncedAt: string; lastRequestId?: string }>;
+}
+
+export type DesktopUpdateState =
+  | "idle"
+  | "checking"
+  | "available"
+  | "downloading"
+  | "downloaded"
+  | "up_to_date"
+  | "error";
+
+export interface DesktopUpdateStatus {
+  state: DesktopUpdateState;
+  currentVersion: string;
+  availableVersion?: string;
+  progressPercent?: number;
+  releaseNotes?: string;
+  lastCheckedAt?: string;
+  error?: string;
+  autoUpdateSupported: boolean;
+}
+
+export interface DesktopAppInfo {
+  version: string;
+  electronVersion: string;
+  platform: string;
+  arch: string;
+  isPackaged: boolean;
+  loopbackOrigin: string;
+  activeProfileId: string;
+}
+
+export interface DesktopBridgeAPI {
+  isDesktop: true;
+  platform: string;
+  getAppInfo: () => Promise<DesktopAppInfo>;
+  openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>;
+  openDetachedWindow: (route: string, title?: string) => Promise<{ ok: boolean }>;
+
+  window: {
+    minimize: () => Promise<void>;
+    toggleMaximize: () => Promise<boolean>;
+    close: () => Promise<void>;
+    isMaximized: () => Promise<boolean>;
+  };
+
+  profiles: {
+    list: () => Promise<{ profiles: ServerProfile[]; activeProfileId: string }>;
+    setActive: (profileId: string) => Promise<{ ok: boolean; profile?: ServerProfile; reloadRequired?: boolean; error?: string }>;
+    upsert: (profile: Omit<ServerProfile, "id" | "createdAt"> & { id?: string }) => Promise<{ ok: boolean; profile?: ServerProfile; error?: string }>;
+    remove: (profileId: string) => Promise<{ ok: boolean; error?: string }>;
+    testConnection: (apiUrl: string) => Promise<ServerConnectionTestResult>;
+  };
+
+  auth: {
+    getTokens: (profileId?: string) => Promise<DesktopAuthTokens | null>;
+    saveTokens: (tokens: DesktopAuthTokens, profileId?: string) => Promise<{ ok: boolean; encrypted: boolean }>;
+    clearTokens: (profileId?: string) => Promise<{ ok: boolean }>;
+  };
+
+  oauth: {
+    start: (provider: "google" | "github", options?: { apiUrl?: string; googleClientId?: string }) => Promise<DesktopOAuthResult>;
+  };
+
+  notifications: {
+    send: (payload: DesktopNotificationPayload) => Promise<{ ok: boolean }>;
+    setBadgeCount: (count: number) => Promise<{ ok: boolean }>;
+  };
+
+  portForwards: {
+    list: () => Promise<PortForwardRule[]>;
+    create: (input: CreatePortForwardInput) => Promise<{ ok: boolean; rule?: PortForwardRule; suggestedPort?: number; error?: string }>;
+    stop: (id: string) => Promise<{ ok: boolean; error?: string }>;
+    start: (id: string) => Promise<{ ok: boolean; rule?: PortForwardRule; error?: string }>;
+    remove: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  };
+
+  ssh: {
+    list: () => Promise<SSHServerProfile[]>;
+    upsert: (server: Omit<SSHServerProfile, "id" | "createdAt"> & { id?: string }) => Promise<{ ok: boolean; server?: SSHServerProfile; error?: string }>;
+    remove: (id: string) => Promise<{ ok: boolean; error?: string }>;
+    getPublicKey: () => Promise<{ ok: boolean; publicKey?: string; keyPath?: string; error?: string }>;
+    regenerateKey: () => Promise<{ ok: boolean; publicKey?: string; keyPath?: string; error?: string }>;
+    importConfigHosts: () => Promise<SSHConfigHostCandidate[]>;
+    testConnection: (id: string) => Promise<SSHConnectionTestResult>;
+    listIdes: () => Promise<DetectedIDE[]>;
+    openInIde: (ideId: string, target: { sshServerId?: string; localPath?: string }) => Promise<{ ok: boolean; error?: string }>;
+  };
+
+  localRuntime: {
+    getStatus: () => Promise<LocalRuntimeStatus>;
+    start: () => Promise<LocalRuntimeStatus>;
+    stop: () => Promise<LocalRuntimeStatus>;
+    installDocker: () => Promise<DockerInstallResult>;
+    startDockerDaemon: () => Promise<DockerInstallResult>;
+    listContainers: () => Promise<LocalContainerActionResult>;
+    createContainer: (input: CreateLocalContainerInput) => Promise<LocalContainerActionResult>;
+    startContainer: (containerName: string) => Promise<LocalContainerActionResult>;
+    stopContainer: (containerName: string) => Promise<LocalContainerActionResult>;
+    removeContainer: (containerName: string) => Promise<LocalContainerActionResult>;
+    pickFolder: () => Promise<{ ok: boolean; path?: string; canceled?: boolean }>;
+  };
+
+  localAgent: {
+    getCapabilities: () => Promise<LocalAgentCapabilities>;
+    startRun: (input: StartLocalAgentRunInput) => Promise<StartLocalAgentRunResult>;
+    cancelRun: (requestId: string) => Promise<{ ok: boolean; error?: string }>;
+    listActiveRuns: () => Promise<Array<{ requestId: string; conversationId: string; viewers: number; provider: string; target: LocalAgentTarget }>>;
+    getSyncStatus: () => Promise<CloudSyncStatus>;
+    setSyncEnabled: (enabled: boolean) => Promise<CloudSyncStatus>;
+    flushSync: () => Promise<CloudSyncStatus>;
+  };
+
+  updater: {
+    getStatus: () => Promise<DesktopUpdateStatus>;
+    checkForUpdates: () => Promise<DesktopUpdateStatus>;
+    downloadUpdate: () => Promise<DesktopUpdateStatus>;
+    quitAndInstall: () => Promise<{ ok: boolean; error?: string }>;
+  };
+
+  events: {
+    onOpenControlCenter: (cb: (tab?: string) => void) => () => void;
+    onNavigate: (cb: (route: string) => void) => () => void;
+    onProfileChanged: (cb: (profile: ServerProfile) => void) => () => void;
+    onWindowMaximizedChange: (cb: (isMaximized: boolean) => void) => () => void;
+    onDockerInstallProgress: (cb: (progress: DockerInstallProgress) => void) => () => void;
+    onPortForwardsChanged: (cb: (rules: PortForwardRule[]) => void) => () => void;
+    onLocalAgentStream: (cb: (event: LocalAgentStreamEvent) => void) => () => void;
+    onCloudSyncStatusChanged: (cb: (status: CloudSyncStatus) => void) => () => void;
+    onUpdateStatusChanged: (cb: (status: DesktopUpdateStatus) => void) => () => void;
+  };
+}

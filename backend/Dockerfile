@@ -50,4 +50,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -f http://localhost:8000/health/ || exit 1
 
-CMD ["daphne", "-b", "0.0.0.0", "-p", "8000", "app.asgi:application"]
+CMD ["sh", "-c", "exec uvicorn app.asgi:application --host 0.0.0.0 --port ${PORT:-8000} --loop uvloop --http httptools --ws auto --workers ${ASGI_WORKERS:-1} --proxy-headers --forwarded-allow-ips='*' --timeout-graceful-shutdown 35"]

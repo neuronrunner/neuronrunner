@@ -1,4 +1,63 @@
 import type { RequestStreamPayload } from "@/components/chat/normalize-tool-calls";
+import type {
+  LocalAgentProvider,
+  LocalAgentStreamEvent,
+  LocalAgentTarget,
+} from "./desktop-bridge-types";
+
+export const LOCAL_AGENT_TARGET_STORAGE_KEY = "nr_desktop_local_target";
+export const LOCAL_AGENT_TARGET_CHANGED_EVENT = "nr-desktop:local-target-changed";
+
+export function getActiveLocalAgentTarget(): LocalAgentTarget | null {
+  if (typeof window === "undefined" || !window.nrDesktop?.isDesktop) return null;
+  try {
+    const raw = window.localStorage?.getItem(LOCAL_AGENT_TARGET_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalAgentTarget>;
+    if (parsed.kind === "docker" && parsed.containerName) {
+      return {
+        kind: "docker",
+        containerName: parsed.containerName,
+        label: parsed.label || parsed.containerName,
+        workdir: parsed.workdir || "/workspace",
+      };
+    }
+    if (parsed.kind === "folder" && parsed.folderPath) {
+      return {
+        kind: "folder",
+        folderPath: parsed.folderPath,
+        label: parsed.label || parsed.folderPath.split(/[\\/]/).filter(Boolean).pop() || parsed.folderPath,
+        useBwrap: parsed.useBwrap !== false,
+      };
+    }
+  } catch {
+    // Ignore corrupt local target entry
+  }
+  return null;
+}
+
+export function setActiveLocalAgentTarget(target: LocalAgentTarget | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!target) {
+      window.localStorage?.removeItem(LOCAL_AGENT_TARGET_STORAGE_KEY);
+    } else {
+      window.localStorage?.setItem(LOCAL_AGENT_TARGET_STORAGE_KEY, JSON.stringify(target));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  window.dispatchEvent(new CustomEvent(LOCAL_AGENT_TARGET_CHANGED_EVENT, { detail: target }));
+}
+
+export function inferLocalAgentProviderFromModel(modelName?: string | null): LocalAgentProvider {
+  const m = (modelName || "").toLowerCase();
+  if (m.includes("claude") || m.includes("anthropic")) return "claude";
+  if (m.includes("codex") || m.includes("openai") || m.includes("gpt-") || /\bo[134]\b/.test(m)) return "codex";
+  if (m.includes("opencode")) return "opencode";
+  if (m.includes("antigravity") || m.includes("gemini")) return "antigravity";
+  return "auto";
+}
 
 export type TerminalRequestStatus = "completed" | "failed" | "canceled";
 
@@ -104,6 +163,24 @@ export function subscribeToRequest(options: SubscribeToRequestOptions): RequestS
         ws.close();
       } catch {}
       ws = null;
+    }
+    if (
+      (status === "completed" || status === "failed") &&
+      typeof window !== "undefined" &&
+      window.nrDesktop?.isDesktop &&
+      (typeof document === "undefined" || document.visibilityState !== "visible" || !document.hasFocus())
+    ) {
+      void window.nrDesktop.notifications
+        .send({
+          title: status === "completed" ? "Agent finished" : "Agent task failed",
+          body:
+            typeof reqPayload?.title === "string" && reqPayload.title
+              ? reqPayload.title
+              : status === "completed"
+                ? "Your Neuron Runner agent has finished its turn."
+                : "An agent run encountered an error.",
+        })
+        .catch(() => {});
     }
     onTerminal(status, reqPayload);
   };
@@ -287,5 +364,62 @@ export function subscribeToRequest(options: SubscribeToRequestOptions): RequestS
       }
     },
     requestSync,
+  };
+}
+
+export interface SubscribeToLocalAgentOptions {
+  requestId: string;
+  onSnapshot: (requestPayload: any) => void;
+  onDelta: (deltaPayload: RequestStreamPayload) => boolean | void;
+  onTitle?: (title: string, conversationId?: string) => void;
+  onViewers?: (viewers: number) => void;
+  onTerminal: (status: TerminalRequestStatus, requestPayload: any) => void;
+}
+
+/**
+ * Mirrors `subscribeToRequest` for Desktop Local Agent runs executed locally
+ * inside a Docker container or host folder, consuming zero Cloud streaming load
+ * while preserving the exact same React UI callbacks.
+ */
+export function subscribeToLocalAgentRun(
+  options: SubscribeToLocalAgentOptions
+): RequestStreamSubscription {
+  const bridge =
+    typeof window !== "undefined" && window.nrDesktop?.isDesktop ? window.nrDesktop : null;
+  if (!bridge?.events?.onLocalAgentStream) {
+    return { close: () => {}, requestSync: () => {} };
+  }
+
+  let closed = false;
+  let terminated = false;
+  const off = bridge.events.onLocalAgentStream((ev: LocalAgentStreamEvent) => {
+    if (closed || terminated || ev.requestId !== options.requestId) return;
+
+    if (typeof ev.viewers === "number") {
+      options.onViewers?.(ev.viewers);
+    }
+
+    if (ev.type === "snapshot" && ev.data?.request) {
+      options.onSnapshot(ev.data.request);
+    } else if (ev.type === "delta") {
+      options.onDelta(ev.data as RequestStreamPayload);
+    } else if (ev.type === "title" && typeof ev.data?.title === "string") {
+      options.onTitle?.(ev.data.title, ev.conversationId);
+    } else if (ev.type === "viewers" && typeof ev.data?.viewers === "number") {
+      options.onViewers?.(ev.data.viewers);
+    } else if (ev.type === "terminal") {
+      terminated = true;
+      const status = (ev.status || ev.data?.status || "completed") as TerminalRequestStatus;
+      options.onTerminal(status, ev.data?.request || { uuid: ev.requestId, status });
+    }
+  });
+
+  return {
+    close: () => {
+      if (closed) return;
+      closed = true;
+      off();
+    },
+    requestSync: () => {},
   };
 }

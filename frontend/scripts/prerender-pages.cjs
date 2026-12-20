@@ -209,6 +209,17 @@ const pages = [
     ],
   },
   {
+    route: "/download",
+    entry: path.join(srcDir, "app/download/page.tsx"),
+    title: "Download Neuron Runner Desktop — macOS, Windows & Linux",
+    description:
+      "Download Neuron Runner Desktop for macOS, Windows, and Linux. Run Claude Code, Codex, OpenCode, and Antigravity locally ($0/hr) or on Cloud VMs with automatic Cloud Sync and auto-updates.",
+    outFiles: [
+      path.join(distDir, "download.html"),
+      path.join(distDir, "download", "index.html"),
+    ],
+  },
+  {
     route: "/docs",
     entry: path.join(srcDir, "app/docs/client.tsx"),
     title: "Documentation — Neuron Runner",

@@ -421,3 +421,203 @@ class RateLimitingSecurityTests(TestCase):
         serializer2 = UserSerializer(self.user, data={"username": "OTHERUSER"}, partial=True)
         self.assertFalse(serializer2.is_valid())
         self.assertIn("username", serializer2.errors)
+
+
+class DesktopOAuthAndOriginTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.user = User.objects.create_user(
+            username="desktopuser",
+            email="desktop@example.com",
+            password="StrongPassword123!",
+        )
+        self.client = APIClient()
+
+    def tearDown(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        super().tearDown()
+
+    @staticmethod
+    def _pkce():
+        import base64
+        import hashlib
+        verifier = "a" * 48
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+        return verifier, challenge
+
+    @override_settings(
+        SOCIAL_AUTH_GITHUB_KEY="test-id",
+        SOCIAL_AUTH_GITHUB_SECRET="test-secret",
+        FRONTEND_BASE_URL="https://app.neuronrunner.com",
+        CORS_ALLOWED_ORIGINS=["https://app.neuronrunner.com"],
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "desktop-oauth-github-test"}},
+    )
+    def test_github_desktop_pkce_flow_and_one_time_exchange(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        verifier, challenge = self._pkce()
+        nonce = "desktop_nonce_1234567890"
+        desktop_redirect = "http://127.0.0.1:51234/oauth/callback"
+
+        start_res = self.client.get(
+            "/auth/github/login/",
+            {
+                "origin": "http://127.0.0.1:51234",
+                "nonce": nonce,
+                "desktop": "1",
+                "desktop_redirect": desktop_redirect,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        self.assertEqual(start_res.status_code, 302)
+        state = parse_qs(urlsplit(start_res.url).query)["state"][0]
+
+        mock_token = Mock(status_code=200)
+        mock_token.json.return_value = {"access_token": "gh_desktop_token", "scope": "repo"}
+        mock_profile = Mock(status_code=200, headers={"X-OAuth-Scopes": "repo"})
+        mock_profile.json.return_value = {"id": 888888, "login": "desktopuser", "email": "desktop@example.com"}
+        mock_emails = Mock(status_code=200)
+        mock_emails.json.return_value = [{"email": "desktop@example.com", "primary": True, "verified": True}]
+
+        with patch("requests.post", return_value=mock_token), \
+             patch("requests.get", side_effect=[mock_profile, mock_emails]), \
+             patch("sandbox.services.sandbox_service.SandboxBootstrapService.ensure_personal_workspace"):
+            cb_res = self.client.get("/auth/github/callback/", {"code": "ghcode", "state": state})
+
+        self.assertEqual(cb_res.status_code, 302)
+        parsed = urlsplit(cb_res.url)
+        self.assertEqual(f"{parsed.scheme}://{parsed.netloc}{parsed.path}", desktop_redirect)
+        qs = parse_qs(parsed.query)
+        self.assertEqual(qs["state"][0], nonce)
+        exchange_code = qs["code"][0]
+        # Tokens must never appear in the redirect URL
+        self.assertNotIn("token", qs)
+        self.assertNotIn("refresh", qs)
+
+        # Separate client (no browser cookies!) redeems code with PKCE verifier
+        desktop_client = APIClient()
+        bad_res = desktop_client.post(
+            "/auth/github/result/",
+            {"code": exchange_code, "code_verifier": "b" * 48, "nonce": nonce},
+            format="json",
+        )
+        self.assertEqual(bad_res.status_code, 403)
+
+        # Replaying after failed attempt also fails because code is strictly one-time
+        replay_res = desktop_client.post(
+            "/auth/github/result/",
+            {"code": exchange_code, "code_verifier": verifier, "nonce": nonce},
+            format="json",
+        )
+        self.assertEqual(replay_res.status_code, 400)
+
+        # Fresh flow succeeds with matching verifier
+        start_res2 = self.client.get(
+            "/auth/github/login/",
+            {
+                "origin": "http://127.0.0.1:51234",
+                "nonce": nonce,
+                "desktop": "1",
+                "desktop_redirect": desktop_redirect,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        state2 = parse_qs(urlsplit(start_res2.url).query)["state"][0]
+        with patch("requests.post", return_value=mock_token), \
+             patch("requests.get", side_effect=[mock_profile, mock_emails]), \
+             patch("sandbox.services.sandbox_service.SandboxBootstrapService.ensure_personal_workspace"):
+            cb_res2 = self.client.get("/auth/github/callback/", {"code": "ghcode2", "state": state2})
+        exchange_code2 = parse_qs(urlsplit(cb_res2.url).query)["code"][0]
+
+        ok_res = desktop_client.post(
+            "/auth/github/result/",
+            {"code": exchange_code2, "code_verifier": verifier, "nonce": nonce},
+            format="json",
+        )
+        self.assertEqual(ok_res.status_code, 200)
+        body = ok_res.json()
+        self.assertTrue(body.get("token"))
+        self.assertTrue(body.get("refresh"))
+        self.assertEqual(body["user"]["username"], "desktopuser")
+
+    @override_settings(
+        SOCIAL_AUTH_GOOGLE_OAUTH2_KEY="google-client-id",
+        SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET="google-client-secret",
+        FRONTEND_BASE_URL="https://app.neuronrunner.com",
+        CORS_ALLOWED_ORIGINS=["https://app.neuronrunner.com"],
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "desktop-oauth-google-test"}},
+    )
+    def test_google_desktop_pkce_flow_and_rejects_evil_redirect(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        verifier, challenge = self._pkce()
+        nonce = "google_nonce_1234567890"
+        desktop_redirect = "http://127.0.0.1:52345/oauth/callback"
+
+        start_res = self.client.get(
+            "/auth/google/login/",
+            {
+                "origin": "http://127.0.0.1:52345",
+                "nonce": nonce,
+                "desktop": "1",
+                "desktop_redirect": desktop_redirect,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        self.assertEqual(start_res.status_code, 302)
+        self.assertIn("accounts.google.com", start_res.url)
+        state = parse_qs(urlsplit(start_res.url).query)["state"][0]
+
+        mock_token = Mock(status_code=200)
+        mock_token.json.return_value = {"access_token": "google_access_xyz"}
+        mock_backend = Mock()
+        mock_backend.do_auth.return_value = self.user
+
+        with patch("requests.post", return_value=mock_token), \
+             patch("authentication.views.load_strategy"), \
+             patch("authentication.views.load_backend", return_value=mock_backend), \
+             patch("sandbox.services.sandbox_service.SandboxBootstrapService.ensure_personal_workspace"):
+            cb_res = self.client.get("/auth/google/callback/", {"code": "gcode", "state": state})
+
+        self.assertEqual(cb_res.status_code, 302)
+        parsed = urlsplit(cb_res.url)
+        self.assertEqual(f"{parsed.scheme}://{parsed.netloc}{parsed.path}", desktop_redirect)
+        exchange_code = parse_qs(parsed.query)["code"][0]
+
+        desktop_client = APIClient()
+        ok_res = desktop_client.post(
+            "/auth/google/result/",
+            {"code": exchange_code, "code_verifier": verifier, "nonce": nonce},
+            format="json",
+        )
+        self.assertEqual(ok_res.status_code, 200)
+        self.assertEqual(ok_res.json()["user"]["username"], "desktopuser")
+
+        # Evil redirect URL must never be honored
+        from authentication.views import _is_allowed_desktop_redirect
+        self.assertFalse(_is_allowed_desktop_redirect("https://evil.example/oauth/callback"))
+        self.assertFalse(_is_allowed_desktop_redirect("http://127.0.0.1:80/oauth/callback"))
+        self.assertTrue(_is_allowed_desktop_redirect("http://127.0.0.1:41937/oauth/callback"))
+        self.assertTrue(_is_allowed_desktop_redirect("neuronrunner://auth/callback"))
+
+    def test_websocket_regex_origin_validator_allows_desktop_loopback(self):
+        from urllib.parse import urlparse
+        from app.asgi import RegexOriginValidator
+
+        validator = RegexOriginValidator(
+            lambda scope, receive, send: None,
+            ["https://app.neuronrunner.com", "http://127.0.0.1:41937"],
+            [r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"],
+        )
+        self.assertTrue(validator.valid_origin(urlparse("https://app.neuronrunner.com")))
+        self.assertTrue(validator.valid_origin(urlparse("http://127.0.0.1:41937")))
+        self.assertTrue(validator.valid_origin(urlparse("http://127.0.0.1:54321")))
+        self.assertFalse(validator.valid_origin(urlparse("https://evil.example")))
+        self.assertFalse(validator.valid_origin(urlparse("http://127.0.0.1.evil.example")))

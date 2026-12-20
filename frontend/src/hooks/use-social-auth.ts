@@ -5,6 +5,7 @@ import { GoogleLoginError, useGoogleTokenRequest } from "@/lib/google-login";
 import { toaster } from "@/components/ui/toaster";
 import useAuthStore from "@/stores/auth";
 import type { IUser } from "@/types/user";
+import { getDesktopBridge, syncAuthToDesktopKeychain } from "@/lib/desktop-bridge";
 
 export type SocialProvider = "google" | "github";
 
@@ -34,6 +35,47 @@ export function useSocialAuth({ onSuccess }: UseSocialAuthOptions = {}) {
   useEffect(() => cleanupGithubListener, [cleanupGithubListener]);
 
   const handleGoogleLogin = useCallback(async () => {
+    const desktop = getDesktopBridge();
+    if (desktop) {
+      setSocialLoading("google");
+      try {
+        const res = await desktop.oauth.start("google", {
+          apiUrl: env.API_URL,
+          googleClientId: env.GOOGLE_CLIENT_ID,
+        });
+        if (!res.ok) {
+          toaster.create({ title: res.error || t("socialAuth.google.failed"), type: "error" });
+          return;
+        }
+        if (res.token && res.user) {
+          const user = res.user as unknown as IUser;
+          auth.setRefreshToken(res.refresh || null);
+          auth.setToken(res.token);
+          auth.setUser(user);
+          syncAuthToDesktopKeychain({
+            token: res.token,
+            refreshToken: res.refresh || null,
+            userJson: JSON.stringify(user),
+          });
+          toaster.create({ title: t("socialAuth.google.success"), type: "success" });
+          onSuccessRef.current?.();
+          return;
+        }
+        if (!res.accessToken) {
+          toaster.create({ title: res.error || t("socialAuth.google.failed"), type: "error" });
+          return;
+        }
+        await auth.socialLogin("google-oauth2", res.accessToken);
+        toaster.create({ title: t("socialAuth.google.success"), type: "success" });
+        onSuccessRef.current?.();
+      } catch {
+        toaster.create({ title: t("socialAuth.google.failed"), type: "error" });
+      } finally {
+        setSocialLoading(null);
+      }
+      return;
+    }
+
     if (!requestGoogleToken) {
       toaster.create({ title: t("socialAuth.google.unavailable"), type: "error" });
       return;
@@ -75,6 +117,37 @@ export function useSocialAuth({ onSuccess }: UseSocialAuthOptions = {}) {
     if (!apiBase) {
       toaster.create({ title: t("socialAuth.github.unavailable"), type: "error" });
       setSocialLoading(null);
+      return;
+    }
+
+    const desktop = getDesktopBridge();
+    if (desktop) {
+      setSocialLoading("github");
+      void desktop.oauth
+        .start("github", { apiUrl: apiBase })
+        .then((res) => {
+          if (!res.ok || !res.token || !res.user) {
+            toaster.create({ title: res.error || t("socialAuth.github.failed"), type: "error" });
+            return;
+          }
+          const user = res.user as unknown as IUser;
+          auth.setRefreshToken(res.refresh || null);
+          auth.setToken(res.token);
+          auth.setUser(user);
+          syncAuthToDesktopKeychain({
+            token: res.token,
+            refreshToken: res.refresh || null,
+            userJson: JSON.stringify(user),
+          });
+          toaster.create({ title: t("socialAuth.github.success"), type: "success" });
+          onSuccessRef.current?.();
+        })
+        .catch(() => {
+          toaster.create({ title: t("socialAuth.github.failed"), type: "error" });
+        })
+        .finally(() => {
+          setSocialLoading(null);
+        });
       return;
     }
 
@@ -131,11 +204,7 @@ export function useSocialAuth({ onSuccess }: UseSocialAuthOptions = {}) {
         return;
       }
 
-      if (data.refresh) {
-        try {
-          localStorage.setItem("refreshToken", data.refresh);
-        } catch {}
-      }
+      auth.setRefreshToken(data.refresh || null);
       auth.setToken(data.token);
       auth.setUser(data.user);
       toaster.create({ title: t("socialAuth.github.success"), type: "success" });

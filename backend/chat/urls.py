@@ -13,6 +13,10 @@ urlpatterns = [
     path('conversations/<uuid:conversation_id>/messages/<uuid:message_uuid>/undo/', views.undo_message, name='undo_message'),
     path('messages/<uuid:message_uuid>/undo/', views.undo_message, name='undo_message_direct'),
     path('conversations/', views.get_conversations, name='get_messages'),
+    path('conversations/sync/', views.sync_local_conversation, name='sync_local_conversation'),
+    path('conversations/sync/start/', views.sync_local_run_start, name='sync_local_run_start'),
+    path('conversations/sync/delta/', views.sync_local_run_delta, name='sync_local_run_delta'),
+    path('conversations/sync/finish/', views.sync_local_run_finish, name='sync_local_run_finish'),
     path('recent-models/', views.recent_models, name='recent_models'),
     # Hermes-style memory tool endpoints
     path('tools/memory/add/', views.memory_add, name='tool_memory_add'),

@@ -469,6 +469,8 @@ class RequestStatusConsumer(AsyncWebsocketConsumer):
         self.authenticated = False
         self.auth_timeout_task = None
         self.validation_task = None
+        self.viewer_counted = False
+        self.owner_user_id = None
         self.request_uuid = self.scope["url_route"]["kwargs"]["request_uuid"]
         if b"token=" in self.scope.get("query_string", b""):
             await self.close(code=4001)
@@ -496,8 +498,10 @@ class RequestStatusConsumer(AsyncWebsocketConsumer):
         await self.channel_layer.group_add(self.group_name, self.channel_name)
         self.authenticated = True
         self.auth_token = token_str
+        self.owner_user_id = str(getattr(user, "uuid", ""))
         self.auth_timeout_task.cancel()
         self.validation_task = asyncio.create_task(self._validate_session())
+        await self._notify_viewer_delta(+1)
         await self.send_sync(after_seq=after_seq)
 
     async def disconnect(self, code):
@@ -505,8 +509,34 @@ class RequestStatusConsumer(AsyncWebsocketConsumer):
             self.auth_timeout_task.cancel()
         if self.validation_task:
             self.validation_task.cancel()
+        if self.viewer_counted:
+            await self._notify_viewer_delta(-1)
         if self.group_name:
             await self.channel_layer.group_discard(self.group_name, self.channel_name)
+
+    async def _notify_viewer_delta(self, delta: int):
+        try:
+            from chat.services.request_events import decrement_request_viewers, increment_request_viewers
+            if delta > 0:
+                viewers = await sync_to_async(increment_request_viewers, thread_sensitive=False)(str(self.request_uuid))
+                self.viewer_counted = True
+            else:
+                self.viewer_counted = False
+                viewers = await sync_to_async(decrement_request_viewers, thread_sensitive=False)(str(self.request_uuid))
+            if self.owner_user_id and self.channel_layer:
+                await self.channel_layer.group_send(
+                    f"desktop_user_{self.owner_user_id}",
+                    {
+                        "type": "desktop_signal",
+                        "payload": {
+                            "type": "viewer_count",
+                            "request_uuid": str(self.request_uuid),
+                            "viewers": viewers,
+                        },
+                    },
+                )
+        except Exception:
+            pass
 
     async def _validate_session(self):
         try:
@@ -633,3 +663,90 @@ class RequestStatusConsumer(AsyncWebsocketConsumer):
         if req:
             return serialize_request(req)
         return None
+
+
+class DesktopLinkConsumer(AsyncWebsocketConsumer):
+    """Lightweight control WebSocket linking a user's Desktop app to Cloud.
+
+    Delivers on-demand live-viewer count changes and remote cancel signals
+    from mobile/web clients without running agent compute on the Cloud server.
+    """
+
+    async def connect(self):
+        self.authenticated = False
+        self.auth_token = None
+        self.user_uuid = None
+        self.group_name = None
+        self.auth_timeout_task = None
+        self.validation_task = None
+        if b"token=" in self.scope.get("query_string", b""):
+            await self.close(code=4001)
+            return
+        await self.accept()
+        self.auth_timeout_task = asyncio.create_task(self._auth_timeout())
+
+    async def _auth_timeout(self):
+        await asyncio.sleep(WS_AUTH_TIMEOUT)
+        if not self.authenticated:
+            await self.close(code=4001)
+
+    async def _validate_session(self):
+        try:
+            while True:
+                await asyncio.sleep(60)
+                if not await _get_user_from_token(self.auth_token):
+                    await self.close(code=4001)
+                    return
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            await self.close(code=WS_RUNTIME_UNAVAILABLE)
+
+    async def disconnect(self, code):
+        if self.auth_timeout_task:
+            self.auth_timeout_task.cancel()
+        if self.validation_task:
+            self.validation_task.cancel()
+        if self.group_name:
+            await self.channel_layer.group_discard(self.group_name, self.channel_name)
+
+    async def receive(self, text_data=None, bytes_data=None):
+        if not text_data or len(text_data) > 16384:
+            return
+        try:
+            message = json.loads(text_data)
+        except (ValueError, TypeError):
+            if not self.authenticated:
+                await self.close(code=4001)
+            return
+
+        if not self.authenticated:
+            if message.get("type") != "auth" or not isinstance(message.get("token"), str):
+                await self.close(code=4001)
+                return
+            user = await _get_user_from_token(message["token"])
+            if not user:
+                await self.close(code=4001)
+                return
+            self.authenticated = True
+            self.auth_token = message["token"]
+            self.user_uuid = str(getattr(user, "uuid", ""))
+            self.group_name = f"desktop_user_{self.user_uuid}"
+            if self.auth_timeout_task:
+                self.auth_timeout_task.cancel()
+            self.validation_task = asyncio.create_task(self._validate_session())
+            await self.channel_layer.group_add(self.group_name, self.channel_name)
+            await self.send(text_data=json.dumps({
+                "type": "ready",
+                "user_uuid": self.user_uuid,
+            }))
+            return
+
+        msg_type = message.get("type")
+        if msg_type == "ping":
+            await self.send(text_data=json.dumps({"type": "pong"}))
+
+    async def desktop_signal(self, event):
+        payload = event.get("payload")
+        if isinstance(payload, dict):
+            await self.send(text_data=json.dumps(payload))

@@ -1,0 +1,78 @@
+appId: com.neuronrunner.desktop
+productName: Neuron Runner
+copyright: Copyright © Neuron Runner
+directories:
+  output: release
+  buildResources: assets
+files:
+  - out/**/*
+  - assets/**/*
+  - package.json
+extraResources:
+  - from: ../docker-compose.yml
+    to: docker-compose.yml
+asar: true
+publish:
+  provider: github
+  owner: neuronrunner
+  repo: neuronrunner
+  releaseType: release
+protocols:
+  - name: Neuron Runner Protocol
+    schemes:
+      - neuronrunner
+mac:
+  category: public.app-category.developer-tools
+  icon: assets/icon.png
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: pkg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+pkg:
+  scripts: ../build/macos/pkg-scripts
+  isRelocatable: false
+  allowAnywhere: false
+  allowCurrentUserHome: false
+  allowRootDirectory: true
+win:
+  icon: assets/icon.png
+  target:
+    - nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  include: build/windows/installer.nsh
+linux:
+  icon: assets/icon.png
+  category: Development
+  maintainer: Neuron Runner <support@neuronrunner.com>
+  target:
+    - AppImage
+    - deb
+deb:
+  afterInstall: build/linux/after-install.tpl
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+  recommends:
+    - libappindicator3-1
+    - docker.io | docker-ce | docker-desktop
+    - docker-compose-v2 | docker-compose-plugin | docker-compose
+rpm:
+  afterInstall: build/linux/after-install.tpl

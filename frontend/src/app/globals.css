@@ -117,6 +117,29 @@
   transition: padding-left 250ms ease-in-out;
 }
 
+html.nr-desktop-app {
+  --desktop-titlebar-height: 36px;
+  --desktop-statusbar-height: 28px;
+}
+
+html.nr-desktop-app .app-shell__viewport {
+  padding-top: var(--desktop-titlebar-height);
+  padding-bottom: var(--desktop-statusbar-height);
+}
+
+html.nr-desktop-app .app-shell--page .app-shell__viewport,
+html.nr-desktop-app .app-shell--page-no-header .app-shell__viewport {
+  padding-top: var(--desktop-titlebar-height);
+}
+
+.desktop-drag-region {
+  -webkit-app-region: drag;
+}
+
+.desktop-no-drag {
+  -webkit-app-region: no-drag;
+}
+
 .app-shell--page {
   background-image: radial-gradient(
     70rem 28rem at 50% -16rem,

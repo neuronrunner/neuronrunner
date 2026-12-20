@@ -48,6 +48,7 @@ export function isKnownRoute(pathname: string): boolean {
     p.startsWith("/pull-requests/") ||
     p === "/integrations" ||
     p.startsWith("/integrations/") ||
+    p === "/download" ||
     p === "/connectors" ||
     p.startsWith("/connectors/") ||
     p === "/terms-of-service" ||

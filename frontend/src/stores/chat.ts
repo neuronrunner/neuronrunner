@@ -1,6 +1,11 @@
 import { env } from "@/lib/env";
 import { workspaceHeaders, notifyInsufficientBalanceIfNeeded } from "@/lib/axios";
-import { subscribeToRequest } from "@/lib/request-stream";
+import {
+  getActiveLocalAgentTarget,
+  inferLocalAgentProviderFromModel,
+  subscribeToLocalAgentRun,
+  subscribeToRequest,
+} from "@/lib/request-stream";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import useSidebarStore from "./sidebar";
@@ -1410,39 +1415,67 @@ const useChatStore = create<ChatState>()(
             },
           });
 
-          payload.stateful = true;
-          const reqHeaders: Record<string, string> = {
-            "Content-Type": "application/json",
-            ...workspaceHeaders(),
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          };
+          const desktopBridge =
+            typeof window !== "undefined" && (window as any).nrDesktop?.isDesktop
+              ? (window as any).nrDesktop
+              : null;
+          const activeLocalTarget = desktopBridge?.localAgent ? getActiveLocalAgentTarget() : null;
+          let isLocalAgentRun = false;
+          let acceptedConvId: string;
+          let acceptedReqId: string;
+          let acceptedUserMsgId: string | null = null;
 
-          const createResp = await fetch(`${env.API_URL}/chat/requests/`, {
-            method: "POST",
-            headers: reqHeaders,
-            body: JSON.stringify(payload),
-            signal: streamController.signal,
-          });
+          if (activeLocalTarget && desktopBridge?.localAgent) {
+            isLocalAgentRun = true;
+            const localStart = await desktopBridge.localAgent.startRun({
+              conversationId: currentConversationId || undefined,
+              parentMessageId: actualParentId,
+              prompt: provisionalContent,
+              provider: inferLocalAgentProviderFromModel(modelToUse),
+              modelName: modelToUse,
+              target: activeLocalTarget,
+            });
+            if (!localStart?.ok || !localStart.requestId || !localStart.conversationId) {
+              throw new Error(localStart?.error || i18n.t("chat:store.sendMessageFailed"));
+            }
+            acceptedConvId = localStart.conversationId;
+            acceptedReqId = localStart.requestId;
+            acceptedUserMsgId = localStart.userMessageId || null;
+          } else {
+            payload.stateful = true;
+            const reqHeaders: Record<string, string> = {
+              "Content-Type": "application/json",
+              ...workspaceHeaders(),
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            };
 
-          const createBody = await createResp.json().catch(() => ({}));
-          if (!createResp.ok) {
-            const errMsg =
-              createBody?.error?.message ||
-              createBody?.detail ||
-              createBody?.message ||
-              i18n.t("chat:store.sendMessageFailed");
-            const apiErr: any = new Error(errMsg);
-            apiErr.status = createResp.status;
-            apiErr.error = createBody?.error || createBody;
-            throw apiErr;
-          }
+            const createResp = await fetch(`${env.API_URL}/chat/requests/`, {
+              method: "POST",
+              headers: reqHeaders,
+              body: JSON.stringify(payload),
+              signal: streamController.signal,
+            });
 
-          const acceptedConvId: string = createBody.conversation_id || currentConversationId || effectiveConvId;
-          const acceptedReqId: string = createBody.request_id;
-          const acceptedUserMsgId: string | null = createBody.user_message_uuid || null;
+            const createBody = await createResp.json().catch(() => ({}));
+            if (!createResp.ok) {
+              const errMsg =
+                createBody?.error?.message ||
+                createBody?.detail ||
+                createBody?.message ||
+                i18n.t("chat:store.sendMessageFailed");
+              const apiErr: any = new Error(errMsg);
+              apiErr.status = createResp.status;
+              apiErr.error = createBody?.error || createBody;
+              throw apiErr;
+            }
 
-          if (!acceptedReqId || !acceptedConvId) {
-            throw new Error(i18n.t("chat:store.conversationCreationFailed"));
+            acceptedConvId = createBody.conversation_id || currentConversationId || effectiveConvId;
+            acceptedReqId = createBody.request_id;
+            acceptedUserMsgId = createBody.user_message_uuid || null;
+
+            if (!acceptedReqId || !acceptedConvId) {
+              throw new Error(i18n.t("chat:store.conversationCreationFailed"));
+            }
           }
 
           if (branchForRequest) {
@@ -1535,47 +1568,60 @@ const useChatStore = create<ChatState>()(
             };
             streamController.signal.addEventListener("abort", onAbort);
 
-            const subscription = subscribeToRequest({
-              requestId: acceptedReqId,
-              token: token || "",
-              apiUrl: env.API_URL,
-              headers: workspaceHeaders(),
-              onSnapshot: (requestData) => {
-                if (settled) return;
-                if (Array.isArray(requestData?.tool_calls) && requestData.tool_calls.some((tc: any) => (tc?.name || tc?.function_name || tc?.function?.name) === "desktop")) {
-                  ensureDesktopPanelOpen();
-                }
+            const handleSnapshot = (requestData: any) => {
+              if (settled) return;
+              if (Array.isArray(requestData?.tool_calls) && requestData.tool_calls.some((tc: any) => (tc?.name || tc?.function_name || tc?.function?.name) === "desktop")) {
+                ensureDesktopPanelOpen();
+              }
+              workingMessage = mergeRequestUpdateMessage(workingMessage, requestData);
+              fullContent = workingMessage.content || "";
+              fullThinking = workingMessage.thinking || "";
+              flushWorkingMessage(true);
+            };
+            const handleDelta = (deltaData: any) => {
+              if (settled) return false;
+              const res = applyRequestStreamDelta(workingMessage, deltaData);
+              workingMessage = res.message;
+              fullContent = workingMessage.content || "";
+              fullThinking = workingMessage.thinking || "";
+              flushWorkingMessage(false);
+              return res.needsSync;
+            };
+            const handleTitle = (title: string, convId?: string) => {
+              returnedTitle = title;
+              useSidebarStore.getState().setConversationTitle(convId || acceptedConvId, title);
+            };
+            const handleTerminal = (status: "completed" | "failed" | "canceled", requestData: any) => {
+              if (settled) return;
+              settled = true;
+              cleanupAbort();
+              if (requestData && (requestData.partial_content || requestData.partial_thinking || requestData.tool_calls?.length || requestData.phases?.length)) {
                 workingMessage = mergeRequestUpdateMessage(workingMessage, requestData);
                 fullContent = workingMessage.content || "";
                 fullThinking = workingMessage.thinking || "";
                 flushWorkingMessage(true);
-              },
-              onDelta: (deltaData) => {
-                if (settled) return false;
-                const res = applyRequestStreamDelta(workingMessage, deltaData);
-                workingMessage = res.message;
-                fullContent = workingMessage.content || "";
-                fullThinking = workingMessage.thinking || "";
-                flushWorkingMessage(false);
-                return res.needsSync;
-              },
-              onTitle: (title, convId) => {
-                returnedTitle = title;
-                useSidebarStore.getState().setConversationTitle(convId || acceptedConvId, title);
-              },
-              onTerminal: (status, requestData) => {
-                if (settled) return;
-                settled = true;
-                cleanupAbort();
-                if (requestData && (requestData.partial_content || requestData.partial_thinking || requestData.tool_calls?.length || requestData.phases?.length)) {
-                  workingMessage = mergeRequestUpdateMessage(workingMessage, requestData);
-                  fullContent = workingMessage.content || "";
-                  fullThinking = workingMessage.thinking || "";
-                  flushWorkingMessage(true);
-                }
-                resolve({ status, payload: requestData });
-              },
-            });
+              }
+              resolve({ status, payload: requestData });
+            };
+
+            const subscription = isLocalAgentRun
+              ? subscribeToLocalAgentRun({
+                  requestId: acceptedReqId,
+                  onSnapshot: handleSnapshot,
+                  onDelta: handleDelta,
+                  onTitle: handleTitle,
+                  onTerminal: handleTerminal,
+                })
+              : subscribeToRequest({
+                  requestId: acceptedReqId,
+                  token: token || "",
+                  apiUrl: env.API_URL,
+                  headers: workspaceHeaders(),
+                  onSnapshot: handleSnapshot,
+                  onDelta: handleDelta,
+                  onTitle: handleTitle,
+                  onTerminal: handleTerminal,
+                });
           });
 
           cancelPendingFlush();
@@ -1885,6 +1931,15 @@ const useChatStore = create<ChatState>()(
         } : {};
 
         const cancelPromises: Promise<any>[] = [];
+        const desktopBridge =
+          typeof window !== "undefined" && (window as any).nrDesktop?.isDesktop
+            ? (window as any).nrDesktop
+            : null;
+        if (activeRequestId && desktopBridge?.localAgent?.cancelRun) {
+          cancelPromises.push(
+            desktopBridge.localAgent.cancelRun(activeRequestId).catch(() => {})
+          );
+        }
         if (activeRequestId && token) {
           cancelPromises.push(
             fetch(`${env.API_URL}/requests/${activeRequestId}/cancel/`, {

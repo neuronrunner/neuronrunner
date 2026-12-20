@@ -13,6 +13,7 @@ import useWorkspacesStore from "@/stores/workspaces";
 import frontendExtension from "@cloud";
 
 const Home = lazy(() => import("@/app/page"));
+const DesktopAuthScreen = lazy(() => import("@/components/desktop/desktop-auth-screen"));
 const ChatWorkspace = lazy(() => import("@/components/chat/chat-workspace"));
 const Project = lazy(() => import("@/app/projects/[slug]/page"));
 const WorkspaceInvitations = lazy(() => import("@/app/workspaces/invitations/page"));
@@ -21,6 +22,7 @@ const Issues = lazy(() => import("@/app/issues/page"));
 const PullRequests = lazy(() => import("@/app/pull-requests/page"));
 const MCPOAuthCallback = lazy(() => import("@/app/integrations/oauth/callback"));
 const Integrations = lazy(() => import("@/app/integrations/page"));
+const DownloadPage = lazy(() => import("@/app/download/page"));
 import Terms from "@/app/terms-of-service/page";
 import Privacy from "@/app/privacy-policy/page";
 const NotFound = lazy(() => import("@/app/not-found"));
@@ -42,12 +44,19 @@ function NavigationEffects() {
   return null;
 }
 
+function isDesktopRuntime(): boolean {
+  return typeof window !== "undefined" && Boolean(window.nrDesktop?.isDesktop);
+}
+
 function HomeRoute() {
   const user = useAuthStore((state) => state.user);
   const token = useAuthStore((state) => state.token);
   const location = useLocation();
   if (user && token) {
     return <Navigate replace to={`/new${location.search}${location.hash}`} />;
+  }
+  if (isDesktopRuntime()) {
+    return <DesktopAuthScreen />;
   }
   return <Home />;
 }
@@ -147,6 +156,7 @@ export default function App() {
           <Route path="/integrations/oauth/callback" element={<MCPOAuthCallback />} />
           <Route path="/connectors/oauth/callback" element={<LegacyConnectorsRedirect to="/integrations/oauth/callback" />} />
           <Route path="/integrations" element={<Integrations />} />
+          <Route path="/download" element={<DownloadPage />} />
           <Route path="/connectors" element={<LegacyConnectorsRedirect to="/integrations" />} />
           <Route path="/terms-of-service" element={<Terms />} />
           <Route path="/privacy-policy" element={<Privacy />} />

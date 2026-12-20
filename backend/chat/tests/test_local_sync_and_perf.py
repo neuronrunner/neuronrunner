@@ -1,0 +1,261 @@
+import asyncio
+from decimal import Decimal
+import uuid
+from unittest.mock import AsyncMock, patch
+
+from channels.testing import WebsocketCommunicator
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from app.renderers import OrjsonRenderer
+from chat.models import Conversation, ConversationProviderSession, Message, Request as ChatRequest
+from chat.services.request_events import (
+    clear_request_events,
+    decrement_request_viewers,
+    get_request_viewer_count,
+    increment_request_viewers,
+    read_request_events,
+)
+from sandbox.consumers import DesktopLinkConsumer
+
+User = get_user_model()
+
+
+class BackendPerfAndLocalSyncTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            email="local-sync@example.com",
+            username="local_sync_user",
+            password="password123",
+        )
+        self.other_user = User.objects.create_user(
+            email="other-sync@example.com",
+            username="other_sync_user",
+            password="password123",
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+
+    def test_orjson_renderer_handles_decimal_uuid_and_datetime(self):
+        renderer = OrjsonRenderer()
+        raw = renderer.render({
+            "id": uuid.uuid4(),
+            "cost": Decimal("0.0125"),
+            "ts": timezone.now(),
+            "tags": {"a"},
+        })
+        self.assertIsInstance(raw, bytes)
+        self.assertIn(b'"cost":0.0125', raw)
+
+    def test_get_chat_optional_cursor_pagination(self):
+        conv = Conversation.objects.create(user=self.user, title="Paginated Chat")
+        m1 = Message.objects.create(conversation=conv, role="user", content="first")
+        m2 = Message.objects.create(conversation=conv, role="assistant", content="second", parent=m1)
+        m3 = Message.objects.create(conversation=conv, role="user", content="third", parent=m2)
+
+        # Backward compatible full fetch without limit
+        full_resp = self.client.get(f"/conversations/{conv.uuid}/")
+        self.assertEqual(full_resp.status_code, 200)
+        self.assertEqual(len(full_resp.data["conversation"]["messages"]), 3)
+        self.assertNotIn("pagination", full_resp.data)
+
+        # Paginated fetch: latest 2 messages
+        page1 = self.client.get(f"/conversations/{conv.uuid}/?limit=2")
+        self.assertEqual(page1.status_code, 200)
+        msgs1 = page1.data["conversation"]["messages"]
+        self.assertEqual([m["content"] for m in msgs1], ["second", "third"])
+        self.assertTrue(page1.data["pagination"]["has_more"])
+        cursor = page1.data["pagination"]["next_before"]
+        self.assertEqual(cursor, str(m2.uuid))
+
+        # Older page using cursor
+        page2 = self.client.get(f"/conversations/{conv.uuid}/?limit=2&before={cursor}")
+        self.assertEqual(page2.status_code, 200)
+        msgs2 = page2.data["conversation"]["messages"]
+        self.assertEqual([m["content"] for m in msgs2], ["first"])
+        self.assertFalse(page2.data["pagination"]["has_more"])
+
+        # Regression: an old failed request on m1 must NOT leak into page 1 or corrupt next_before
+        ChatRequest.objects.create(
+            user=self.user,
+            conversation=conv,
+            parent=m1,
+            status="failed",
+            error_message="Old failure",
+        )
+        page1_with_err = self.client.get(f"/conversations/{conv.uuid}/?limit=2")
+        self.assertEqual(page1_with_err.status_code, 200)
+        self.assertEqual([m["content"] for m in page1_with_err.data["conversation"]["messages"]], ["second", "third"])
+        self.assertEqual(page1_with_err.data["pagination"]["next_before"], str(m2.uuid))
+
+    def test_idempotent_conversation_sync_and_ownership_guard(self):
+        conv_uuid = str(uuid.uuid4())
+        user_msg_uuid = str(uuid.uuid4())
+        asst_msg_uuid = str(uuid.uuid4())
+
+        payload = {
+            "conversation_uuid": conv_uuid,
+            "title": "Local Refactor",
+            "runtime_name": "local:nr-local-dev",
+            "messages": [
+                {"uuid": user_msg_uuid, "role": "user", "content": "Refactor auth module"},
+                {
+                    "uuid": asst_msg_uuid,
+                    "role": "assistant",
+                    "parent_uuid": user_msg_uuid,
+                    "content": "Done refactoring.",
+                    "thinking": "Checked files first",
+                    "tool_calls": [{"id": "t1", "name": "shell_exec", "status": "completed"}],
+                    "file_diff": {"files": ["auth.ts"], "summary": "+12 -4"},
+                },
+            ],
+            "provider_session": {
+                "provider": "anthropic_sub",
+                "external_session_id": "claude-sess-123",
+                "cwd": "/workspace/app",
+                "cli_binary": "claude",
+            },
+        }
+
+        resp1 = self.client.post("/conversations/sync/", payload, format="json")
+        self.assertEqual(resp1.status_code, 200)
+        self.assertTrue(resp1.data["created"])
+        self.assertEqual(resp1.data["synced_count"], 2)
+
+        # Retry the exact same sync payload — must be idempotent (no duplicate messages)
+        resp2 = self.client.post("/conversations/sync/", payload, format="json")
+        self.assertEqual(resp2.status_code, 200)
+        self.assertFalse(resp2.data["created"])
+        self.assertEqual(Message.objects.filter(conversation__uuid=conv_uuid).count(), 2)
+
+        sess = ConversationProviderSession.objects.get(conversation__uuid=conv_uuid, provider="anthropic_sub")
+        self.assertEqual(sess.external_session_id, "claude-sess-123")
+
+        # Another user cannot overwrite/hijack this conversation UUID
+        other_client = APIClient()
+        other_client.force_authenticate(user=self.other_user)
+        hijack = other_client.post("/conversations/sync/", payload, format="json")
+        self.assertEqual(hijack.status_code, 403)
+
+    def test_live_local_run_start_delta_finish_and_remote_cancel(self):
+        conv_uuid = str(uuid.uuid4())
+        req_uuid = str(uuid.uuid4())
+        user_msg_uuid = str(uuid.uuid4())
+        asst_msg_uuid = str(uuid.uuid4())
+        try:
+            start_resp = self.client.post(
+                "/conversations/sync/start/",
+                {
+                    "conversation_uuid": conv_uuid,
+                    "request_uuid": req_uuid,
+                    "user_message_uuid": user_msg_uuid,
+                    "content": "Run unit tests locally",
+                    "runtime_name": "local:folder",
+                    "provider": "anthropic_sub",
+                },
+                format="json",
+            )
+            self.assertEqual(start_resp.status_code, 200)
+            self.assertEqual(start_resp.data["viewers"], 0)
+            self.assertFalse(start_resp.data["canceled"])
+
+            # Simulate another device attaching to watch live
+            self.assertEqual(increment_request_viewers(req_uuid), 1)
+            self.assertEqual(get_request_viewer_count(req_uuid), 1)
+
+            delta_resp = self.client.post(
+                "/conversations/sync/delta/",
+                {
+                    "request_uuid": req_uuid,
+                    "content": "Running pytest...",
+                    "content_delta": "Running pytest...",
+                    "thinking": "Checking test runner",
+                },
+                format="json",
+            )
+            self.assertEqual(delta_resp.status_code, 200)
+            self.assertEqual(delta_resp.data["viewers"], 1)
+            self.assertFalse(delta_resp.data["canceled"])
+
+            events, has_gap, latest_seq = read_request_events(req_uuid, after_seq=0)
+            self.assertFalse(has_gap)
+            self.assertGreaterEqual(latest_seq, 2)
+            self.assertTrue(any(ev["type"] == "delta" and ev["data"].get("content") == "Running pytest..." for ev in events))
+
+            # Finish run
+            finish_resp = self.client.post(
+                "/conversations/sync/finish/",
+                {
+                    "request_uuid": req_uuid,
+                    "assistant_message_uuid": asst_msg_uuid,
+                    "status": "completed",
+                    "content": "All 42 tests passed.",
+                },
+                format="json",
+            )
+            self.assertEqual(finish_resp.status_code, 200)
+            self.assertEqual(finish_resp.data["request"]["status"], "completed")
+            self.assertEqual(finish_resp.data["assistant_message_uuid"], asst_msg_uuid)
+            self.assertTrue(Message.objects.filter(uuid=asst_msg_uuid, content="All 42 tests passed.").exists())
+
+            # Decrement viewer count back to 0
+            self.assertEqual(decrement_request_viewers(req_uuid), 0)
+        finally:
+            clear_request_events(req_uuid)
+
+    def test_remote_cancel_signals_local_run_delta(self):
+        conv_uuid = str(uuid.uuid4())
+        req_uuid = str(uuid.uuid4())
+        try:
+            self.client.post(
+                "/conversations/sync/start/",
+                {
+                    "conversation_uuid": conv_uuid,
+                    "request_uuid": req_uuid,
+                    "content": "Long local task",
+                },
+                format="json",
+            )
+            cancel_resp = self.client.post(f"/requests/{req_uuid}/cancel/", {}, format="json")
+            self.assertEqual(cancel_resp.status_code, 200)
+
+            delta_resp = self.client.post(
+                "/conversations/sync/delta/",
+                {"request_uuid": req_uuid, "content": "still going"},
+                format="json",
+            )
+            self.assertEqual(delta_resp.status_code, 200)
+            self.assertTrue(delta_resp.data["canceled"])
+
+            # Race guard: a late finish(status="completed") must NOT overwrite remote cancellation
+            finish_resp = self.client.post(
+                "/conversations/sync/finish/",
+                {"request_uuid": req_uuid, "status": "completed", "content": "late text"},
+                format="json",
+            )
+            self.assertEqual(finish_resp.status_code, 200)
+            self.assertEqual(finish_resp.data["request"]["status"], "canceled")
+        finally:
+            clear_request_events(req_uuid)
+
+    def test_desktop_link_consumer_auth_and_ping(self):
+        user = self.user
+
+        async def _run():
+            with patch("sandbox.consumers._get_user_from_token", new=AsyncMock(return_value=user)):
+                comm = WebsocketCommunicator(DesktopLinkConsumer.as_asgi(), "/ws/desktop-link/")
+                connected, _ = await comm.connect()
+                self.assertTrue(connected)
+                await comm.send_json_to({"type": "auth", "token": "valid-jwt"})
+                ready = await comm.receive_json_from()
+                self.assertEqual(ready["type"], "ready")
+                self.assertEqual(ready["user_uuid"], str(user.uuid))
+
+                await comm.send_json_to({"type": "ping"})
+                pong = await comm.receive_json_from()
+                self.assertEqual(pong["type"], "pong")
+                await comm.disconnect()
+
+        asyncio.run(_run())
