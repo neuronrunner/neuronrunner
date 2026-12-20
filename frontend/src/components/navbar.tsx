@@ -110,7 +110,7 @@ const Navbar = (_props?: NavbarProps) => {
           : "bg-background/80 backdrop-blur-md border-b border-border/50 shadow-xs"
       )}
     >
-      <div className="relative mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-8">
+      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-8">
         {/* Logo */}
         <Link
           to="/"
@@ -125,7 +125,7 @@ const Navbar = (_props?: NavbarProps) => {
               }
             }
           }}
-          className="group flex min-w-0 items-center gap-2.5 justify-self-start transition-opacity hover:opacity-90"
+          className="group flex shrink-0 items-center gap-2.5 transition-opacity hover:opacity-90"
         >
           <NeuronLogo size={32} className="text-foreground transition-transform duration-200 group-hover:scale-105 sm:h-9 sm:w-9" />
           <div className="hidden items-baseline font-mono text-base tracking-tight text-foreground min-[380px]:flex sm:text-lg">
@@ -134,10 +134,10 @@ const Navbar = (_props?: NavbarProps) => {
           </div>
         </Link>
 
-        {/* Desktop section links, exactly centered between logo and actions */}
-                  <nav
+        {/* Desktop section links in normal flex flow so they never overlap logo or actions */}
+        <nav
           aria-label={t("navbar.menu.label")}
-          className="absolute left-1/2 hidden -translate-x-1/2 items-center gap-1 whitespace-nowrap text-sm text-muted-foreground xl:flex"
+          className="hidden min-w-0 flex-1 items-center justify-center gap-0.5 whitespace-nowrap text-sm text-muted-foreground xl:flex 2xl:gap-1"
         >
           {navLinks.map((link) => (
             <Link
@@ -145,7 +145,7 @@ const Navbar = (_props?: NavbarProps) => {
               to={link.to}
               aria-current={isActive(link.to) ? "page" : undefined}
               className={cn(
-                "rounded-lg px-3 py-1.5 transition-colors hover:bg-muted/60 hover:text-foreground",
+                "rounded-lg px-2.5 py-1.5 transition-colors hover:bg-muted/60 hover:text-foreground 2xl:px-3",
                 isActive(link.to) && "bg-muted/60 font-medium text-foreground"
               )}
             >
