@@ -430,8 +430,11 @@ export class LocalAgentManager {
       }
     } else {
       const validation = validateWorkspaceMountPath(target.folderPath || "");
-      if (!validation.ok || !validation.resolved) {
+      if (!validation.ok) {
         return { ok: false, error: validation.error || "Invalid workspace folder path." };
+      }
+      if (!validation.resolved) {
+        return { ok: false, error: "Invalid workspace folder path." };
       }
       target.folderPath = validation.resolved;
     }
