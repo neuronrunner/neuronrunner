@@ -19,10 +19,12 @@ if (!skipBuild || !fs.existsSync(path.join(frontendDistDir, "index.html"))) {
   console.log(
     `[desktop] Building web frontend${buildEnv.CLOUD_FRONTEND_DIR ? ` with cloud overlay (${buildEnv.CLOUD_FRONTEND_DIR})` : " (core edition)"}...`
   );
-  const res = spawnSync("npm", ["run", "build"], {
+  const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+  const res = spawnSync(npmCmd, ["run", "build"], {
     cwd: frontendDir,
     env: buildEnv,
     stdio: "inherit",
+    shell: process.platform === "win32",
   });
   if (res.error) throw res.error;
   if (res.status !== 0) {
