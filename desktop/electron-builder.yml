@@ -24,6 +24,7 @@ protocols:
 mac:
   category: public.app-category.developer-tools
   icon: assets/icon.png
+  artifactName: "Neuron-Runner-${version}-${arch}.${ext}"
   target:
     - target: dmg
       arch:
@@ -50,6 +51,7 @@ win:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  artifactName: "Neuron-Runner-Setup-${version}.${ext}"
   include: build/windows/installer.nsh
 linux:
   icon: assets/icon.png
@@ -58,6 +60,8 @@ linux:
   target:
     - AppImage
     - deb
+appImage:
+  artifactName: "Neuron-Runner-${version}.${ext}"
 deb:
   afterInstall: build/linux/after-install.tpl
   depends:
