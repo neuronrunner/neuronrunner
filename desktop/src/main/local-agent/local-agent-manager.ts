@@ -678,19 +678,20 @@ export class LocalAgentManager {
   private async flushLiveDeltaIfNeeded(run: ActiveRun, force: boolean): Promise<void> {
     if (run.finished || !run.cloudStartSynced || !this.cloudSync.isEnabled()) return;
     const now = Date.now();
-    // On-demand relay: only stream batched deltas when viewers > 0; otherwise gentle 10s heartbeat for cancel checks
+    // On-demand relay: stream batched deltas immediately when viewers > 0, and always send a 10s
+    // heartbeat (even while a viewer is watching an idle/waiting tool) so cloud never times out.
     const heartbeatDue = now - run.lastHeartbeatAt >= 10_000;
-    if (!force && run.viewers === 0 && !heartbeatDue) {
-      return;
-    }
-    if (!force && run.viewers > 0 && !run.dirtyForLiveRelay) {
+    const sendLiveState = force || (run.viewers > 0 && run.dirtyForLiveRelay);
+    if (!sendLiveState && !heartbeatDue) {
       return;
     }
 
     run.lastHeartbeatAt = now;
-    const contentDelta = run.content.slice(run.lastLiveDeltaContentLen);
-    run.lastLiveDeltaContentLen = run.content.length;
-    run.dirtyForLiveRelay = false;
+    const contentDelta = sendLiveState ? run.content.slice(run.lastLiveDeltaContentLen) : "";
+    if (sendLiveState) {
+      run.lastLiveDeltaContentLen = run.content.length;
+      run.dirtyForLiveRelay = false;
+    }
 
     const payload: {
       request_uuid: string;
@@ -703,7 +704,7 @@ export class LocalAgentManager {
       request_uuid: run.requestId,
     };
 
-    if (run.viewers > 0 || force) {
+    if (sendLiveState) {
       payload.content = run.content;
       if (contentDelta) payload.content_delta = contentDelta;
       if (run.thinking) payload.thinking = run.thinking;
