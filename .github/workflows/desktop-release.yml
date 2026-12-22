@@ -130,7 +130,15 @@ jobs:
           if [ -z "${CSC_LINK:-}" ]; then
             export CSC_IDENTITY_AUTO_DISCOVERY=false
           fi
-          npx electron-builder --config electron-builder.yml ${{ matrix.builder_args }}
+          if [ "${{ matrix.platform }}" = "mac" ]; then
+            # electron-builder's PkgTarget shares temp files (com.neuronrunner.desktop.pkg / distribution.xml)
+            # across concurrent arches, so build arm64 and x64 .pkg installers sequentially before dmg+zip.
+            npx electron-builder --config electron-builder.yml --mac pkg --arm64 --publish never
+            npx electron-builder --config electron-builder.yml --mac pkg --x64 --publish never
+            npx electron-builder --config electron-builder.yml --mac dmg zip --arm64 --x64 --publish never
+          else
+            npx electron-builder --config electron-builder.yml ${{ matrix.builder_args }}
+          fi
 
       - name: Collect distributable artifacts
         shell: bash
@@ -162,7 +170,8 @@ jobs:
       - name: Generate SHA256SUMS.txt
         working-directory: artifacts
         run: |
-          sha256sum * > SHA256SUMS.txt
+          sha256sum * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt ./SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish Release with auto-update manifests
@@ -182,6 +191,7 @@ jobs:
           else
             gh release create "$TAG" artifacts/* \
               --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
               --title "Neuron Runner Desktop ${TAG#desktop-}" \
               --generate-notes \
               $DRAFT_FLAG
