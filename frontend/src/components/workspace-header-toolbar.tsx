@@ -18,6 +18,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import useWorkspaceTabsStore from "@/stores/workspace-tabs";
 import { cn } from "@/lib/utils";
+import { isDesktopApp } from "@/lib/desktop-bridge";
+import { DesktopMachineSelector } from "@/components/desktop/desktop-machine-selector";
 import frontendExtension from "@cloud";
 
 interface WorkspaceHeaderToolbarProps {
@@ -117,6 +119,7 @@ export function WorkspaceHeaderToolbar({
   ];
 
   const ToolbarLeadingSlot = frontendExtension.WorkspaceToolbarLeading;
+  const showCoreDesktopMachines = frontendExtension.edition !== "cloud" && isDesktopApp();
 
   return (
     <div
@@ -128,6 +131,7 @@ export function WorkspaceHeaderToolbar({
       style={{ animationDelay: "100ms" }}
     >
       <ToolbarLeadingSlot />
+      {showCoreDesktopMachines && <DesktopMachineSelector />}
       {!showPanel && (
         <>
 

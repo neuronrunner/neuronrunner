@@ -71,3 +71,14 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
 elif command -v service >/dev/null 2>&1; then
     service docker start >/dev/null 2>&1 || true
 fi
+
+# Grant immediate socket ACL for the current desktop session (so Docker works without re-login)
+if [ -n "${TARGET_USER}" ] && id "${TARGET_USER}" >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1; then
+    for _i in 1 2 3 4 5; do
+        [ -S /var/run/docker.sock ] && break
+        sleep 1
+    done
+    if [ -S /var/run/docker.sock ]; then
+        setfacl -m "u:${TARGET_USER}:rw" /var/run/docker.sock 2>/dev/null || true
+    fi
+fi

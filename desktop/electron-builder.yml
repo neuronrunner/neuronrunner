@@ -9,7 +9,7 @@ files:
   - assets/**/*
   - package.json
 extraResources:
-  - from: ../docker-compose.yml
+  - from: docker-compose.desktop.yml
     to: docker-compose.yml
 asar: true
 publish:

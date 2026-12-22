@@ -1,0 +1,106 @@
+# Standalone Docker Compose stack bundled inside Neuron Runner Desktop.
+# Pulls prebuilt multi-arch images from GHCR so no local source tree or build context is required.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-neuronrunner}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+    volumes:
+      - nr_desktop_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-neuronrunner}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      IMAGES: 1
+      NETWORKS: 1
+      POST: 1
+      EXEC: 1
+      INFO: 1
+      VERSION: 1
+      PING: 1
+      AUTH: 0
+      BUILD: 0
+      COMMIT: 0
+      CONFIGS: 0
+      DISTRIBUTION: 0
+      EVENTS: 0
+      NODES: 0
+      PLUGINS: 0
+      SECRETS: 0
+      SERVICES: 0
+      SESSION: 0
+      SWARM: 0
+      SYSTEM: 0
+      TASKS: 0
+      VOLUMES: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - nr_desktop_docker_proxy
+
+  backend:
+    image: ${NR_BACKEND_IMAGE:-ghcr.io/neuronrunner/neuronrunner-backend:latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      docker-proxy:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    environment:
+      DEBUG: "True"
+      SECRET_KEY: ${NR_DESKTOP_SECRET_KEY:?NR_DESKTOP_SECRET_KEY must be set}
+      ALLOWED_HOSTS: "127.0.0.1,localhost,backend"
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${DB_NAME:-neuronrunner}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      REDIS_URL: redis://redis:6379/0
+      SANDBOX_PROVIDER: docker
+      DOCKER_HOST: tcp://docker-proxy:2375
+      DOCKER_SANDBOX_IMAGE: ${DOCKER_SANDBOX_IMAGE:-ghcr.io/neuronrunner/neuronrunner-sandbox:latest}
+      DOCKER_SANDBOX_FALLBACK_IMAGE: python:3.11-slim
+      LOCAL_WORKSPACE_ROOT: /app/workspaces
+      FRONTEND_BASE_URL: http://127.0.0.1:41937
+      CORS_ALLOWED_ORIGINS: http://127.0.0.1:41937,http://localhost:41937,http://localhost:3000,http://127.0.0.1:3000
+    volumes:
+      - nr_desktop_workspaces:/app/workspaces
+    networks:
+      - default
+      - nr_desktop_docker_proxy
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             uvicorn app.asgi:application --host 0.0.0.0 --port 8000 --loop uvloop --http httptools --ws auto"
+
+volumes:
+  nr_desktop_pgdata:
+  nr_desktop_workspaces:
+
+networks:
+  nr_desktop_docker_proxy:
+    internal: true

@@ -1,4 +1,6 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import type {
@@ -21,7 +23,8 @@ export interface CommandResult {
 export type DockerCommandRunner = (
   cmd: string,
   args: string[],
-  timeoutMs?: number
+  timeoutMs?: number,
+  extraEnv?: NodeJS.ProcessEnv
 ) => Promise<CommandResult>;
 
 const CONTAINER_PREFIX = "nr-local-";
@@ -49,12 +52,22 @@ const BLOCKED_SUBTREE_MOUNT_PATHS = [
   "/var",
 ];
 
-function defaultCommandRunner(cmd: string, args: string[], timeoutMs = 8000): Promise<CommandResult> {
+function defaultCommandRunner(
+  cmd: string,
+  args: string[],
+  timeoutMs = 8000,
+  extraEnv?: NodeJS.ProcessEnv
+): Promise<CommandResult> {
   return new Promise((resolve) => {
     execFile(
       cmd,
       args,
-      { encoding: "utf8", timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 },
+      {
+        encoding: "utf8",
+        timeout: timeoutMs,
+        maxBuffer: 4 * 1024 * 1024,
+        env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+      },
       (error, stdout, stderr) => {
         if (error) {
           resolve({
@@ -237,10 +250,12 @@ export class LocalDockerRuntime {
       ""
     );
     const candidates = [
+      options?.coreRootDir ? path.join(options.coreRootDir, "desktop", "docker-compose.desktop.yml") : null,
       options?.coreRootDir ? path.join(options.coreRootDir, "docker-compose.yml") : null,
       typeof process.resourcesPath === "string"
         ? path.join(process.resourcesPath, "docker-compose.yml")
         : null,
+      path.resolve(process.cwd(), "docker-compose.desktop.yml"),
       path.resolve(process.cwd(), "..", "docker-compose.yml"),
     ].filter(Boolean) as string[];
     this.composeFilePath = candidates.find((p) => fs.existsSync(p)) || null;
@@ -636,23 +651,67 @@ export class LocalDockerRuntime {
     return { ok: true, containers };
   }
 
+  private getOrCreateLocalSecretKey(): string {
+    if (process.env.NR_DESKTOP_SECRET_KEY) return process.env.NR_DESKTOP_SECRET_KEY;
+    try {
+      const secretDir = path.join(os.homedir(), ".neuronrunner");
+      const secretFile = path.join(secretDir, "local-stack-secret.key");
+      if (fs.existsSync(secretFile)) {
+        const existing = fs.readFileSync(secretFile, "utf8").trim();
+        if (existing.length >= 32) return existing;
+      }
+      fs.mkdirSync(secretDir, { recursive: true, mode: 0o700 });
+      const generated = crypto.randomBytes(36).toString("base64url");
+      fs.writeFileSync(secretFile, `${generated}\n`, { mode: 0o600 });
+      return generated;
+    } catch {
+      return crypto.randomBytes(36).toString("base64url");
+    }
+  }
+
   async start(): Promise<LocalRuntimeStatus> {
-    const current = await this.getStatus();
+    let current = await this.getStatus();
     if (!current.dockerAvailable) {
-      return current;
+      if (current.dockerCliInstalled) {
+        const daemonRes = await this.installer.startDockerDaemon();
+        current = await this.getStatus();
+        if (!current.dockerAvailable) {
+          return {
+            ...current,
+            stackStatus: "error",
+            error: daemonRes.error || current.error || "Docker Engine is not running.",
+          };
+        }
+      } else {
+        return current;
+      }
     }
     if (!current.composeAvailable || !this.composeFilePath) {
       return {
         ...current,
         stackStatus: "error",
-        error: "Docker Compose or core docker-compose.yml was not found.",
+        error: "Docker Compose or bundled docker-compose.yml was not found.",
       };
     }
 
+    const secretKey = this.getOrCreateLocalSecretKey();
     const res = await this.runCmd(
       "docker",
-      ["compose", "-f", this.composeFilePath, "up", "-d", "postgres", "docker-proxy", "backend"],
-      120_000
+      [
+        "compose",
+        "-p",
+        "neuronrunner-desktop",
+        "-f",
+        this.composeFilePath,
+        "up",
+        "-d",
+        "postgres",
+        "redis",
+        "docker-proxy",
+        "backend",
+      ],
+      300_000,
+      { NR_DESKTOP_SECRET_KEY: secretKey }
     );
 
     const updated = await this.getStatus();
@@ -660,7 +719,7 @@ export class LocalDockerRuntime {
       return {
         ...updated,
         stackStatus: "error",
-        error: res.stderr || "Failed to start local Docker runtime stack.",
+        error: res.stderr || res.stdout || "Failed to start local Docker runtime stack.",
       };
     }
     return updated;
@@ -672,7 +731,11 @@ export class LocalDockerRuntime {
       return current;
     }
 
-    const res = await this.runCmd("docker", ["compose", "-f", this.composeFilePath, "stop"], 30_000);
+    const res = await this.runCmd(
+      "docker",
+      ["compose", "-p", "neuronrunner-desktop", "-f", this.composeFilePath, "stop"],
+      30_000
+    );
     const updated = await this.getStatus();
     if (!res.ok) {
       return {

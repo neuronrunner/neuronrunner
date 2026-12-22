@@ -272,6 +272,12 @@ export class DockerInstaller {
       }
 
       if (before.permissionDenied && this.platform === "linux") {
+        const afterPerm = await this.waitForDaemon(emit, 5, 1000);
+        if (afterPerm.daemonRunning) {
+          const msg = `Docker Engine ${afterPerm.version || ""} is running and ready.`.trim();
+          emit({ stage: "done", percent: 100, message: msg, logs, done: true, ok: true });
+          return { ok: true, message: msg, logs };
+        }
         const msg =
           "Added your user to the docker group and started Docker. Log out and sign back in (or restart) to apply group membership.";
         emit({
@@ -367,6 +373,12 @@ export class DockerInstaller {
             emit({ stage: "error", percent: 100, message: err, logs, done: true, ok: false, error: err });
             return { ok: false, message: err, logs, error: err };
           }
+          const afterPerm = await this.waitForDaemon(emit, 5, 1000);
+          if (afterPerm.daemonRunning) {
+            const msg = `Docker Engine ${afterPerm.version || ""} is running and ready.`.trim();
+            emit({ stage: "done", percent: 100, message: msg, logs, done: true, ok: true });
+            return { ok: true, message: msg, logs };
+          }
           const msg =
             "Docker permissions updated and service started. Log out and sign back in to apply the docker group.";
           emit({
@@ -399,6 +411,9 @@ export class DockerInstaller {
       "command -v groupadd >/dev/null 2>&1 && groupadd -f docker || true",
       safeUser ? `id "${safeUser}" >/dev/null 2>&1 && usermod -aG docker "${safeUser}" || true` : "true",
       "if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl enable --now docker || true; elif command -v service >/dev/null 2>&1; then service docker start || true; fi",
+      safeUser
+        ? `if command -v setfacl >/dev/null 2>&1; then for _i in 1 2 3 4 5; do [ -S /var/run/docker.sock ] && break; sleep 1; done; [ -S /var/run/docker.sock ] && setfacl -m "u:${safeUser}:rw" /var/run/docker.sock || true; fi`
+        : "true",
     ].join("\n");
   }
 
