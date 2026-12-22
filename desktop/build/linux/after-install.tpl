@@ -11,12 +11,30 @@ else
     ln -sf '/opt/${sanitizedProductName}/${executable}' '/usr/bin/${executable}'
 fi
 
-# Check if user namespaces are supported by the kernel and working with a quick test:
-if ! { [[ -L /proc/self/ns/user ]] && unshare --user true; }; then
-    # Use SUID chrome-sandbox only on systems without user namespaces:
+# Configure Chromium/Electron sandbox for Ubuntu 24.04+ (AppArmor userns restriction)
+# and systems without unprivileged user namespaces:
+# 1. Always set root:root 4755 on chrome-sandbox so SUID fallback works instead of SIGTRAP
+#    (note: testing `unshare --user true` inside postinst runs as root and gives a false positive
+#    on Ubuntu 24.04+ where kernel.apparmor_restrict_unprivileged_userns=1 blocks normal users).
+if [ -f '/opt/${sanitizedProductName}/chrome-sandbox' ]; then
+    chown root:root '/opt/${sanitizedProductName}/chrome-sandbox' || true
     chmod 4755 '/opt/${sanitizedProductName}/chrome-sandbox' || true
-else
-    chmod 0755 '/opt/${sanitizedProductName}/chrome-sandbox' || true
+fi
+
+# 2. On AppArmor 4.0+ systems (Ubuntu 24.04+), also register a userns profile so Electron
+#    can use modern unprivileged user namespaces natively.
+if [ -f /etc/apparmor.d/abi/4.0 ] && [ -d /etc/apparmor.d ] && command -v apparmor_parser >/dev/null 2>&1; then
+    cat > /etc/apparmor.d/neuronrunner-desktop <<'AAEOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile neuronrunner-desktop "/opt/${sanitizedProductName}/${executable}" flags=(unconfined) {
+  userns,
+
+  include if exists <local/neuronrunner-desktop>
+}
+AAEOF
+    apparmor_parser -r -T -W /etc/apparmor.d/neuronrunner-desktop 2>/dev/null || rm -f /etc/apparmor.d/neuronrunner-desktop || true
 fi
 
 if hash update-mime-database 2>/dev/null; then
