@@ -17,7 +17,7 @@ if (!skipBuild || !fs.existsSync(path.join(frontendDistDir, "index.html"))) {
     VITE_DOCS_ENABLED: process.env.VITE_DOCS_ENABLED ?? "true",
   };
   console.log(
-    `[desktop] Building web frontend${buildEnv.CLOUD_FRONTEND_DIR ? ` with cloud overlay (${buildEnv.CLOUD_FRONTEND_DIR})` : " (core edition)"}...`
+    `[desktop] Building web frontend${buildEnv.CLOUD_FRONTEND_DIR ? ` with frontend extension (${buildEnv.CLOUD_FRONTEND_DIR})` : ""}...`
   );
   const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
   const res = spawnSync(npmCmd, ["run", "build"], {
