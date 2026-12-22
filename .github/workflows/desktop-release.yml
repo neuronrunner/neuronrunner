@@ -109,16 +109,28 @@ jobs:
 
       - name: Package installer (${{ matrix.label }})
         working-directory: desktop
+        shell: bash
         env:
-          # Optional signing / notarization secrets (unsigned builds succeed if unset)
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npx electron-builder --config electron-builder.yml ${{ matrix.builder_args }}
+          # Optional signing / notarization secrets (only exported when non-empty; empty CSC_LINK crashes electron-builder on macOS)
+          _CSC_LINK: ${{ secrets.CSC_LINK }}
+          _CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          _WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          _WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          _APPLE_ID: ${{ secrets.APPLE_ID }}
+          _APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          _APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$_CSC_LINK" ]; then export CSC_LINK="$_CSC_LINK"; fi
+          if [ -n "$_CSC_KEY_PASSWORD" ]; then export CSC_KEY_PASSWORD="$_CSC_KEY_PASSWORD"; fi
+          if [ -n "$_WIN_CSC_LINK" ]; then export WIN_CSC_LINK="$_WIN_CSC_LINK"; fi
+          if [ -n "$_WIN_CSC_KEY_PASSWORD" ]; then export WIN_CSC_KEY_PASSWORD="$_WIN_CSC_KEY_PASSWORD"; fi
+          if [ -n "$_APPLE_ID" ]; then export APPLE_ID="$_APPLE_ID"; fi
+          if [ -n "$_APPLE_APP_SPECIFIC_PASSWORD" ]; then export APPLE_APP_SPECIFIC_PASSWORD="$_APPLE_APP_SPECIFIC_PASSWORD"; fi
+          if [ -n "$_APPLE_TEAM_ID" ]; then export APPLE_TEAM_ID="$_APPLE_TEAM_ID"; fi
+          if [ -z "${CSC_LINK:-}" ]; then
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          npx electron-builder --config electron-builder.yml ${{ matrix.builder_args }}
 
       - name: Collect distributable artifacts
         shell: bash
