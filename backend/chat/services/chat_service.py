@@ -720,7 +720,19 @@ class ChatService:
             return
 
         self._last_cancel_check = now
-        self.current_request.refresh_from_db(fields=['status', 'error_message'])
+        try:
+            self.current_request.refresh_from_db(fields=['status', 'error_message'])
+        except Exception as exc:
+            close_old_connections()
+            try:
+                self.current_request.refresh_from_db(fields=['status', 'error_message'])
+            except Exception:
+                logger.warning(
+                    "Transient DB error checking cancel state for request %s: %s",
+                    self.current_request.uuid,
+                    exc,
+                )
+                return
         if (
             self.current_request.status == 'canceled'
             or (
@@ -1124,17 +1136,20 @@ class ChatService:
 
         except GenerationCanceledError:
             logger.info("Generation canceled for request %s", self.current_request.uuid)
+            close_old_connections()
             self._save_partial_response_on_cancel(tool_calls=all_tool_calls, phases=phases)
             yield sse_event('failed', {"message": GENERATION_CANCELED_ERROR})
 
         except Exception as e:
             e = self._public_generation_error(e)
             logger.error('Streaming failed for request %s', self.current_request.uuid)
+            close_old_connections()
             self._save_partial_response_on_failure(str(e), tool_calls=all_tool_calls, phases=phases)
             yield sse_event('failed', {"message": str(e)})
 
         finally:
             try:
+                close_old_connections()
                 self.current_request.refresh_from_db(fields=['status'])
                 if self.current_request.status in ('pending', 'processing'):
                     logger.info("Stream events ended while status is %s for request %s, saving partial response", self.current_request.status, self.current_request.uuid)
@@ -1222,9 +1237,14 @@ class ChatService:
             except Exception as exc:
                 logger.exception("Background generation worker error for request %s: %s", self.current_request.uuid, exc)
                 try:
-                    self._fail_request(str(exc) or "Internal generation error")
+                    close_old_connections()
+                    self._save_partial_response_on_failure(str(exc) or "Internal generation error")
                 except Exception:
-                    pass
+                    try:
+                        close_old_connections()
+                        self._mark_failed(str(exc) or "Internal generation error")
+                    except Exception:
+                        logger.exception("Could not mark request %s failed after worker error", self.current_request.uuid)
             finally:
                 close_old_connections()
 

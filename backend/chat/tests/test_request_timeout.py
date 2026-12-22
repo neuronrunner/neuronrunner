@@ -112,3 +112,57 @@ class RequestTimeoutTests(TestCase):
             RequestHeartbeat(request).touch_runtime()
         manager.update_activity.assert_called_once_with(str(project.uuid), runtime="")
         touch.assert_called_once_with("vm-object-1")
+
+    def test_heartbeat_survives_close_old_connections_error(self):
+        heartbeat = RequestHeartbeat(self.request())
+        with patch.object(heartbeat.stop, "wait", side_effect=[False, False, True]), \
+                patch("chat.services.request_heartbeat.close_old_connections", side_effect=[RuntimeError("stale"), None, None]), \
+                patch.object(heartbeat, "pulse", return_value=True) as pulse, \
+                patch.object(heartbeat, "touch_runtime"):
+            heartbeat._run()
+        self.assertEqual(pulse.call_count, 2)
+
+    def test_background_worker_marks_request_failed_when_stream_escapes(self):
+        from chat.models import Conversation
+        from chat.services.chat_service import ChatService
+
+        user = __import__("django.contrib.auth", fromlist=["get_user_model"]).get_user_model().objects.create_user(
+            username="bg-fail-user"
+        )
+        conversation = Conversation.objects.create(user=user)
+        request = Request.objects.create(conversation=conversation, user=user, status="processing", started_at=timezone.now())
+
+        service = ChatService.__new__(ChatService)
+        service.conversation = conversation
+        service.current_request = request
+        service._start_title_generation = Mock(side_effect=RuntimeError("boom before stream"))
+        service._generate_stream_events = Mock(return_value=iter(()))
+
+        class InlineThread:
+            def __init__(self, target=None, daemon=True):
+                self._target = target
+
+            def start(self):
+                self._target()
+
+        with patch("chat.services.chat_service.Thread", InlineThread), \
+                patch("chat.services.request_heartbeat.Thread", Mock()):
+            service.start_background_generation()
+
+        request.refresh_from_db()
+        self.assertEqual(request.status, "failed")
+        self.assertIn("boom before stream", request.error_message)
+
+    def test_raise_if_canceled_tolerates_transient_db_error(self):
+        from chat.services.chat_service import ChatService
+
+        request = self.request()
+        service = ChatService.__new__(ChatService)
+        service.current_request = request
+        service._last_cancel_check = 0.0
+
+        with patch("chat.services.chat_service.is_request_cancelled", return_value=False), \
+                patch.object(request, "refresh_from_db", side_effect=RuntimeError("connection closed")), \
+                patch("chat.services.chat_service.close_old_connections") as close_conns:
+            service._raise_if_canceled(force=True)
+        close_conns.assert_called_once()

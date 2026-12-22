@@ -67,7 +67,10 @@ class RequestHeartbeat:
     def _run(self):
         try:
             while not self.stop.wait(HEARTBEAT_INTERVAL_SECONDS):
-                close_old_connections()
+                try:
+                    close_old_connections()
+                except Exception:
+                    logger.exception("Could not refresh DB connections for request %s", self.request.pk)
                 try:
                     if not self.pulse():
                         break
@@ -78,7 +81,10 @@ class RequestHeartbeat:
                 except Exception:
                     logger.exception("Could not keep the runtime of request %s awake", self.request.pk)
         finally:
-            close_old_connections()
+            try:
+                close_old_connections()
+            except Exception:
+                pass
 
     def __enter__(self):
         if isinstance(self.request, Request) and self.request.pk and self.pulse():
