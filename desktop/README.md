@@ -2,6 +2,20 @@
 
 Native Electron desktop application for Neuron Runner — run AI coding agents locally in Docker containers or sandboxed folders, connect SSH servers, forward remote ports to `127.0.0.1`, and sync live across devices.
 
+## One-Command Install
+
+### macOS & Linux
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/neuronrunner/neuronrunner/main/desktop/install.sh | bash
+```
+
+### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/neuronrunner/neuronrunner/main/desktop/install.ps1 | iex
+```
+
 ## Features
 
 - **Server Profiles (Cloud / Local / Self-Hosted):** Switch between Neuron Runner Cloud, Local Runtime, or any self-hosted backend URL. Each profile stores isolated auth tokens via Electron `safeStorage` (macOS Keychain, Windows DPAPI, Linux Secret Service).

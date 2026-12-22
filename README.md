@@ -4,14 +4,41 @@
   <img src="assets/readme-cover.png" alt="Neuron Runner — your agent works in the cloud, with its own computer" width="100%">
 </p>
 
-Neuron Runner is an open-source, self-hosted AI coding workspace and multi-model agent platform. It pairs an isolated local Docker sandbox per team workspace with streaming multi-model LLM chat, tool calling, interactive browser terminals, isolated-origin port previews, integrated Git & GitHub PR workflows, BYOK (Bring Your Own Key) provider routing, and Model Context Protocol (MCP) connectors.
+Neuron Runner is an open-source AI coding workspace and multi-model agent platform — available as a **native desktop app** (macOS, Windows, Linux) and a **self-hosted web stack**. Run Claude Code, Codex, OpenCode, Antigravity, or BYOK models inside isolated local Docker containers, `bwrap`-sandboxed local folders, SSH servers, or remote workspaces — with interactive terminals, port previews, Git/GitHub PR workflows, MCP connectors, and live multi-device sync.
 
 ![Django](https://img.shields.io/badge/Django-5.2-092E20?style=flat-square&logo=django)
 ![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react)
 ![Vite](https://img.shields.io/badge/Vite-8-646CFF?style=flat-square&logo=vite)
+![Electron](https://img.shields.io/badge/Desktop-Electron-47848F?style=flat-square&logo=electron)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript)
 ![Docker](https://img.shields.io/badge/Sandbox-Docker-2496ED?style=flat-square&logo=docker)
 ![License](https://img.shields.io/badge/License-AGPLv3-blue?style=flat-square)
+
+---
+
+## Install Desktop App (one command)
+
+Install the native **Neuron Runner Desktop** app (with automatic background updates, OS Keychain token encryption, local Docker & `bwrap` folder execution, SSH BYO-Server, and `127.0.0.1` port forwarding):
+
+### macOS & Linux
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/neuronrunner/neuronrunner/main/desktop/install.sh | bash
+```
+
+- **macOS (Apple Silicon & Intel):** Downloads and installs the matching `.dmg` into `/Applications` (set `NR_INSTALL_METHOD=pkg` for the `.pkg` installer with automatic Docker setup).
+- **Linux (Ubuntu / Debian):** Installs the `.deb` package via `apt` (automatically recommends Docker Engine and configures the `docker` group).
+- **Linux (Fedora / Arch / Portable / No sudo):** Installs the `.AppImage` to `~/.local/bin/neuronrunner-desktop` and registers a desktop launcher (set `NR_INSTALL_METHOD=appimage` to force AppImage).
+
+### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/neuronrunner/neuronrunner/main/desktop/install.ps1 | iex
+```
+
+Downloads the latest Windows NSIS installer (`.exe`), verifies its SHA-256 checksum, and launches setup (with optional automatic Docker Desktop setup; set `$env:NR_SILENT = "1"` for silent `/S` installation).
+
+> Prefer manual installers? Grab `.dmg`, `.pkg`, `.exe`, `.deb`, or `.AppImage` directly from [GitHub Releases](https://github.com/neuronrunner/neuronrunner/releases).
 
 ---
 
@@ -19,21 +46,22 @@ Neuron Runner is an open-source, self-hosted AI coding workspace and multi-model
 
 ```text
 +-------------------------------------------------------------------------+
-|                   React 19 + Vite + TypeScript Web App                  |
+|         Web App (React 19 + Vite)  &  Desktop App (Electron)            |
 |  Chat | File Explorer | Code Editor | PTY Terminal | Git & PR | Browser |
+|       Desktop: Local Docker / bwrap Folder | SSH | Port Forwarding      |
 +------------------------------------+------------------------------------+
-                                     | HTTP (REST / SSE) + WebSocket (WS)
+                                     | HTTP (REST / Sync) + WebSocket (WS)
 +------------------------------------v------------------------------------+
-|                  Django 5.2 ASGI API (Daphne + Channels)                |
+|              Django 5.2 ASGI API (Uvicorn + uvloop + Channels)          |
 |   chat | sandbox | mcp | model | openai_compat | authentication | user  |
 +----+-----------------------+-----------------------+--------------------+
      |                       |                       |
 +----v--------+       +------v------+       +--------v---------+
 | PostgreSQL  |       |    Redis    |       |  Docker Engine   |
 | + pgvector  |       | - Channels  |       | - 1 container /  |
-| - Users     |       | - Cache     |       |   workspace      |
-| - Chats     |       | - Preview   |       | - Persistent     |
-| - Memory    |       |   tokens    |       |   /workspace vol |
+| - Users     |       | - Streams   |       |   workspace      |
+| - Chats     |       | - Cache     |       | - Persistent     |
+| - Memory    |       | - Preview   |       |   /workspace vol |
 | - Secrets   |       | - WS tickets|       | - PTY + tools    |
 +-------------+       +-------------+       +--------+---------+
                                                      |
@@ -46,7 +74,10 @@ Neuron Runner is an open-source, self-hosted AI coding workspace and multi-model
 
 ## Key Features
 
-- **Isolated Docker Sandboxes**: Every workspace gets an isolated Docker container with a persistent `/workspace` mount, memory/CPU/PID limits (`--pids-limit 256`, `--security-opt no-new-privileges`), and automatic workspace secret injection.
+- **Native Desktop App (macOS, Windows, Linux)**: Frameless custom titlebar, OS Keychain (`safeStorage`) token encryption, system-browser PKCE OAuth, background delta auto-updates (`electron-updater`), and native completion alerts.
+- **Zero-Cost Local Agent Execution + On-Demand Live Sync**: Run Claude Code, Codex, OpenCode, or Antigravity locally inside managed Docker containers or `bwrap`-sandboxed local folders, with an offline-resilient sync outbox and live multi-device watch/cancel over `/ws/desktop-link/`.
+- **SSH BYO-Server & Localhost Port Forwarding**: Connect your own Linux/GPU servers with auto-generated Ed25519 keys, import `~/.ssh/config`, open remote workspaces in Cursor / VS Code / Zed, and forward remote ports directly to `127.0.0.1`.
+- **Isolated Docker Sandboxes**: Every self-hosted workspace gets an isolated Docker container with a persistent `/workspace` mount, memory/CPU/PID limits (`--pids-limit 256`, `--security-opt no-new-privileges`), and automatic workspace secret injection.
 - **Multi-Model Chat & Tool Calling**: Stream responses from OpenAI, Anthropic, Google Gemini, OpenRouter, xAI, DeepSeek, Ollama, or any OpenAI-compatible endpoint via BYOK (workspace-level encrypted provider keys) or server-configured models.
 - **OpenAI-Compatible Gateway (`/v1/chat/completions`)**: Connect external tools (Continue.dev, Open WebUI, custom scripts) using Neuron Runner API keys.
 - **Interactive Browser Terminal**: Full PTY shell (`xterm.js` + Django Channels WebSocket) running inside your workspace container with one-time signed WebSocket tickets.
@@ -121,7 +152,7 @@ pip install -r requirements.txt
 cp .env.example .env
 python manage.py migrate
 python manage.py createsuperuser
-daphne -b 0.0.0.0 -p 8000 app.asgi:application
+uvicorn app.asgi:application --host 0.0.0.0 --port 8000 --loop uvloop --http httptools --ws auto
 ```
 
 To enable isolated-origin local port previews in development, run the preview proxy in a second terminal:
@@ -141,6 +172,17 @@ npm run dev
 
 The frontend dev server runs at http://localhost:3000 and connects to `VITE_API_URL` (`http://localhost:8000`).
 
+### Desktop App (Electron)
+
+```bash
+cd desktop
+npm ci
+npm run build
+npm start
+```
+
+See [desktop/README.md](desktop/README.md) for packaging (`.dmg`, `.pkg`, `.exe`, `.deb`, `.AppImage`) and container launch options.
+
 ---
 
 ## Project Structure
@@ -158,10 +200,16 @@ The frontend dev server runs at http://localhost:3000 and connects to `VITE_API_
 │   ├── openai_compat/        # OpenAI-compatible /v1/chat/completions proxy
 │   ├── sandbox/              # Docker sandbox runtime, PTY terminal, port preview, Git, BYOK, secrets
 │   └── user/                 # Custom User model, profiles, API keys
-└── frontend/
-    ├── src/                  # React 19 + TypeScript application
-    ├── tests/                # Node test suite
-    └── scripts/              # Test runner & SEO prerenderer
+├── frontend/
+│   ├── src/                  # React 19 + TypeScript application
+│   ├── tests/                # Node test suite
+│   └── scripts/              # Test runner & SEO prerenderer
+└── desktop/
+    ├── src/                  # Electron main, preload, local agent, sync, SSH & port forwarder
+    ├── build/                # Platform installer hooks (Linux deb, Windows NSIS, macOS pkg)
+    ├── install.sh            # One-command macOS & Linux desktop installer
+    ├── install.ps1           # One-command Windows PowerShell desktop installer
+    └── tests/                # Desktop service unit tests
 ```
 
 ---
@@ -183,6 +231,14 @@ cd frontend
 npm run typecheck
 npm test
 npm run build
+```
+
+### Desktop
+
+```bash
+cd desktop
+npm run typecheck
+npm test
 ```
 
 ---
