@@ -676,10 +676,10 @@ export default function DesktopControlCenter({
                               ) : (
                                 <CloudOff className="h-3.5 w-3.5 text-muted-foreground" />
                               )}
-                              <span>Local Agent Cloud Sync &amp; Live Relay</span>
+                              <span>Local Agent Cloud Sync</span>
                             </div>
                             <p className="text-[11px] text-muted-foreground mt-0.5">
-                              Runs agents locally with zero VDS compute load; streams live only when another device watches.
+                              Runs agents directly on your machine with zero cloud compute cost and syncs live to your other devices.
                             </p>
                           </div>
                           <div className="flex items-center gap-1.5">
