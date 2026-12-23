@@ -141,7 +141,7 @@ export function WorkspaceHeaderToolbar({
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center rounded-lg border border-border/40 bg-muted/40 p-0.5 shadow-2xs",
+        "desktop-no-drag flex shrink-0 items-center rounded-lg border border-border/40 bg-muted/40 p-0.5 shadow-2xs",
         animate && "chat-enter",
         className
       )}

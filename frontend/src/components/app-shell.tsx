@@ -31,7 +31,6 @@ export default function AppShell({
     <div className={cn("app-shell", `app-shell--${mode}`)}>
       {navigation}
       {background}
-      {overlays}
 
       <main
         className={cn(
@@ -41,6 +40,8 @@ export default function AppShell({
       >
         {children}
       </main>
+
+      {overlays}
     </div>
   );
 }

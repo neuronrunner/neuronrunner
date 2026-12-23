@@ -148,19 +148,39 @@ html.nr-desktop-app.nr-desktop-mac .desktop-header-left-inset {
   padding-left: var(--desktop-mac-traffic-inset, 78px) !important;
 }
 
+.desktop-drag-backdrop {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 0;
+}
+
+html.nr-desktop-app .desktop-header-right-inset > .desktop-drag-backdrop {
+  right: var(--desktop-win-controls-inset, 0px);
+}
+
 .desktop-drag-region {
   -webkit-app-region: drag;
+  app-region: drag;
 }
 
 .desktop-drag-region button,
+.desktop-drag-region button *,
 .desktop-drag-region a,
+.desktop-drag-region a *,
 .desktop-drag-region input,
 .desktop-drag-region select,
 .desktop-drag-region textarea,
 .desktop-drag-region [role="button"],
+.desktop-drag-region [role="button"] *,
 .desktop-drag-region [role="tab"],
-.desktop-no-drag {
-  -webkit-app-region: no-drag;
+.desktop-drag-region [role="tab"] *,
+.desktop-no-drag,
+.desktop-no-drag * {
+  -webkit-app-region: no-drag !important;
+  app-region: no-drag !important;
 }
 
 .app-shell--page {

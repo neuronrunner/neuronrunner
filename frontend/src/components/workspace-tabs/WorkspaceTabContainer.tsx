@@ -555,18 +555,19 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
             )}
           />
 
-          <header className="desktop-drag-region desktop-header-right-inset flex h-11 shrink-0 items-center gap-1.5 border-b border-border/40 bg-background/80 px-2.5 backdrop-blur-xl">
+          <header className="desktop-header-right-inset relative flex h-11 shrink-0 items-center gap-1.5 border-b border-border/40 bg-background/80 px-2.5 backdrop-blur-xl">
+            <div aria-hidden="true" className="desktop-drag-backdrop desktop-drag-region" />
             <button
               type="button"
               aria-label={t("tabContainer.closeRightPanelAria")}
               title={t("tabContainer.closePanelTitle")}
               onClick={closeRightPanel}
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="desktop-no-drag relative z-10 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               <LuPanelRightClose className="h-4 w-4" />
             </button>
 
-            <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div className="pointer-events-none relative z-10 flex min-w-0 flex-1 items-center gap-2">
               {!["files", "git", "browser", "desktop", "terminal"].includes(rightPanelTab.type) && (
                 <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border/60 bg-muted/40 text-muted-foreground">
                   <ActiveIcon className="h-3.5 w-3.5" />
@@ -580,7 +581,7 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
               </div>
             </div>
 
-            <div role="group" aria-label={t("common.workspaceTools")} className="flex shrink-0 items-center gap-0.5 rounded-lg border border-border/50 bg-muted/30 p-0.5">
+            <div role="group" aria-label={t("common.workspaceTools")} className="desktop-no-drag relative z-10 flex shrink-0 items-center gap-0.5 rounded-lg border border-border/50 bg-muted/30 p-0.5">
               {[
                 { type: "files", label: t("common.files"), Icon: LuFolderOpen, onClick: openFiles },
                 { type: "git", label: t("common.git"), Icon: LuGitBranch, onClick: () => openGitTab() },

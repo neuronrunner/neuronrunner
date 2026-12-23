@@ -11,9 +11,12 @@ export function WorkspacePageHeader({
   ...props
 }: ComponentProps<"header"> & { actions?: ReactNode }) {
   return (
-    <header className={cn("desktop-drag-region flex h-11 shrink-0 items-center justify-between gap-2.5 border-b border-border/40 bg-background/75 px-3 backdrop-blur-xl sm:px-4", className)} {...props}>
-      {children}
-      {actions}
+    <header className={cn("relative flex h-11 shrink-0 items-center justify-between gap-2.5 border-b border-border/40 bg-background/75 px-3 backdrop-blur-xl sm:px-4", className)} {...props}>
+      <div aria-hidden="true" className="desktop-drag-backdrop desktop-drag-region" />
+      <div className="desktop-drag-region relative z-10 flex min-w-0 flex-1 items-center">
+        {children}
+      </div>
+      {actions ? <div className="desktop-no-drag relative z-10 flex shrink-0 items-center">{actions}</div> : null}
     </header>
   );
 }
