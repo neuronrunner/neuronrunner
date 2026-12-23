@@ -44,6 +44,14 @@ BYOS_BRIDGE_BUILTIN_NAMES: tuple[str, ...] = (
     "issue_update",
 )
 
+BYOS_MEMORY_TOOL_NAMES = frozenset((
+    "memory_add",
+    "memory_replace",
+    "memory_remove",
+    "memory_list",
+    "memory_search",
+))
+
 BYOS_BRIDGE_BUILTIN_SET = frozenset(BYOS_BRIDGE_BUILTIN_NAMES)
 
 
@@ -108,11 +116,16 @@ def _builtin_schema_map() -> dict[str, dict]:
 
 def list_byos_mcp_tools(user, conversation) -> list[dict]:
     """Return MCP-formatted tool descriptors for NeuronRunner built-ins + user's enabled MCP connectors."""
+    from chat.services.memory_service import memory_available
+
     schemas = _builtin_schema_map()
     browser_enabled = bool(getattr(settings, "BUILTIN_BROWSER_ENABLED", True))
+    personal_memory_allowed = memory_available(user, conversation)
     tools: list[dict] = []
     for name in BYOS_BRIDGE_BUILTIN_NAMES:
         if name == "browser" and not browser_enabled:
+            continue
+        if name in BYOS_MEMORY_TOOL_NAMES and not personal_memory_allowed:
             continue
         spec = schemas.get(name)
         if spec:
@@ -120,10 +133,13 @@ def list_byos_mcp_tools(user, conversation) -> list[dict]:
 
     # Also expose all enabled workspace/user MCP connectors (Slack, GitHub, Notion, Linear, Postgres, etc.)
     try:
+        from chat.services.chat_service import _can_use_local_mcp_server
         from mcp.models import MCPServer
 
         servers = MCPServer.objects.filter(user=user, enabled=True).prefetch_related("tools")
         for server in servers:
+            if server.transport == "stdio" and not _can_use_local_mcp_server(conversation, server, actor=user):
+                continue
             for tool in server.tools.all():
                 full_name = f"mcp__{server.name}__{tool.name}"
                 schema = tool.input_schema if isinstance(tool.input_schema, dict) else {"type": "object", "properties": {}}
@@ -142,10 +158,9 @@ def execute_byos_mcp_tool(user, conversation, tool_name: str, arguments: dict | 
     """Execute a bridged NeuronRunner built-in tool or workspace MCP connector tool."""
     args = dict(arguments) if isinstance(arguments, dict) else {}
     if tool_name.startswith("mcp__"):
-        from chat.services.chat_service import ChatService
+        from chat.services.chat_service import execute_user_mcp_tool
 
-        service = ChatService(conversation=conversation)
-        return service.execute_mcp_tool(tool_name, args)
+        return execute_user_mcp_tool(conversation, tool_name, args, actor=user)
 
     if tool_name not in BYOS_BRIDGE_BUILTIN_SET:
         return {"error": f"Tool '{tool_name}' is not exposed by the NeuronRunner BYOS MCP bridge."}

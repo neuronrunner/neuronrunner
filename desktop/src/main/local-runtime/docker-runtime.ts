@@ -546,6 +546,7 @@ export class LocalDockerRuntime {
       "neuronrunner.desktop=true",
       "--label",
       `neuronrunner.display_name=${displayName}`,
+      "--add-host=host.docker.internal:host-gateway",
     ];
 
     if (resolvedWorkspacePath) {

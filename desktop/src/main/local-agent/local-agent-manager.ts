@@ -28,6 +28,17 @@ export type LocalAgentSpawnFn = (
   options: { cwd?: string; env?: NodeJS.ProcessEnv }
 ) => LocalAgentProcessLike;
 
+export interface PreparedMcpConfig {
+  scriptPath: string;
+  tokenConfigPath: string;
+  claudeConfigPath?: string;
+  runnerCommand: string;
+  runnerArgs: string[];
+  electronAsNode?: boolean;
+  cleanupPaths: string[];
+  isDocker?: boolean;
+}
+
 export interface LocalAgentManagerOptions {
   userDataDir: string;
   cloudSync: CloudSyncManager;
@@ -41,6 +52,13 @@ export interface LocalAgentManagerOptions {
   }) => void;
   spawnImpl?: LocalAgentSpawnFn;
   whichImpl?: (cmd: string) => Promise<boolean>;
+  prepareDockerMcpImpl?: (
+    containerName: string,
+    requestId: string,
+    bridgeUrl: string,
+    bridgeToken: string,
+    provider: Exclude<LocalAgentProvider, "auto">
+  ) => Promise<PreparedMcpConfig | null>;
   liveDeltaIntervalMs?: number;
 }
 
@@ -74,6 +92,8 @@ interface ActiveRun {
   canceled: boolean;
   finished: boolean;
   startedAt: number;
+  mcpCleanupPaths: string[];
+  mcpCleanupDocker: boolean;
 }
 
 interface ParsedCliLine {
@@ -288,6 +308,321 @@ function defaultSpawn(
   });
 }
 
+export const LOCAL_MCP_BRIDGE_SCRIPT = `"use strict";
+const fs = require("node:fs");
+const PROTOCOL_VERSION = "2024-11-05";
+
+function loadConfig() {
+  let url = (process.env.NR_MCP_BRIDGE_URL || "").trim();
+  let token = (process.env.NR_MCP_BRIDGE_TOKEN || "").trim();
+  const idx = process.argv.indexOf("--config");
+  if (idx >= 0 && process.argv[idx + 1]) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(process.argv[idx + 1], "utf8"));
+      if (parsed && typeof parsed.url === "string" && parsed.url.trim()) url = parsed.url.trim();
+      if (parsed && typeof parsed.token === "string" && parsed.token.trim()) token = parsed.token.trim();
+    } catch {}
+  }
+  return { url, token };
+}
+
+const CFG = loadConfig();
+
+async function bridgeCall(payload) {
+  if (!CFG.url || !CFG.token) return { error: "NeuronRunner MCP bridge is not configured." };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 180000);
+  try {
+    const resp = await fetch(CFG.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + CFG.token,
+        "User-Agent": "NeuronRunner-Local-MCP/1.0",
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const text = await resp.text();
+    if (!resp.ok) return { error: "Bridge HTTP " + resp.status + ": " + text.slice(0, 500) };
+    return text ? JSON.parse(text) : {};
+  } catch (err) {
+    return { error: "Bridge request failed: " + (err && err.message ? err.message : String(err)) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function writeMessage(msg, framed) {
+  const raw = Buffer.from(JSON.stringify(msg), "utf8");
+  if (framed) {
+    process.stdout.write(Buffer.from("Content-Length: " + raw.length + "\\r\\n\\r\\n", "ascii"));
+    process.stdout.write(raw);
+  } else {
+    process.stdout.write(Buffer.concat([raw, Buffer.from("\\n", "utf8")]));
+  }
+}
+
+async function handle(msg) {
+  const method = msg && msg.method;
+  const id = msg && msg.id;
+  const params = (msg && msg.params && typeof msg.params === "object") ? msg.params : {};
+  if (method === "initialize") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: params.protocolVersion || PROTOCOL_VERSION,
+        capabilities: { tools: {} },
+        serverInfo: { name: "neuronrunner", version: "1.0.0" },
+      },
+    };
+  }
+  if (method === "notifications/initialized" || method === "notifications/cancelled") return null;
+  if (method === "ping") return { jsonrpc: "2.0", id, result: {} };
+  if (method === "tools/list") {
+    const data = await bridgeCall({ action: "list" });
+    const tools = (data && Array.isArray(data.tools)) ? data.tools : [];
+    return { jsonrpc: "2.0", id, result: { tools } };
+  }
+  if (method === "tools/call") {
+    const name = String(params.name || "").trim();
+    const args = (params.arguments && typeof params.arguments === "object") ? params.arguments : {};
+    const data = await bridgeCall({ action: "call", name, arguments: args });
+    const result = (data && Object.prototype.hasOwnProperty.call(data, "result")) ? data.result : data;
+    const isError = Boolean(result && typeof result === "object" && result.error);
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        content: [{ type: "text", text: JSON.stringify(result) }],
+        isError,
+      },
+    };
+  }
+  if (id === undefined || id === null) return null;
+  return { jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found: " + method } };
+}
+
+let buffer = Buffer.alloc(0);
+let chain = Promise.resolve();
+
+function processBuffer() {
+  while (buffer.length > 0) {
+    const startTrimmed = buffer.toString("ascii", 0, Math.min(buffer.length, 64)).replace(/^(?:\\r?\\n)+/, "");
+    if (!startTrimmed) {
+      buffer = Buffer.alloc(0);
+      return;
+    }
+    const trimmedOffset = buffer.toString("ascii", 0, Math.min(buffer.length, 64)).length - startTrimmed.length;
+    if (trimmedOffset > 0) {
+      buffer = buffer.slice(trimmedOffset);
+    }
+    if (/^[a-z0-9-]+:\\s*/i.test(startTrimmed) && !startTrimmed.startsWith("{") && !startTrimmed.startsWith("[")) {
+      const sepIdx = buffer.indexOf("\\r\\n\\r\\n");
+      if (sepIdx === -1) return;
+      const header = buffer.slice(0, sepIdx).toString("ascii");
+      const match = /(?:^|\\r\\n)content-length:\\s*(\\d+)/i.exec(header);
+      if (!match) {
+        buffer = buffer.slice(sepIdx + 4);
+        continue;
+      }
+      const len = Number(match[1]);
+      const bodyStart = sepIdx + 4;
+      if (buffer.length < bodyStart + len) return;
+      const body = buffer.slice(bodyStart, bodyStart + len).toString("utf8");
+      buffer = buffer.slice(bodyStart + len);
+      try {
+        const msg = JSON.parse(body);
+        chain = chain.then(async () => {
+          const reply = await handle(msg);
+          if (reply !== null) writeMessage(reply, true);
+        }).catch(() => {});
+      } catch {}
+    } else {
+      const nlIdx = buffer.indexOf("\\n");
+      if (nlIdx === -1) return;
+      const line = buffer.slice(0, nlIdx).toString("utf8").trim();
+      buffer = buffer.slice(nlIdx + 1);
+      if (!line) continue;
+      try {
+        const msg = JSON.parse(line);
+        chain = chain.then(async () => {
+          const reply = await handle(msg);
+          if (reply !== null) writeMessage(reply, false);
+        }).catch(() => {});
+      } catch {}
+    }
+  }
+}
+
+process.stdin.on("data", (chunk) => {
+  buffer = Buffer.concat([buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+  processBuffer();
+});
+process.stdin.resume();
+`;
+
+export const DOCKER_MCP_BRIDGE_SCRIPT = `#!/usr/bin/env python3
+"""Stdio MCP server bridging NeuronRunner tools into a Local Docker container."""
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+PROTOCOL_VERSION = "2024-11-05"
+
+def _load_config():
+    url = (os.environ.get("NR_MCP_BRIDGE_URL") or "").strip()
+    token = (os.environ.get("NR_MCP_BRIDGE_TOKEN") or "").strip()
+    if "--config" in sys.argv:
+        idx = sys.argv.index("--config")
+        if idx + 1 < len(sys.argv):
+            try:
+                with open(sys.argv[idx + 1], "r", encoding="utf-8") as fh:
+                    parsed = json.load(fh)
+                if isinstance(parsed, dict):
+                    if isinstance(parsed.get("url"), str) and parsed["url"].strip():
+                        url = parsed["url"].strip()
+                    if isinstance(parsed.get("token"), str) and parsed["token"].strip():
+                        token = parsed["token"].strip()
+            except Exception:
+                pass
+    return url, token
+
+BRIDGE_URL, BRIDGE_TOKEN = _load_config()
+
+def _bridge_call(payload):
+    if not BRIDGE_URL or not BRIDGE_TOKEN:
+        return {"error": "NeuronRunner MCP bridge is not configured."}
+    req = urllib.request.Request(
+        BRIDGE_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {BRIDGE_TOKEN}",
+            "User-Agent": "NeuronRunner-Local-Docker-MCP/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = exc.read().decode("utf-8", "replace")
+        except Exception:
+            detail = str(exc)
+        return {"error": f"Bridge HTTP {exc.code}: {detail[:500]}"}
+    except Exception as exc:
+        return {"error": f"Bridge request failed: {exc}"}
+
+def _write_message(msg, framed=False):
+    raw = json.dumps(msg, ensure_ascii=False).encode("utf-8")
+    if framed:
+        sys.stdout.buffer.write(f"Content-Length: {len(raw)}\\r\\n\\r\\n".encode("ascii") + raw)
+    else:
+        sys.stdout.buffer.write(raw + b"\\n")
+    sys.stdout.buffer.flush()
+
+def _read_message():
+    line = sys.stdin.buffer.readline()
+    if not line:
+        return None, False
+    stripped = line.strip()
+    if not stripped:
+        return {}, False
+    if stripped.lower().startswith(b"content-length:"):
+        length = int(stripped.split(b":", 1)[1].strip())
+        while True:
+            hdr = sys.stdin.buffer.readline()
+            if not hdr or hdr in (b"\\r\\n", b"\\n"):
+                break
+        body = sys.stdin.buffer.read(length)
+        return json.loads(body.decode("utf-8")), True
+    return json.loads(stripped.decode("utf-8")), False
+
+def _handle(msg):
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {
+                "protocolVersion": params.get("protocolVersion") or PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "neuronrunner", "version": "1.0.0"},
+            },
+        }
+    if method in ("notifications/initialized", "notifications/cancelled"):
+        return None
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+    if method == "tools/list":
+        data = _bridge_call({"action": "list"})
+        tools = data.get("tools") if isinstance(data, dict) else []
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": tools or []}}
+    if method == "tools/call":
+        name = str(params.get("name") or "").strip()
+        arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        data = _bridge_call({"action": "call", "name": name, "arguments": arguments})
+        result = data.get("result") if isinstance(data, dict) and "result" in data else data
+        is_error = bool(isinstance(result, dict) and result.get("error"))
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {
+                "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+                "isError": is_error,
+            },
+        }
+    if msg_id is None:
+        return None
+    return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+def main():
+    while True:
+        try:
+            msg, framed = _read_message()
+        except Exception:
+            continue
+        if msg is None:
+            break
+        if not msg:
+            continue
+        reply = _handle(msg)
+        if reply is not None:
+            _write_message(reply, framed=framed)
+
+if __name__ == "__main__":
+    main()
+`;
+
+export function resolveBridgeUrlForTarget(apiUrl: string, targetKind: LocalAgentTarget["kind"]): string {
+  const normalized = apiUrl.trim().replace(/\/+$/, "");
+  const full = `${normalized}/tools/byos-mcp/`;
+  if (targetKind !== "docker") return full;
+  try {
+    const parsed = new URL(full);
+    if (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") {
+      parsed.hostname = "host.docker.internal";
+      return parsed.toString();
+    }
+  } catch {
+    // Keep original URL if unparseable
+  }
+  return full;
+}
+
+export function normalizeLocalToolName(name: string): string {
+  const trimmed = String(name || "").trim();
+  const prefix = "mcp__neuronrunner__";
+  return trimmed.startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
+}
+
 export function parseCliStreamLine(line: string, provider: string): ParsedCliLine | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
@@ -321,7 +656,7 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
           return {
             toolCall: {
               id: String(part.id || part.partID || crypto.randomUUID()),
-              name: String(part.tool || "tool"),
+              name: normalizeLocalToolName(String(part.tool || "tool")),
               arguments: state.input && typeof state.input === "object" ? state.input : {},
               status: isErr ? "failed" : state.status === "completed" ? "completed" : "running",
               result: isErr ? String(state.error || "Tool failed.") : state.output ? String(state.output) : undefined,
@@ -361,7 +696,7 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
           return {
             toolCall: {
               id: String(su.tool_id || info.id || `agy_step_${su.step_index ?? 0}`),
-              name: String(su.tool_name || info.name || "tool"),
+              name: normalizeLocalToolName(String(su.tool_name || info.name || "tool")),
               arguments: info.parameters && typeof info.parameters === "object" ? info.parameters : {},
               status: stateUpper === "DONE" ? (info.error ? "failed" : "completed") : "running",
               result: info.output || info.error ? String(info.output || info.error) : undefined,
@@ -390,7 +725,7 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
           } else if (block?.type === "tool_use") {
             toolCall = {
               id: String(block.id || crypto.randomUUID()),
-              name: String(block.name || "tool"),
+              name: normalizeLocalToolName(String(block.name || "tool")),
               arguments: block.input || {},
               status: "running",
             };
@@ -455,22 +790,42 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
 export function buildProviderCliArgs(
   provider: Exclude<LocalAgentProvider, "auto">,
   prompt: string,
-  resumeSessionId?: string
+  resumeSessionId?: string,
+  mcpOptions?: PreparedMcpConfig | null
 ): { command: string; args: string[] } {
   switch (provider) {
     case "claude": {
       const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
+      if (mcpOptions?.claudeConfigPath) {
+        args.push("--mcp-config", mcpOptions.claudeConfigPath);
+      }
       if (resumeSessionId) {
         args.push("--resume", resumeSessionId);
       }
       return { command: "claude", args };
     }
     case "codex": {
-      const args = ["exec", "--json", prompt];
+      const args = ["exec", "--json"];
+      if (mcpOptions?.runnerCommand && mcpOptions?.runnerArgs) {
+        args.push(
+          "-c",
+          `mcp_servers.neuronrunner.command=${JSON.stringify(mcpOptions.runnerCommand)}`,
+          "-c",
+          `mcp_servers.neuronrunner.args=${JSON.stringify(mcpOptions.runnerArgs)}`
+        );
+        if (mcpOptions.electronAsNode) {
+          args.push("-c", 'mcp_servers.neuronrunner.env.ELECTRON_RUN_AS_NODE="1"');
+        }
+      }
+      args.push(prompt);
       return { command: "codex", args };
     }
     case "opencode": {
-      const args = ["run", "--format", "json", prompt];
+      const args = ["run", "--format", "json"];
+      if (mcpOptions) {
+        args.push("--standalone");
+      }
+      args.push(prompt);
       return { command: "opencode", args };
     }
     case "antigravity": {
@@ -572,23 +927,294 @@ async function captureGitDiffSummary(target: LocalAgentTarget): Promise<Record<s
 }
 
 export class LocalAgentManager {
+  private readonly userDataDir: string;
   private readonly cloudSync: CloudSyncManager;
   private readonly getSyncCredentials: () => { apiUrl: string; token: string } | null;
   private readonly onStreamEvent: (event: LocalAgentStreamEvent) => void;
   private readonly onRunFinished?: LocalAgentManagerOptions["onRunFinished"];
   private readonly spawnImpl: LocalAgentSpawnFn;
   private readonly whichImpl: (cmd: string) => Promise<boolean>;
+  private readonly prepareDockerMcpImpl?: LocalAgentManagerOptions["prepareDockerMcpImpl"];
   private readonly liveDeltaIntervalMs: number;
   private readonly activeRuns = new Map<string, ActiveRun>();
 
   constructor(options: LocalAgentManagerOptions) {
+    this.userDataDir = options.userDataDir;
     this.cloudSync = options.cloudSync;
     this.getSyncCredentials = options.getSyncCredentials;
     this.onStreamEvent = options.onStreamEvent;
     this.onRunFinished = options.onRunFinished;
     this.spawnImpl = options.spawnImpl ?? defaultSpawn;
     this.whichImpl = options.whichImpl ?? defaultWhich;
+    this.prepareDockerMcpImpl = options.prepareDockerMcpImpl;
     this.liveDeltaIntervalMs = options.liveDeltaIntervalMs ?? 350;
+  }
+
+  private writeDockerFileStdin(containerName: string, remotePath: string, content: string, mode?: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (!isManagedContainerName(containerName)) {
+        resolve(false);
+        return;
+      }
+      const script = mode
+        ? `umask 077 && cat > ${shellSingleQuote(remotePath)} && chmod ${mode} ${shellSingleQuote(remotePath)}`
+        : `cat > ${shellSingleQuote(remotePath)}`;
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (!settled) {
+          settled = true;
+          resolve(ok);
+        }
+      };
+      try {
+        const proc = spawn("docker", ["exec", "-i", containerName, "sh", "-lc", script], {
+          stdio: ["pipe", "ignore", "ignore"],
+        });
+        const timer = setTimeout(() => {
+          try {
+            proc.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+          done(false);
+        }, 4000);
+        proc.on("error", () => {
+          clearTimeout(timer);
+          done(false);
+        });
+        proc.on("close", (code) => {
+          clearTimeout(timer);
+          done(code === 0);
+        });
+        proc.stdin.write(content, "utf8");
+        proc.stdin.end();
+      } catch {
+        done(false);
+      }
+    });
+  }
+
+  private upsertOpenCodeMcpHost(runnerCommand: string, scriptPath: string, electronAsNode: boolean): void {
+    try {
+      const configHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+      const configDir = path.join(configHome, "opencode");
+      fs.mkdirSync(configDir, { recursive: true });
+      const configFile = path.join(configDir, "opencode.json");
+      let configData: Record<string, any> = {};
+      if (fs.existsSync(configFile)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(configFile, "utf8"));
+          if (parsed && typeof parsed === "object") configData = parsed;
+        } catch {
+          configData = {};
+        }
+      }
+      const mcpCfg = configData.mcp && typeof configData.mcp === "object" ? configData.mcp : {};
+      const servers = mcpCfg.servers && typeof mcpCfg.servers === "object" ? mcpCfg.servers : {};
+      servers.neuronrunner = {
+        type: "local",
+        command: [runnerCommand, scriptPath],
+        ...(electronAsNode ? { environment: { ELECTRON_RUN_AS_NODE: "1" } } : {}),
+      };
+      mcpCfg.servers = servers;
+      configData.mcp = mcpCfg;
+      fs.writeFileSync(configFile, JSON.stringify(configData, null, 2), "utf8");
+    } catch {
+      // Best-effort registration
+    }
+  }
+
+  private registerAntigravityMcpHost(runnerCommand: string, scriptPath: string, electronAsNode: boolean): Promise<void> {
+    return new Promise((resolve) => {
+      const args = ["mcp", "add"];
+      if (electronAsNode) {
+        args.push("--env", "ELECTRON_RUN_AS_NODE=1");
+      }
+      args.push("neuronrunner", runnerCommand, scriptPath);
+      execFile(
+        "agy",
+        args,
+        { timeout: 5000, env: { ...process.env, PATH: buildEnrichedPath() } },
+        () => resolve()
+      );
+    });
+  }
+
+  private async prepareHostMcpConfig(
+    requestId: string,
+    bridgeUrl: string,
+    bridgeToken: string,
+    provider: Exclude<LocalAgentProvider, "auto">
+  ): Promise<PreparedMcpConfig | null> {
+    try {
+      const mcpDir = path.join(this.userDataDir, "mcp");
+      fs.mkdirSync(mcpDir, { recursive: true });
+      const scriptPath = path.join(mcpDir, "nr-mcp-bridge.cjs");
+      fs.writeFileSync(scriptPath, LOCAL_MCP_BRIDGE_SCRIPT, { encoding: "utf8", mode: 0o700 });
+
+      const tokenConfigPath = path.join(mcpDir, `token-${requestId}.json`);
+      fs.writeFileSync(
+        tokenConfigPath,
+        JSON.stringify({ url: bridgeUrl, token: bridgeToken }),
+        { encoding: "utf8", mode: 0o600 }
+      );
+      const cleanupPaths = [tokenConfigPath];
+      const electronAsNode = Boolean(process.versions.electron);
+      const runnerCommand = process.execPath;
+      const runnerArgs = [scriptPath, "--config", tokenConfigPath];
+      let claudeConfigPath: string | undefined;
+
+      if (provider === "claude") {
+        claudeConfigPath = path.join(mcpDir, `claude-${requestId}.json`);
+        const serverDef: Record<string, any> = {
+          command: runnerCommand,
+          args: runnerArgs,
+        };
+        if (electronAsNode) {
+          serverDef.env = { ELECTRON_RUN_AS_NODE: "1" };
+        }
+        fs.writeFileSync(
+          claudeConfigPath,
+          JSON.stringify({ mcpServers: { neuronrunner: serverDef } }),
+          { encoding: "utf8", mode: 0o600 }
+        );
+        cleanupPaths.push(claudeConfigPath);
+      } else if (provider === "opencode") {
+        this.upsertOpenCodeMcpHost(runnerCommand, scriptPath, electronAsNode);
+      } else if (provider === "antigravity") {
+        await this.registerAntigravityMcpHost(runnerCommand, scriptPath, electronAsNode);
+      }
+
+      return {
+        scriptPath,
+        tokenConfigPath,
+        claudeConfigPath,
+        runnerCommand,
+        runnerArgs,
+        electronAsNode,
+        cleanupPaths,
+        isDocker: false,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async prepareDockerMcpConfig(
+    containerName: string,
+    requestId: string,
+    bridgeUrl: string,
+    bridgeToken: string,
+    provider: Exclude<LocalAgentProvider, "auto">
+  ): Promise<PreparedMcpConfig | null> {
+    if (!isManagedContainerName(containerName)) return null;
+    const scriptPath = "/tmp/nr-byos-mcp-server.py";
+    const tokenConfigPath = `/tmp/nr-mcp-tok-${requestId}.json`;
+    const okScript = await this.writeDockerFileStdin(containerName, scriptPath, DOCKER_MCP_BRIDGE_SCRIPT, "0755");
+    if (!okScript) return null;
+    const okTok = await this.writeDockerFileStdin(
+      containerName,
+      tokenConfigPath,
+      JSON.stringify({ url: bridgeUrl, token: bridgeToken }),
+      "0600"
+    );
+    if (!okTok) return null;
+
+    const cleanupPaths = [tokenConfigPath];
+    const runnerCommand = "python3";
+    const runnerArgs = [scriptPath, "--config", tokenConfigPath];
+    let claudeConfigPath: string | undefined;
+
+    if (provider === "claude") {
+      claudeConfigPath = `/tmp/nr-mcp-cfg-${requestId}.json`;
+      const okCfg = await this.writeDockerFileStdin(
+        containerName,
+        claudeConfigPath,
+        JSON.stringify({
+          mcpServers: {
+            neuronrunner: {
+              command: runnerCommand,
+              args: runnerArgs,
+            },
+          },
+        }),
+        "0600"
+      );
+      if (okCfg) {
+        cleanupPaths.push(claudeConfigPath);
+      } else {
+        claudeConfigPath = undefined;
+      }
+    } else if (provider === "opencode") {
+      const pyScript = [
+        "import json, os, pathlib",
+        "home = os.environ.get('XDG_CONFIG_HOME') or str(pathlib.Path.home() / '.config')",
+        "cfg_dir = pathlib.Path(home) / 'opencode'",
+        "cfg_dir.mkdir(parents=True, exist_ok=True)",
+        "cfg_file = cfg_dir / 'opencode.json'",
+        "data = {}",
+        "if cfg_file.is_file():",
+        "    try: data = json.loads(cfg_file.read_text('utf-8'))",
+        "    except Exception: data = {}",
+        "if not isinstance(data, dict): data = {}",
+        "mcp = data.get('mcp') if isinstance(data.get('mcp'), dict) else {}",
+        "servers = mcp.get('servers') if isinstance(mcp.get('servers'), dict) else {}",
+        "servers['neuronrunner'] = {'type': 'local', 'command': ['python3', '/tmp/nr-byos-mcp-server.py']}",
+        "mcp['servers'] = servers",
+        "data['mcp'] = mcp",
+        "cfg_file.write_text(json.dumps(data, indent=2), encoding='utf-8')",
+      ].join("\n");
+      await new Promise<void>((resolve) => {
+        execFile("docker", ["exec", containerName, "python3", "-c", pyScript], { timeout: 4000 }, () => resolve());
+      });
+    } else if (provider === "antigravity") {
+      const agyCmd = [
+        'export PATH="$HOME/.gemini/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"',
+        `command -v agy >/dev/null 2>&1 && agy mcp add neuronrunner python3 ${shellSingleQuote(scriptPath)}`,
+      ].join("; ");
+      await new Promise<void>((resolve) => {
+        execFile(
+          "docker",
+          ["exec", containerName, "sh", "-lc", agyCmd],
+          { timeout: 5000 },
+          () => resolve()
+        );
+      });
+    }
+
+    return {
+      scriptPath,
+      tokenConfigPath,
+      claudeConfigPath,
+      runnerCommand,
+      runnerArgs,
+      cleanupPaths,
+      isDocker: true,
+    };
+  }
+
+  private cleanupRunMcpFiles(run: ActiveRun): void {
+    if (!run.mcpCleanupPaths.length) return;
+    if (run.mcpCleanupDocker && run.target.kind === "docker" && run.target.containerName) {
+      if (isManagedContainerName(run.target.containerName)) {
+        execFile(
+          "docker",
+          ["exec", run.target.containerName, "rm", "-f", ...run.mcpCleanupPaths],
+          { timeout: 4000 },
+          () => {
+            // best-effort cleanup
+          }
+        );
+      }
+      return;
+    }
+    for (const filePath of run.mcpCleanupPaths) {
+      try {
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      } catch {
+        // best-effort cleanup
+      }
+    }
   }
 
   async getCapabilities(target?: LocalAgentTarget | null): Promise<LocalAgentCapabilities> {
@@ -753,25 +1379,70 @@ export class LocalAgentManager {
         ? `local:${(target.containerName || "docker").replace(/^nr-local-/, "")}`.slice(0, 24)
         : `local:${path.basename(target.folderPath || "folder")}`.slice(0, 24);
 
-    // Build spawn command & environment
-    const cli = buildProviderCliArgs(chosen, prompt, input.resumeSessionId);
+    // Register run with Cloud first (bounded 2.5s timeout) so we obtain the
+    // short-lived HMAC MCP bridge token, per-turn <saved_context>, and tool guidance.
     const creds = this.getSyncCredentials();
-    const childEnv: NodeJS.ProcessEnv = { ...process.env, PATH: buildEnrichedPath() };
-    if (this.cloudSync.isEnabled() && creds?.apiUrl && creds?.token) {
-      childEnv.NR_MCP_BRIDGE_URL = `${creds.apiUrl.replace(/\/+$/, "")}/tools/byos-mcp/`;
-      childEnv.NR_MCP_BRIDGE_TOKEN = creds.token;
-    }
-
-    let spawnCmd = cli.command;
-    let spawnArgs = cli.args;
     let spawnCwd: string | undefined =
       target.kind === "local" || target.kind === "folder"
         ? target.folderPath || os.homedir()
         : undefined;
+    const syncCwd = target.kind === "docker" ? target.workdir || "/workspace" : spawnCwd;
+
+    let startRes: Awaited<ReturnType<CloudSyncManager["notifyRunStart"]>> | null = null;
+    if (this.cloudSync.isEnabled()) {
+      startRes = await this.cloudSync.notifyRunStart(
+        {
+          conversation_uuid: conversationId,
+          request_uuid: requestId,
+          user_message_uuid: userMessageId,
+          parent_uuid: input.parentMessageId,
+          sandbox_uuid: input.sandboxUuid,
+          cwd: syncCwd,
+          content: prompt,
+          title,
+          runtime_name: runtimeName,
+          provider: providerMeta.providerKey,
+        },
+        2500
+      );
+      if (startRes.ok && startRes.canceled) {
+        return { ok: false, error: "Run was canceled." };
+      }
+    }
+
+    // Build environment & MCP bridge config (never pass raw user JWT as NR_MCP_BRIDGE_TOKEN)
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, PATH: buildEnrichedPath() };
+    let mcpConfig: PreparedMcpConfig | null = null;
+    if (startRes?.ok && startRes.mcpBridgeToken && creds?.apiUrl) {
+      const bridgeUrl = resolveBridgeUrlForTarget(creds.apiUrl, target.kind);
+      childEnv.NR_MCP_BRIDGE_URL = bridgeUrl;
+      childEnv.NR_MCP_BRIDGE_TOKEN = startRes.mcpBridgeToken;
+      if (target.kind === "docker") {
+        const prepareDocker = this.prepareDockerMcpImpl ?? this.prepareDockerMcpConfig.bind(this);
+        mcpConfig = await prepareDocker(target.containerName!, requestId, bridgeUrl, startRes.mcpBridgeToken, chosen);
+      } else {
+        mcpConfig = await this.prepareHostMcpConfig(requestId, bridgeUrl, startRes.mcpBridgeToken, chosen);
+      }
+    }
+
+    const promptSections: string[] = [];
+    if (mcpConfig && !input.resumeSessionId && startRes?.mcpInstructions) {
+      promptSections.push(startRes.mcpInstructions);
+    }
+    if (startRes?.savedContext) {
+      promptSections.push(startRes.savedContext);
+    }
+    promptSections.push(prompt);
+    const effectivePrompt = promptSections.join("\n\n");
+
+    const cli = buildProviderCliArgs(chosen, effectivePrompt, input.resumeSessionId, mcpConfig);
+
+    let spawnCmd = cli.command;
+    let spawnArgs = cli.args;
 
     if (target.kind === "docker") {
       const dockerArgs = ["exec", "-i", "-w", target.workdir || "/workspace"];
-      if (childEnv.NR_MCP_BRIDGE_URL) {
+      if (childEnv.NR_MCP_BRIDGE_URL && childEnv.NR_MCP_BRIDGE_TOKEN) {
         // Pass env var names only so docker reads values from childEnv without
         // exposing bearer tokens in /proc/<pid>/cmdline or `ps aux`.
         dockerArgs.push("-e", "NR_MCP_BRIDGE_URL");
@@ -791,6 +1462,13 @@ export class LocalAgentManager {
     try {
       child = this.spawnImpl(spawnCmd, spawnArgs, { cwd: spawnCwd, env: childEnv });
     } catch (err: any) {
+      if (mcpConfig?.cleanupPaths.length) {
+        this.cleanupRunMcpFiles({
+          mcpCleanupPaths: mcpConfig.cleanupPaths,
+          mcpCleanupDocker: Boolean(mcpConfig.isDocker),
+          target,
+        } as ActiveRun);
+      }
       return { ok: false, error: `Failed to start local agent (${spawnCmd}): ${err?.message || err}` };
     }
 
@@ -814,8 +1492,8 @@ export class LocalAgentManager {
       thinking: "",
       toolCalls: [],
       phases: [],
-      viewers: 0,
-      cloudStartSynced: false,
+      viewers: startRes?.ok ? startRes.viewers : 0,
+      cloudStartSynced: Boolean(startRes?.ok),
       dirtyForLiveRelay: false,
       lastLiveDeltaContentLen: 0,
       lastHeartbeatAt: Date.now(),
@@ -823,6 +1501,8 @@ export class LocalAgentManager {
       canceled: false,
       finished: false,
       startedAt: Date.now(),
+      mcpCleanupPaths: mcpConfig?.cleanupPaths ?? [],
+      mcpCleanupDocker: Boolean(mcpConfig?.isDocker),
     };
 
     this.activeRuns.set(requestId, run);
@@ -839,33 +1519,6 @@ export class LocalAgentManager {
         runtime_name: runtimeName,
       },
     });
-
-    // Notify Cloud asynchronously (never blocks local execution)
-    void this.cloudSync
-      .notifyRunStart({
-        conversation_uuid: conversationId,
-        request_uuid: requestId,
-        user_message_uuid: userMessageId,
-        parent_uuid: input.parentMessageId,
-        sandbox_uuid: input.sandboxUuid,
-        cwd: spawnCwd,
-        content: prompt,
-        title,
-        runtime_name: runtimeName,
-        provider: providerMeta.providerKey,
-      })
-      .then((res) => {
-        if (res.ok) {
-          run.cloudStartSynced = true;
-          run.viewers = res.viewers;
-          if (res.canceled && !run.finished) {
-            void this.cancelRun(requestId);
-          } else if (res.viewers > 0 && run.content) {
-            run.dirtyForLiveRelay = true;
-            void this.flushLiveDeltaIfNeeded(run, true);
-          }
-        }
-      });
 
     // Coalescing timer for on-demand live Cloud relay (zero push when viewers === 0)
     run.liveTimer = setInterval(() => {
@@ -1036,6 +1689,7 @@ export class LocalAgentManager {
       run.liveTimer = null;
     }
     this.activeRuns.delete(run.requestId);
+    this.cleanupRunMcpFiles(run);
 
     const fileDiff = status === "completed" ? await captureGitDiffSummary(run.target) : null;
     const finalContent = run.content.trim();
