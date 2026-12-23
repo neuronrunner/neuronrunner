@@ -8,6 +8,16 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        migrations.AlterField(
+            model_name="sandbox",
+            name="filesystem_path",
+            field=models.CharField(
+                blank=True,
+                default="",
+                help_text="Absolute project directory inside the shared /workspace filesystem or on a local computer.",
+                max_length=512,
+            ),
+        ),
         migrations.AddField(
             model_name="sandbox",
             name="local_machine_id",
