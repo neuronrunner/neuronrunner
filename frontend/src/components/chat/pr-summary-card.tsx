@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useInRouterContext, useNavigate } from "react-router-dom";
+import { Link, useInRouterContext } from "react-router-dom";
 import {
   LuArrowUpRight,
   LuChevronDown,
@@ -171,33 +171,6 @@ async function fetchPrSummary(
   return task;
 }
 
-function RouterPrNavigationLink({
-  href,
-  className,
-  children,
-}: {
-  href: string;
-  className?: string;
-  children: React.ReactNode;
-}) {
-  const navigate = useNavigate();
-  return (
-    <a
-      href={href}
-      onClick={(event) => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
-          return;
-        }
-        event.preventDefault();
-        navigate(href);
-      }}
-      className={className}
-    >
-      {children}
-    </a>
-  );
-}
-
 function PrNavigationLink({
   href,
   className,
@@ -210,9 +183,9 @@ function PrNavigationLink({
   const inRouter = useInRouterContext();
   if (inRouter) {
     return (
-      <RouterPrNavigationLink href={href} className={className}>
+      <Link to={href} className={className}>
         {children}
-      </RouterPrNavigationLink>
+      </Link>
     );
   }
   return (

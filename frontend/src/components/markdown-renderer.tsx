@@ -2,7 +2,7 @@
 
 import React, { memo, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useInRouterContext, useNavigate } from "react-router-dom";
+import { Link, useInRouterContext } from "react-router-dom";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { LuCopy, LuCheck, LuGitPullRequest } from "react-icons/lu";
@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import MarkdownImage from "@/components/markdown-image";
 import { groupMarkdownImages } from "@/lib/markdown-images";
 import { readListCache } from "@/lib/list-cache";
+import { isKnownRoute } from "@/lib/navigation";
 import { parsePullRequestUrl, shouldRewriteGitHubPrLink, extractPullRequestLinksFromMarkdown } from "@/lib/pr-links";
 import useSandboxProjectsStore from "@/stores/sandbox-projects";
 import InteractiveChoiceCard from "@/components/chat/interactive-choice-card";
@@ -91,35 +92,68 @@ const MDCodeBlock = ({ children, lang }: { children: string; lang?: string }) =>
 const PR_LINK_CHIP_CLASS =
   "inline-flex items-center gap-1.5 px-2 py-0.5 mx-0.5 my-0.5 rounded-full border border-border bg-muted/40 hover:bg-muted text-xs sm:text-sm font-medium text-foreground transition-all hover:-translate-y-0.5 shadow-sm";
 
-function RouterPrLink({ href, children }: { href: string; children: React.ReactNode }) {
-  const navigate = useNavigate();
+function resolveInternalRoutePath(url: string): string | null {
+  const raw = (url || "").trim();
+  if (!raw) return null;
+  if (raw.startsWith("/") && !raw.startsWith("//")) {
+    try {
+      const parsed = new URL(raw, "https://neuronrunner.local");
+      return isKnownRoute(parsed.pathname) ? `${parsed.pathname}${parsed.search}${parsed.hash}` : null;
+    } catch {
+      return null;
+    }
+  }
+  if (/^https?:\/\//i.test(raw) && typeof window !== "undefined") {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.origin === window.location.origin && isKnownRoute(parsed.pathname)) {
+        return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function InternalPrLink({ href, children }: { href: string; children: React.ReactNode }) {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return (
+      <Link to={href} className={PR_LINK_CHIP_CLASS}>
+        <LuGitPullRequest className="w-3.5 h-3.5 shrink-0 text-primary" />
+        <span>{children}</span>
+      </Link>
+    );
+  }
   return (
-    <a
-      href={href}
-      onClick={(event) => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
-          return;
-        }
-        event.preventDefault();
-        navigate(href);
-      }}
-      className={PR_LINK_CHIP_CLASS}
-    >
+    <a href={href} className={PR_LINK_CHIP_CLASS}>
       <LuGitPullRequest className="w-3.5 h-3.5 shrink-0 text-primary" />
       <span>{children}</span>
     </a>
   );
 }
 
-function InternalPrLink({ href, children }: { href: string; children: React.ReactNode }) {
+function InternalMarkdownLink({
+  href,
+  className,
+  children,
+}: {
+  href: string;
+  className: string;
+  children: React.ReactNode;
+}) {
   const inRouter = useInRouterContext();
   if (inRouter) {
-    return <RouterPrLink href={href}>{children}</RouterPrLink>;
+    return (
+      <Link to={href} className={className}>
+        {children}
+      </Link>
+    );
   }
   return (
-    <a href={href} className={PR_LINK_CHIP_CLASS}>
-      <LuGitPullRequest className="w-3.5 h-3.5 shrink-0 text-primary" />
-      <span>{children}</span>
+    <a href={href} className={className}>
+      {children}
     </a>
   );
 }
@@ -255,7 +289,24 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
               return <InternalPrLink href={prLink.internalPath}>{label}</InternalPrLink>;
             }
 
-            if (node?.children.some(child => child.type === "element" && child.tagName === "img")) {
+            const internalRoute = resolveInternalRoutePath(url);
+            const hasImageChild = Boolean(node?.children.some(child => child.type === "element" && child.tagName === "img"));
+            if (internalRoute) {
+              return (
+                <InternalMarkdownLink
+                  href={internalRoute}
+                  className={
+                    hasImageChild
+                      ? "block min-w-0"
+                      : "inline-flex items-center gap-1.5 px-2 py-0.5 mx-0.5 my-0.5 rounded-full border border-border bg-muted/40 hover:bg-muted text-xs sm:text-sm font-medium text-foreground transition-all hover:-translate-y-0.5 shadow-sm"
+                  }
+                >
+                  {children}
+                </InternalMarkdownLink>
+              );
+            }
+
+            if (hasImageChild) {
               return <a href={url} target={isExternal ? "_blank" : undefined} rel={isExternal ? "noopener noreferrer" : undefined} className="block min-w-0">{children}</a>;
             }
 
