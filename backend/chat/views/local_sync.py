@@ -112,6 +112,56 @@ def _upsert_provider_session(
     )
 
 
+def _link_conversation_to_sandbox(
+    user,
+    workspace,
+    conversation: Conversation,
+    *,
+    sandbox_uuid: Any = None,
+    cwd: Any = None,
+) -> None:
+    """Attach a synced local conversation to its Local Environment (if provided or matched by cwd)."""
+    try:
+        from sandbox.models import Sandbox
+        from sandbox.views import _accessible_projects
+    except Exception:
+        return
+
+    project = None
+    parsed_sandbox = _parse_uuid(sandbox_uuid)
+    accessible = _accessible_projects(user)
+    if parsed_sandbox is not None:
+        project = accessible.filter(uuid=parsed_sandbox).first()
+
+    if project is None and workspace is not None and isinstance(cwd, str) and cwd.strip():
+        clean_cwd = cwd.strip().replace("\\", "/").rstrip("/") or cwd.strip()
+        project = (
+            accessible.filter(
+                workspace=workspace,
+                runtime_kind=Sandbox.RUNTIME_KIND_LOCAL,
+                filesystem_path=clean_cwd,
+            )
+            .first()
+        )
+
+    if project is None:
+        return
+
+    # Keep single-project-per-conversation semantics
+    for other in conversation.workspaces.exclude(pk=project.pk):
+        other.conversations.remove(conversation)
+        if other.conversation_id == conversation.pk:
+            other.conversation = other.conversations.first()
+            other.save(update_fields=["conversation", "updated_at"])
+
+    project.conversations.add(conversation)
+    if project.conversation_id != conversation.pk:
+        project.conversation = conversation
+        project.save(update_fields=["conversation", "updated_at"])
+    else:
+        project.save(update_fields=["updated_at"])
+
+
 def _upsert_message(
     conversation: Conversation,
     msg_data: dict[str, Any],
@@ -227,6 +277,18 @@ def sync_local_conversation(request):
                     last_assistant = msg
 
             _upsert_provider_session(conv, data.get("provider_session"), last_message=last_assistant)
+            provider_session_cwd = (
+                data.get("provider_session", {}).get("cwd")
+                if isinstance(data.get("provider_session"), dict)
+                else None
+            )
+            _link_conversation_to_sandbox(
+                request.user,
+                workspace,
+                conv,
+                sandbox_uuid=data.get("sandbox_uuid") or data.get("project_uuid"),
+                cwd=data.get("cwd") or provider_session_cwd,
+            )
     except PermissionError as exc:
         return Response({"error": str(exc)}, status=403)
 
@@ -270,6 +332,14 @@ def sync_local_run_start(request):
             )
             if conv is None:
                 return Response({"error": "Conversation belongs to another user"}, status=status_code)
+
+            _link_conversation_to_sandbox(
+                request.user,
+                workspace,
+                conv,
+                sandbox_uuid=data.get("sandbox_uuid") or data.get("project_uuid"),
+                cwd=data.get("cwd"),
+            )
 
             user_msg, _ = _upsert_message(
                 conv,

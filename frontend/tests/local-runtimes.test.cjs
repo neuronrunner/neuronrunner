@@ -40,7 +40,7 @@ function load(filename) {
   loaded.paths = Module._nodeModulePaths(path.dirname(filename));
   loaded.require = id => {
     if (id === '@/lib/axios') return { authedAxios: http, API_BASE: 'http://api' };
-    if (id === './RuntimePicker') return { __esModule: true, default: () => null };
+    if (id === './SidebarMachineSwitcher') return { __esModule: true, default: () => null };
     return Module.prototype.require.call(loaded, id);
   };
   loaded._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {

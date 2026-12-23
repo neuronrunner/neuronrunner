@@ -259,3 +259,104 @@ class BackendPerfAndLocalSyncTests(TestCase):
                 await comm.disconnect()
 
         asyncio.run(_run())
+
+    def test_local_environment_creation_and_sync_linking(self):
+        from sandbox.models import Sandbox
+
+        # Reject invalid root or traversal local paths
+        bad_root = self.client.post(
+            "/sandbox/sandbox-tools/list/",
+            {"action": "create", "runtime_kind": "local", "filesystem_path": "/"},
+            format="json",
+        )
+        self.assertEqual(bad_root.status_code, 400)
+
+        bad_trav = self.client.post(
+            "/sandbox/sandbox-tools/list/",
+            {"action": "create", "runtime_kind": "local", "filesystem_path": "/Users/dev/../etc"},
+            format="json",
+        )
+        self.assertEqual(bad_trav.status_code, 400)
+
+        # Create a real Local Environment with a non-/workspace host path (no VM wake)
+        created = self.client.post(
+            "/sandbox/sandbox-tools/list/",
+            {
+                "action": "create",
+                "runtime_kind": "local",
+                "filesystem_path": "/Users/dev/my-local-app",
+                "display_name": "my-local-app",
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["runtime_kind"], "local")
+        self.assertEqual(created.data["filesystem_path"], "/Users/dev/my-local-app")
+        env_uuid = created.data["uuid"]
+
+        # Re-selecting the same folder is idempotent
+        again = self.client.post(
+            "/sandbox/sandbox-tools/list/",
+            {
+                "action": "create",
+                "runtime_kind": "local",
+                "filesystem_path": "/Users/dev/my-local-app/",
+            },
+            format="json",
+        )
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.data["uuid"], env_uuid)
+
+        # Local run start with sandbox_uuid links conversation to the Local Environment
+        conv_a = str(uuid.uuid4())
+        req_a = str(uuid.uuid4())
+        try:
+            start_resp = self.client.post(
+                "/conversations/sync/start/",
+                {
+                    "conversation_uuid": conv_a,
+                    "request_uuid": req_a,
+                    "sandbox_uuid": env_uuid,
+                    "content": "Fix local bug",
+                },
+                format="json",
+            )
+            self.assertEqual(start_resp.status_code, 200, start_resp.data)
+        finally:
+            clear_request_events(req_a)
+
+        # Offline conversation sync matched by cwd also links to the Local Environment
+        conv_b = str(uuid.uuid4())
+        sync_resp = self.client.post(
+            "/conversations/sync/",
+            {
+                "conversation_uuid": conv_b,
+                "title": "Offline local chat",
+                "cwd": "/Users/dev/my-local-app",
+                "messages": [{"role": "user", "content": "Offline prompt"}],
+            },
+            format="json",
+        )
+        self.assertEqual(sync_resp.status_code, 200, sync_resp.data)
+
+        env_obj = Sandbox.objects.get(pk=env_uuid)
+        linked = {str(cid) for cid in env_obj.conversations.values_list("uuid", flat=True)}
+        self.assertIn(conv_a, linked)
+        self.assertIn(conv_b, linked)
+
+        # Cloud-runtime-only endpoints must reject local projects with 400 without waking any VM
+        for endpoint in (
+            f"/sandbox/sandboxes/{env_uuid}/run-setup/",
+            f"/sandbox/sandboxes/{env_uuid}/clear-deps-cache/",
+            f"/sandbox/sandboxes/{env_uuid}/terminal-ticket/",
+            f"/sandbox/sandboxes/{env_uuid}/start/",
+        ):
+            resp = self.client.post(endpoint, {}, format="json")
+            self.assertEqual(resp.status_code, 400, f"{endpoint} -> {resp.status_code}: {resp.data}")
+
+        files_resp = self.client.get(f"/sandbox/sandboxes/{env_uuid}/files/")
+        self.assertEqual(files_resp.status_code, 400)
+
+        wt_resp = self.client.get(f"/sandbox/sandboxes/{env_uuid}/git/worktrees/")
+        self.assertEqual(wt_resp.status_code, 400)
+

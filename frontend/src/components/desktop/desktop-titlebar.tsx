@@ -2,9 +2,8 @@
 
 import React, { useEffect, useState } from "react";
 import { Cloud, Copy, HardDrive, Minus, Server, Settings2, Square, X } from "lucide-react";
-import { NeuronLogo } from "@/components/neuron-logo";
 import { getDesktopBridge, type ServerProfile } from "@/lib/desktop-bridge";
-import { cn } from "@/lib/utils";
+import useAuthStore from "@/stores/auth";
 import type { DesktopControlTab } from "./desktop-control-center";
 
 interface DesktopTitlebarProps {
@@ -12,15 +11,26 @@ interface DesktopTitlebarProps {
   onOpenControlCenter: (tab: DesktopControlTab) => void;
 }
 
+/**
+ * Unified Desktop window controls that sit seamlessly inside the app's own 44px
+ * top bar (no separate double titlebar or duplicate logo). When logged out on the
+ * auth screen, renders a subtle invisible drag strip across the top edge.
+ */
 export default function DesktopTitlebar({
   activeProfile,
   onOpenControlCenter,
 }: DesktopTitlebarProps) {
   const bridge = getDesktopBridge();
+  const user = useAuthStore((s) => s.user);
+  const token = useAuthStore((s) => s.token);
+  const isLoggedIn = Boolean(user && token);
   const [isMaximized, setIsMaximized] = useState(false);
+
+  const isMac = bridge?.platform === "darwin";
 
   useEffect(() => {
     if (!bridge) return;
+    document.documentElement.classList.toggle("nr-desktop-mac", isMac);
     let mounted = true;
     void bridge.window
       .isMaximized()
@@ -35,13 +45,12 @@ export default function DesktopTitlebar({
 
     return () => {
       mounted = false;
+      document.documentElement.classList.remove("nr-desktop-mac");
       off();
     };
-  }, [bridge]);
+  }, [bridge, isMac]);
 
   if (!bridge) return null;
-
-  const isMac = bridge.platform === "darwin";
 
   const handleToggleMaximize = async () => {
     try {
@@ -52,6 +61,7 @@ export default function DesktopTitlebar({
     }
   };
 
+  const showProfileChip = Boolean(activeProfile && activeProfile.kind !== "cloud");
   const ProfileIcon =
     activeProfile?.kind === "local"
       ? HardDrive
@@ -67,50 +77,46 @@ export default function DesktopTitlebar({
           className="pointer-events-none fixed inset-0 z-[1300] ring-1 ring-inset ring-border/80 dark:ring-white/[0.09]"
         />
       )}
-      <header
-      className={cn(
-        "desktop-drag-region fixed top-0 inset-x-0 z-[1200] flex h-9 items-center justify-between border-b border-border/70 dark:border-white/[0.06] bg-background/95 dark:bg-[#07070c]/95 text-foreground backdrop-blur-md select-none",
-        isMac ? "pl-[78px] pr-2.5" : "pl-3 pr-0"
+
+      {/* Auth / logged-out screens have no workspace header, so keep a transparent top drag strip */}
+      {!isLoggedIn && (
+        <div
+          aria-hidden="true"
+          onDoubleClick={() => void handleToggleMaximize()}
+          className="desktop-drag-region fixed top-0 left-0 right-[var(--desktop-win-controls-inset,172px)] z-[1190] h-11 select-none"
+        />
       )}
-      onDoubleClick={() => void handleToggleMaximize()}
-      data-testid="desktop-titlebar"
-    >
-      {/* Left: Brand */}
-      <div className="flex items-center gap-2 min-w-0">
-        <NeuronLogo size={16} className="text-foreground shrink-0" />
-        <span className="font-mono text-[12px] tracking-[-0.02em] leading-none truncate">
-          <span className="font-semibold text-foreground">neuron</span>
-          <span className="font-light text-muted-foreground">_runner</span>
-        </span>
-      </div>
 
-      {/* Center: Active Server Profile Pill */}
-      <div className="desktop-no-drag absolute left-1/2 -translate-x-1/2 hidden sm:flex items-center">
-        <button
-          type="button"
-          onClick={() => onOpenControlCenter("servers")}
-          data-testid="desktop-titlebar-profile"
-          className="flex items-center gap-1.5 rounded-full border border-border/70 dark:border-white/[0.08] bg-muted/40 dark:bg-white/[0.03] px-2.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/80 dark:hover:bg-white/[0.07] hover:text-foreground transition-colors max-w-[260px]"
-          title="Server & Runtime Profiles (Ctrl+Shift+D)"
-        >
-          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]" />
-          <ProfileIcon className="h-3 w-3 shrink-0 opacity-80" />
-          <span className="truncate font-medium text-foreground/90">
-            {activeProfile?.name || "Neuron Runner Cloud"}
-          </span>
-        </button>
-      </div>
+      {/* Top-right window controls unified into the 44px app header row */}
+      <div
+        data-testid="desktop-titlebar"
+        className="desktop-no-drag fixed top-0 right-0 z-[1200] flex h-11 items-center gap-0.5 pr-2 select-none"
+      >
+        {showProfileChip && activeProfile && (
+          <button
+            type="button"
+            onClick={() => onOpenControlCenter("servers")}
+            data-testid="desktop-titlebar-profile"
+            className="hidden md:inline-flex items-center gap-1.5 mr-1 rounded-full border border-border/70 dark:border-white/[0.08] bg-muted/40 dark:bg-white/[0.03] px-2 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors max-w-[160px]"
+            title="Server & Runtime Profiles (Ctrl+Shift+D)"
+          >
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+            <ProfileIcon className="h-3 w-3 shrink-0 opacity-80" />
+            <span className="truncate font-medium text-foreground/90">
+              {activeProfile.name}
+            </span>
+          </button>
+        )}
 
-      {/* Right: Utility & Native-Style Window Controls */}
-      <div className="desktop-no-drag flex items-center h-full shrink-0">
+        {isLoggedIn && (
+          <span aria-hidden="true" className="mx-1 h-4 w-px bg-border/60" />
+        )}
+
         <button
           type="button"
           onClick={() => onOpenControlCenter("servers")}
           data-testid="desktop-titlebar-settings"
-          className={cn(
-            "inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground transition-colors",
-            !isMac && "mr-1.5"
-          )}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
           aria-label="Desktop Control Center"
           title="Desktop Control Center (Ctrl+Shift+D)"
         >
@@ -118,14 +124,14 @@ export default function DesktopTitlebar({
         </button>
 
         {!isMac && (
-          <div className="flex items-center h-full" role="group" aria-label="Window controls">
+          <div className="flex items-center gap-0.5" role="group" aria-label="Window controls">
             <button
               type="button"
               onClick={() => void bridge.window.minimize()}
               data-testid="desktop-win-minimize"
               aria-label="Minimize"
               title="Minimize"
-              className="inline-flex h-full w-11 items-center justify-center text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground transition-colors"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
             >
               <Minus className="h-3.5 w-3.5 stroke-[1.75]" />
             </button>
@@ -135,7 +141,7 @@ export default function DesktopTitlebar({
               data-testid="desktop-win-maximize"
               aria-label={isMaximized ? "Restore" : "Maximize"}
               title={isMaximized ? "Restore" : "Maximize"}
-              className="inline-flex h-full w-11 items-center justify-center text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground transition-colors"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
             >
               {isMaximized ? (
                 <Copy className="h-3 w-3 stroke-[1.75] -scale-x-100" />
@@ -149,14 +155,13 @@ export default function DesktopTitlebar({
               data-testid="desktop-win-close"
               aria-label="Close"
               title="Close"
-              className="inline-flex h-full w-11 items-center justify-center text-muted-foreground hover:bg-[#e81123] hover:text-white transition-colors"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-red-500/90 hover:text-white transition-colors"
             >
               <X className="h-3.5 w-3.5 stroke-[1.75]" />
             </button>
           </div>
         )}
       </div>
-    </header>
     </>
   );
 }

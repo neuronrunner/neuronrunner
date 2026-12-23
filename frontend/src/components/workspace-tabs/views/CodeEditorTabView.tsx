@@ -10,6 +10,7 @@ import useSandboxProjectsStore from "@/stores/sandbox-projects";
 import { toaster } from "@/components/ui/toaster";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { getDesktopBridge } from "@/lib/desktop-bridge";
 
 function getLanguageFromPath(path?: string): string {
   if (!path) return "plaintext";
@@ -69,6 +70,11 @@ export const CodeEditorTabView: React.FC<Props> = ({ tab }) => {
   const [canUndo, setCanUndo] = useState(false);
 
   const sandboxUuid = currentSandbox?.uuid;
+  const desktopBridge = getDesktopBridge();
+  const isLocalFile = Boolean(tab.fileUuid?.startsWith("local:") && desktopBridge?.localFs);
+  const localFilePath = isLocalFile
+    ? tab.fileUuid!.slice("local:".length)
+    : tab.filePath || "";
 
   const checkCanUndo = useCallback(() => {
     const model = editorRef.current?.getModel();
@@ -91,7 +97,38 @@ export const CodeEditorTabView: React.FC<Props> = ({ tab }) => {
   };
 
   useEffect(() => {
-    if (!tab.isContentLoaded && sandboxUuid && tab.fileUuid) {
+    if (!tab.isContentLoaded && isLocalFile && localFilePath && desktopBridge?.localFs) {
+      setIsLoading(true);
+      desktopBridge.localFs
+        .read(localFilePath)
+        .then((res) => {
+          if (!res.ok) {
+            toaster.create({
+              title: res.error || t("codeEditor.loadFailed"),
+              type: "error",
+            });
+            setTabContentLoaded(tab.id, "", false);
+            return;
+          }
+          if (res.isBinary) {
+            toaster.create({
+              title: "Binary file preview is not supported in the text editor.",
+              type: "info",
+            });
+          }
+          setTabContentLoaded(tab.id, res.content || "", false);
+        })
+        .catch((err) => {
+          console.error("Failed to load local file content:", err);
+          toaster.create({
+            title: t("codeEditor.loadFailed"),
+            type: "error",
+          });
+        })
+        .finally(() => {
+          setIsLoading(false);
+        });
+    } else if (!tab.isContentLoaded && sandboxUuid && tab.fileUuid) {
       setIsLoading(true);
       fetchFileContent(sandboxUuid, tab.fileUuid)
         .then((content) => {
@@ -110,7 +147,7 @@ export const CodeEditorTabView: React.FC<Props> = ({ tab }) => {
     } else if (tab.isContentLoaded) {
       setIsLoading(false);
     }
-  }, [tab.id, tab.fileUuid, tab.isContentLoaded, sandboxUuid, fetchFileContent, setTabContentLoaded]);
+  }, [tab.id, tab.fileUuid, tab.isContentLoaded, isLocalFile, localFilePath, desktopBridge, sandboxUuid, fetchFileContent, setTabContentLoaded, t]);
 
   const handleEditorChange = (value?: string) => {
     updateTabContent(tab.id, value || "");
@@ -148,8 +185,36 @@ export const CodeEditorTabView: React.FC<Props> = ({ tab }) => {
     });
   };
 
-  const handleSave = async () => {
-    if (!sandboxUuid || !tab.fileUuid || isSaving) return;
+  const handleSave = useCallback(async () => {
+    if (isSaving) return;
+    if (isLocalFile && localFilePath && desktopBridge?.localFs) {
+      setIsSaving(true);
+      try {
+        const res = await desktopBridge.localFs.write(localFilePath, tab.content || "");
+        if (res.ok) {
+          markTabSaved(tab.id);
+          toaster.create({
+            title: t("codeEditor.fileSaved"),
+            description: tab.title,
+            type: "success",
+          });
+        } else {
+          toaster.create({
+            title: res.error || t("codeEditor.saveFailed"),
+            type: "error",
+          });
+        }
+      } catch {
+        toaster.create({
+          title: t("codeEditor.saveFailed"),
+          type: "error",
+        });
+      } finally {
+        setIsSaving(false);
+      }
+      return;
+    }
+    if (!sandboxUuid || !tab.fileUuid) return;
     setIsSaving(true);
     try {
       const content = tab.content || "";
@@ -170,13 +235,26 @@ export const CodeEditorTabView: React.FC<Props> = ({ tab }) => {
     } finally {
       setIsSaving(false);
     }
-  };
+  }, [
+    isSaving,
+    isLocalFile,
+    localFilePath,
+    desktopBridge,
+    tab.content,
+    tab.id,
+    tab.title,
+    tab.fileUuid,
+    markTabSaved,
+    sandboxUuid,
+    saveFileContent,
+    t,
+  ]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        handleSave();
+        void handleSave();
       } else if (
         (e.ctrlKey || e.metaKey) &&
         e.key.toLowerCase() === "z" &&
@@ -192,7 +270,7 @@ export const CodeEditorTabView: React.FC<Props> = ({ tab }) => {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [tab.content, tab.fileUuid, sandboxUuid, checkCanUndo]);
+  }, [handleSave, checkCanUndo]);
 
   const language = getLanguageFromPath(tab.filePath || tab.title);
   const modelPath = tab.filePath

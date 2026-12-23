@@ -159,6 +159,30 @@ def _normalize_project_path(value: str) -> str:
     return "/" + "/".join(part for part in path.parts if part != "/")
 
 
+def _normalize_local_project_path(value: str) -> str:
+    """Return a clean absolute path for a local computer project."""
+    from .models import normalize_local_project_path
+
+    return normalize_local_project_path(value)
+
+
+def _local_project_unsupported_response(project):
+    if getattr(project, "runtime_kind", Sandbox.RUNTIME_KIND_CLOUD) == Sandbox.RUNTIME_KIND_LOCAL:
+        return Response(
+            {
+                "error": "This project runs on your local computer, not on a Cloud runtime.",
+                "code": "local_project_runtime",
+            },
+            status=400,
+        )
+    return None
+
+
+def _local_path_basename(value: str) -> str:
+    cleaned = (value or "").replace("\\", "/").rstrip("/")
+    return cleaned.rsplit("/", 1)[-1] or "local-project"
+
+
 def _register_cloned_project(user, source, target_path):
     """Register the completed clone without initializing Git or another runtime."""
     from sandbox.services.sandbox_service import SandboxBootstrapService
@@ -538,8 +562,24 @@ class SandboxListCreateView(generics.ListCreateAPIView):
         raw_display = (serializer.validated_data.get("display_name") or "").strip()
         repo_full_name = (serializer.validated_data.get("repo_full_name") or "").strip()
         repo_url = (serializer.validated_data.get("repo_url") or "").strip()
+        runtime_kind = str(
+            serializer.validated_data.get("runtime_kind")
+            or self.request.data.get("runtime_kind")
+            or Sandbox.RUNTIME_KIND_CLOUD
+        ).strip().lower()
+        if runtime_kind not in (Sandbox.RUNTIME_KIND_CLOUD, Sandbox.RUNTIME_KIND_LOCAL):
+            raise ApiValidationError({"runtime_kind": "runtime_kind must be 'cloud' or 'local'."})
+        is_local_env = runtime_kind == Sandbox.RUNTIME_KIND_LOCAL
+        local_machine_id = str(
+            serializer.validated_data.get("local_machine_id")
+            or self.request.data.get("local_machine_id")
+            or ""
+        ).strip()[:120]
+
         if not repo_url and repo_full_name and "/" in repo_full_name:
             repo_url = f"https://github.com/{repo_full_name.strip('/')}.git"
+        if not raw_display and is_local_env and serializer.validated_data.get("filesystem_path"):
+            raw_display = _local_path_basename(serializer.validated_data.get("filesystem_path"))[:120]
         if not raw_display and repo_full_name:
             raw_display = repo_full_name.rstrip("/").split("/")[-1][:120]
         if not raw_slug:
@@ -551,9 +591,14 @@ class SandboxListCreateView(generics.ListCreateAPIView):
                 suffix += 1
             raw_slug = candidate
         try:
-            filesystem_path = _normalize_project_path(
-                serializer.validated_data.get("filesystem_path") or f"/workspace/{raw_slug}"
-            )
+            if is_local_env:
+                filesystem_path = _normalize_local_project_path(
+                    serializer.validated_data.get("filesystem_path") or self.request.data.get("filesystem_path") or ""
+                )
+            else:
+                filesystem_path = _normalize_project_path(
+                    serializer.validated_data.get("filesystem_path") or f"/workspace/{raw_slug}"
+                )
         except ValueError as exc:
             raise ApiValidationError({"filesystem_path": str(exc)}) from exc
         if workspace.projects.filter(filesystem_path=filesystem_path).exists():
@@ -567,21 +612,27 @@ class SandboxListCreateView(generics.ListCreateAPIView):
             "slug": raw_slug,
             "display_name": raw_display or raw_slug,
             "filesystem_path": filesystem_path,
+            "runtime_kind": runtime_kind,
+            "local_machine_id": local_machine_id if is_local_env else "",
             "repo_full_name": repo_full_name,
             "repo_url": repo_url,
             "sandbox_gpu": "CPU",
             "sandbox_cpu": shared.sandbox_cpu,
             "sandbox_memory": shared.sandbox_memory,
             "idle_timeout_seconds": shared.idle_timeout_seconds,
-            "sandbox_object_id": shared.sandbox_object_id,
-            "terminal_url": shared.terminal_url,
-            "terminal_token": shared.terminal_token,
+            "sandbox_object_id": "" if is_local_env else shared.sandbox_object_id,
+            "terminal_url": "" if is_local_env else shared.terminal_url,
+            "terminal_token": "" if is_local_env else shared.terminal_token,
         }
         lazy_flag = self.request.data.get("lazy")
         is_lazy = (
-            str(lazy_flag).strip().lower() in ("1", "true", "yes")
-            if lazy_flag is not None
-            else bool(repo_full_name or repo_url)
+            True
+            if is_local_env
+            else (
+                str(lazy_flag).strip().lower() in ("1", "true", "yes")
+                if lazy_flag is not None
+                else bool(repo_full_name or repo_url)
+            )
         )
         project = Sandbox(**{**serializer.validated_data, **values})
         if not is_lazy:
@@ -601,7 +652,8 @@ class SandboxListCreateView(generics.ListCreateAPIView):
                 raise ApiValidationError({"filesystem_path": "This filesystem path is already an environment."})
             created_project = serializer.save(**values)
 
-        _init_project_suggestions_on_create(created_project)
+        if not is_local_env:
+            _init_project_suggestions_on_create(created_project)
 
 
 class SandboxDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -679,6 +731,9 @@ class SandboxRunSetupView(APIView):
         from sandbox.services.sandbox_session import get_sandbox_manager
 
         project = _get_accessible_project(request.user, sandbox_uuid)
+        local_err = _local_project_unsupported_response(project)
+        if local_err:
+            return local_err
         force = str(request.data.get("force", "true")).strip().lower() not in ("0", "false", "no")
         try:
             runtime = get_sandbox_manager().get_or_create(project)
@@ -703,6 +758,9 @@ class SandboxClearDepsCacheView(APIView):
         from sandbox.services.sandbox_session import get_sandbox_manager
 
         project = _get_accessible_project(request.user, sandbox_uuid)
+        local_err = _local_project_unsupported_response(project)
+        if local_err:
+            return local_err
         runtime = None
         has_active_runtime = bool(project.sandbox_object_id) or (
             project.workspace_id
@@ -728,6 +786,9 @@ class SandboxFileListCreateView(APIView):
 
     def get(self, request, sandbox_uuid):
         project = _get_accessible_project(request.user, sandbox_uuid)
+        local_err = _local_project_unsupported_response(project)
+        if local_err:
+            return local_err
         if not _has_running_vm(project):
             return _no_vm_response()
 
@@ -774,6 +835,9 @@ class SandboxFileListCreateView(APIView):
 
     def post(self, request, sandbox_uuid):
         project = _get_accessible_project(request.user, sandbox_uuid)
+        local_err = _local_project_unsupported_response(project)
+        if local_err:
+            return local_err
         if not _has_running_vm(project):
             if project and getattr(project, "workspace", None):
                 try:
@@ -817,11 +881,62 @@ class SandboxFileListCreateView(APIView):
         return Response({"success": True}, status=201)
 
 
+class SandboxFileDownloadView(APIView):
+    """Download a single file or a folder (as ZIP) from the workspace filesystem."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, sandbox_uuid):
+        import mimetypes
+        import re
+        from urllib.parse import quote
+        from django.http import HttpResponse
+        from sandbox.services import workspace_disk
+
+        project = _get_accessible_project(request.user, sandbox_uuid)
+        local_err = _local_project_unsupported_response(project)
+        if local_err:
+            return local_err
+        if not _has_running_vm(project):
+            return _no_vm_response()
+
+        target_path = (request.query_params.get("path") or "").strip() or (
+            project.filesystem_path or "/workspace"
+        )
+        try:
+            payload = workspace_disk.download_entry(project, target_path)
+        except ValueError as exc:
+            message = str(exc)
+            status_code = 404 if "not found" in message.lower() else 400
+            return Response({"error": message}, status=status_code)
+        except Exception as exc:
+            logger.warning("Failed to download %s from sandbox %s: %s", target_path, project.uuid, exc)
+            return Response({"error": "Could not download file or folder."}, status=503)
+
+        filename = re.sub(r'[\r\n"\\]', "_", payload["filename"] or "download")
+        ascii_name = filename.encode("ascii", "ignore").decode("ascii").strip() or "download"
+        content_type = (
+            "application/zip"
+            if payload["kind"] == "zip"
+            else (mimetypes.guess_type(filename)[0] or "application/octet-stream")
+        )
+        response = HttpResponse(payload["data"], content_type=content_type)
+        response["Content-Disposition"] = (
+            f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(filename)}'
+        )
+        response["Access-Control-Expose-Headers"] = "Content-Disposition"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
+
+
 class SandboxFileDetailView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def delete(self, request, sandbox_uuid, file_id):
         project = _get_accessible_project(request.user, sandbox_uuid)
+        local_err = _local_project_unsupported_response(project)
+        if local_err:
+            return local_err
         if not _has_running_vm(project):
             return _no_vm_response()
         import base64
@@ -888,6 +1003,9 @@ class SandboxFileUploadView(APIView):
 
     def post(self, request, sandbox_uuid):
         project = _get_accessible_project(request.user, sandbox_uuid)
+        local_err = _local_project_unsupported_response(project)
+        if local_err:
+            return local_err
         if not _has_running_vm(project):
             if project and getattr(project, "workspace", None):
                 try:
@@ -1227,6 +1345,9 @@ class SandboxFileContentView(APIView):
 
     def get(self, request, sandbox_uuid, file_id):
         project = _get_accessible_project(request.user, sandbox_uuid)
+        local_err = _local_project_unsupported_response(project)
+        if local_err:
+            return local_err
         if not _has_running_vm(project):
             return _no_vm_response()
 
@@ -1267,6 +1388,9 @@ class SandboxFileContentView(APIView):
     def put(self, request, sandbox_uuid, file_id):
         """Save edited file content directly to the workspace volume."""
         project = _get_accessible_project(request.user, sandbox_uuid)
+        local_err = _local_project_unsupported_response(project)
+        if local_err:
+            return local_err
         if not _has_running_vm(project):
             return _no_vm_response()
 
@@ -1394,11 +1518,22 @@ class SandboxAgentToolsView(APIView):
             else:
                 from sandbox.services.sandbox_service import SandboxBootstrapService
                 workspace = SandboxBootstrapService.ensure_personal_workspace(request.user)
+            runtime_kind = str(data.get("runtime_kind") or Sandbox.RUNTIME_KIND_CLOUD).strip().lower()
+            if runtime_kind not in (Sandbox.RUNTIME_KIND_CLOUD, Sandbox.RUNTIME_KIND_LOCAL):
+                return Response({"error": "runtime_kind must be 'cloud' or 'local'."}, status=400)
+            is_local_env = runtime_kind == Sandbox.RUNTIME_KIND_LOCAL
+            local_machine_id = str(data.get("local_machine_id") or "").strip()[:120]
             try:
-                filesystem_path = _normalize_project_path(data.get("filesystem_path", ""))
+                if is_local_env:
+                    filesystem_path = _normalize_local_project_path(data.get("filesystem_path", ""))
+                else:
+                    filesystem_path = _normalize_project_path(data.get("filesystem_path", ""))
             except ValueError as exc:
                 return Response({"error": str(exc)}, status=400)
-            if Sandbox.objects.filter(workspace=workspace, filesystem_path=filesystem_path).exists():
+            existing_env = Sandbox.objects.filter(workspace=workspace, filesystem_path=filesystem_path).first()
+            if existing_env:
+                if is_local_env and existing_env.runtime_kind == Sandbox.RUNTIME_KIND_LOCAL:
+                    return Response(SandboxSerializer(existing_env).data, status=200)
                 return Response({"error": "This filesystem path is already a project."}, status=400)
 
             # Runtime resources are workspace-wide. A project never allocates its own
@@ -1410,7 +1545,11 @@ class SandboxAgentToolsView(APIView):
 
             display_name = (data.get("display_name") or "").strip()
             if not display_name:
-                display_name = PurePosixPath(filesystem_path).name
+                display_name = (
+                    _local_path_basename(filesystem_path)[:120]
+                    if is_local_env
+                    else PurePosixPath(filesystem_path).name
+                )
 
             slug_base = slugify(data.get("slug") or display_name)[:50] or "project"
             candidate = slug_base
@@ -1428,7 +1567,15 @@ class SandboxAgentToolsView(APIView):
             setup_script = data.get("setup_script") or ""
             maintenance_script = data.get("maintenance_script") or ""
             usage_guide = data.get("usage_guide") or ""
-            lazy = bool(data.get("lazy")) or bool(repo_full_name or repo_url) or data.get("source") in ("github", "gitlab")
+            lazy = (
+                True
+                if is_local_env
+                else (
+                    bool(data.get("lazy"))
+                    or bool(repo_full_name or repo_url)
+                    or data.get("source") in ("github", "gitlab")
+                )
+            )
 
             sandbox = Sandbox(
                 user=request.user,
@@ -1437,6 +1584,8 @@ class SandboxAgentToolsView(APIView):
                 display_name=display_name,
                 description=data.get("description", ""),
                 filesystem_path=filesystem_path,
+                runtime_kind=runtime_kind,
+                local_machine_id=local_machine_id if is_local_env else "",
                 repo_full_name=repo_full_name,
                 repo_url=repo_url,
                 default_branch=default_branch,
@@ -1448,10 +1597,14 @@ class SandboxAgentToolsView(APIView):
                 sandbox_cpu=sandbox_cpu,
                 sandbox_memory=sandbox_memory,
                 idle_timeout_seconds=idle_timeout,
-                r2_workspace_prefix=f"sandboxes/workspace-{workspace.storage_key}/{filesystem_path.removeprefix('/workspace/').strip('/')}/",
-                sandbox_object_id=shared.sandbox_object_id if shared else "",
-                terminal_url=shared.terminal_url if shared else "",
-                terminal_token=shared.terminal_token if shared else "",
+                r2_workspace_prefix=(
+                    ""
+                    if is_local_env
+                    else f"sandboxes/workspace-{workspace.storage_key}/{filesystem_path.removeprefix('/workspace/').strip('/')}/"
+                ),
+                sandbox_object_id="" if is_local_env else (shared.sandbox_object_id if shared else ""),
+                terminal_url="" if is_local_env else (shared.terminal_url if shared else ""),
+                terminal_token="" if is_local_env else (shared.terminal_token if shared else ""),
                 sandbox_last_active_at=timezone.now(),
                 is_favorite=False,
             )
@@ -1482,11 +1635,15 @@ class SandboxAgentToolsView(APIView):
                     return Response({"error": str(exc)}, status=503)
             with transaction.atomic():
                 Workspace.objects.select_for_update().get(pk=workspace.pk)
-                if Sandbox.objects.filter(workspace=workspace, filesystem_path=filesystem_path).exists():
+                existing_locked = Sandbox.objects.filter(workspace=workspace, filesystem_path=filesystem_path).first()
+                if existing_locked:
+                    if is_local_env and existing_locked.runtime_kind == Sandbox.RUNTIME_KIND_LOCAL:
+                        return Response(SandboxSerializer(existing_locked).data, status=200)
                     return Response({"error": "This filesystem path is already a project."}, status=400)
                 sandbox.save()
 
-            _init_project_suggestions_on_create(sandbox)
+            if not is_local_env:
+                _init_project_suggestions_on_create(sandbox)
             return Response(SandboxSerializer(sandbox).data, status=201)
 
         return Response({"error": "Unknown action. Use 'pick' or 'create'."}, status=400)
@@ -1522,6 +1679,9 @@ class SandboxStartView(APIView):
     def post(self, request, sandbox_uuid):
         from sandbox.services.sandbox_session import get_sandbox_manager
         sandbox = _get_accessible_project(request.user, sandbox_uuid)
+        local_err = _local_project_unsupported_response(sandbox)
+        if local_err:
+            return local_err
         manager = get_sandbox_manager()
 
         timezone_str = request.data.get("timezone")
@@ -1543,6 +1703,9 @@ class SandboxPingView(APIView):
     def post(self, request, sandbox_uuid):
         from sandbox.services.sandbox_session import get_sandbox_manager
         sandbox = _get_accessible_project(request.user, sandbox_uuid)
+        local_err = _local_project_unsupported_response(sandbox)
+        if local_err:
+            return local_err
         manager = get_sandbox_manager()
         status = manager.update_activity(str(sandbox.uuid))
         if not isinstance(status, dict):
@@ -1828,6 +1991,9 @@ class SandboxTerminalTicketView(APIView):
         from .ws_security import can_access_sandbox, issue_ticket, TICKET_TTL
 
         project = _get_accessible_project(request.user, sandbox_uuid)
+        local_err = _local_project_unsupported_response(project)
+        if local_err:
+            return local_err
         if not can_access_sandbox(request.user, project):
             return Response({"error": "Workspace access required."}, status=403)
         if project.workspace_id:

@@ -9,6 +9,7 @@ import type {
   DesktopNotificationPayload,
   SSHServerProfile,
   ServerProfile,
+  LocalAgentTarget,
   StartLocalAgentRunInput,
 } from "../../shared/bridge-types";
 import type { ProfileStore } from "../profiles/profile-store";
@@ -18,6 +19,9 @@ import type { PortForwardManager } from "../tunnel/port-forwarder";
 import type { SSHManager } from "../ssh/ssh-manager";
 import type { LocalDockerRuntime } from "../local-runtime/docker-runtime";
 import type { LocalAgentManager } from "../local-agent/local-agent-manager";
+import type { LocalWorkspaceFs } from "../local-workspace/local-fs";
+import type { LocalWorkspaceGit } from "../local-workspace/local-git";
+import type { LocalTerminalManager } from "../local-workspace/local-terminal";
 import type { CloudSyncManager } from "../sync/sync-outbox";
 import type { NotificationManager } from "../integrations/notifications";
 import type { AppUpdaterManager } from "../integrations/updater";
@@ -32,6 +36,9 @@ export interface IPCServices {
   ssh: SSHManager;
   localRuntime: LocalDockerRuntime;
   localAgent: LocalAgentManager;
+  localFs: LocalWorkspaceFs;
+  localGit: LocalWorkspaceGit;
+  localTerminal: LocalTerminalManager;
   cloudSync: CloudSyncManager;
   notifications: NotificationManager;
   updater: AppUpdaterManager;
@@ -318,7 +325,9 @@ export function registerIpcHandlers(services: IPCServices): void {
   });
 
   // ─── Local Agent & On-Demand Cloud Sync ────────────────────────────────
-  ipcMain.handle("nr:localAgent:getCapabilities", () => services.localAgent.getCapabilities());
+  ipcMain.handle("nr:localAgent:getCapabilities", (_event, target?: LocalAgentTarget | null) =>
+    services.localAgent.getCapabilities(target),
+  );
   ipcMain.handle("nr:localAgent:startRun", (_event, input: StartLocalAgentRunInput) => {
     return services.localAgent.startRun(input);
   });
@@ -331,6 +340,127 @@ export function registerIpcHandlers(services: IPCServices): void {
     return services.cloudSync.setEnabled(Boolean(enabled));
   });
   ipcMain.handle("nr:localAgent:flushSync", () => services.cloudSync.flush());
+
+  // ─── Local Computer Filesystem, Git & Terminal ─────────────────────────
+  ipcMain.handle("nr:localFs:list", (_event, rootPath?: string | null) =>
+    services.localFs.list(rootPath),
+  );
+  ipcMain.handle("nr:localFs:read", (_event, filePath: string) =>
+    services.localFs.read(filePath),
+  );
+  ipcMain.handle("nr:localFs:readBase64", (_event, filePath: string) =>
+    services.localFs.readBase64(filePath),
+  );
+  ipcMain.handle("nr:localFs:write", (_event, filePath: string, content: string) =>
+    services.localFs.write(filePath, content),
+  );
+  ipcMain.handle("nr:localFs:writeBase64", (_event, filePath: string, base64: string) =>
+    services.localFs.writeBase64(filePath, base64),
+  );
+  ipcMain.handle("nr:localFs:create", (_event, targetPath: string, isDirectory: boolean) =>
+    services.localFs.create(targetPath, Boolean(isDirectory)),
+  );
+  ipcMain.handle("nr:localFs:rename", (_event, oldPath: string, newPath: string) =>
+    services.localFs.rename(oldPath, newPath),
+  );
+  ipcMain.handle("nr:localFs:remove", (_event, targetPath: string) =>
+    services.localFs.remove(targetPath),
+  );
+  ipcMain.handle("nr:localFs:reveal", (_event, targetPath: string) => {
+    try {
+      const resolved = path.resolve(String(targetPath || ""));
+      if (!resolved || !fs.existsSync(resolved)) {
+        return { ok: false, error: "File or folder does not exist." };
+      }
+      shell.showItemInFolder(resolved);
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || "Could not reveal item in file manager." };
+    }
+  });
+
+  ipcMain.handle("nr:localGit:call", async (_event, endpoint: string, params: Record<string, unknown> = {}) => {
+    try {
+      const repoPath = String(params.path || "");
+      let data: unknown;
+      switch (endpoint) {
+        case "git/repositories":
+          data = await services.localGit.discoverRepositories(repoPath || undefined);
+          break;
+        case "git/repository":
+          data = await services.localGit.getStatus(repoPath);
+          break;
+        case "git/history":
+          data = await services.localGit.getHistory(
+            repoPath,
+            String(params.head || "HEAD"),
+            Number(params.offset || 0),
+          );
+          break;
+        case "git/file-diff":
+          data = await services.localGit.getFileDiff(
+            repoPath,
+            String(params.file || ""),
+            (params.mode as "all" | "staged" | "unstaged") || "all",
+          );
+          break;
+        case "git/stage":
+          data = await services.localGit.stage(repoPath, {
+            files: Array.isArray(params.files) ? (params.files as string[]) : undefined,
+            all: Boolean(params.all),
+          });
+          break;
+        case "git/unstage":
+          data = await services.localGit.unstage(repoPath, {
+            files: Array.isArray(params.files) ? (params.files as string[]) : undefined,
+            all: Boolean(params.all),
+          });
+          break;
+        case "git/commit":
+          data = await services.localGit.commit(repoPath, {
+            message: String(params.message || ""),
+            staged_only: Boolean(params.staged_only),
+          });
+          break;
+        case "git/switch":
+          data = await services.localGit.switchBranch(repoPath, {
+            branch: String(params.branch || ""),
+            create: Boolean(params.create),
+          });
+          break;
+        case "git/push":
+          data = await services.localGit.push(repoPath);
+          break;
+        case "git/pull":
+          data = await services.localGit.pull(repoPath);
+          break;
+        default:
+          return { ok: false, error: `Unsupported local Git action: ${endpoint}` };
+      }
+      return { ok: true, data };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.message || "Local Git operation failed.",
+        code: typeof err?.code === "string" ? err.code : undefined,
+      };
+    }
+  });
+
+  ipcMain.handle(
+    "nr:localTerm:create",
+    (_event, input: { sessionId: string; cwd?: string | null; cols?: number; rows?: number }) =>
+      services.localTerminal.create(input),
+  );
+  ipcMain.handle("nr:localTerm:write", (_event, sessionId: string, data: string) =>
+    services.localTerminal.write(sessionId, data),
+  );
+  ipcMain.handle("nr:localTerm:resize", (_event, sessionId: string, cols: number, rows: number) =>
+    services.localTerminal.resize(sessionId, cols, rows),
+  );
+  ipcMain.handle("nr:localTerm:close", (_event, sessionId: string) =>
+    services.localTerminal.close(sessionId),
+  );
 
   // ─── Auto-Updater (electron-updater) ───────────────────────────────────
   ipcMain.handle("nr:updater:getStatus", () => services.updater.getStatus());

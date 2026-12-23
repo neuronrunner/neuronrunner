@@ -22,10 +22,18 @@ export interface ExtensionToolbarActionSpec {
   onClick: () => void;
 }
 
+export interface SidebarMachineSwitcherProps {
+  showAllMachines: boolean;
+  onShowAllMachinesChange: (showAll: boolean) => void;
+  projectCountsByMachine: Record<string, number>;
+  totalProjectsCount: number;
+  onCreateProject: () => void;
+}
+
 export interface ExtensionRuntimeBridge {
   getSelectedRuntimeUuid: () => string | null;
   getRequestHeaders: (workspaceUuid: string) => Record<string, string>;
-  fetchRuntimes: (workspaceUuid?: string) => Promise<void>;
+  fetchRuntimes: (workspaceUuid?: string, force?: boolean) => Promise<void>;
   resolveProjectRuntimeLabel: (project: { vm_uuid?: string | null }) => string | null;
   onToolEvent: (toolName: string) => void;
   useRuntimeList: () => { items: Array<{ uuid: string; name?: string; status?: string }>; selectedUuid: string | null };
@@ -43,6 +51,7 @@ export interface NeuronRunnerFrontendExtension {
   NavigationEffects: React.ComponentType;
   settingsTabs: ExtensionSettingsTabSpec[];
   WorkspaceToolbarLeading: React.ComponentType;
+  SidebarMachineSwitcher?: React.ComponentType<SidebarMachineSwitcherProps>;
   getWorkspaceToolbarActions: (helpers: { openDesktopTab?: () => void }) => ExtensionToolbarActionSpec[];
   DesktopTabPanel: React.ComponentType<{ sandboxUuid?: string | null }>;
   SidebarPlanBadge: React.ComponentType<{ workspace: unknown; isLoading?: boolean }>;

@@ -8,6 +8,11 @@ import { parsePreviewAddress, previewError, RESERVED_WORKSPACE_PORTS } from "@/l
 import useSandboxProjectsStore from "@/stores/sandbox-projects";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import {
+  LOCAL_AGENT_TARGET_CHANGED_EVENT,
+  getActiveLocalAgentTarget,
+} from "@/lib/request-stream";
+import type { LocalAgentTarget } from "@/lib/desktop-bridge-types";
 
 type Page = { address: string; url: string; workspacePort?: number };
 
@@ -20,6 +25,21 @@ export function BrowserTabView({ isActive = true }: { isActive?: boolean }) {
     { port: 8080, name: t("browserView.shortcuts.localServerName"), description: t("browserView.shortcuts.localServerDesc") },
   ];
   const workspaceUuid = useSandboxProjectsStore(state => state.workspaceSandbox?.uuid);
+  const [activeLocalTarget, setLocalTargetState] = useState<LocalAgentTarget | null>(() =>
+    typeof getActiveLocalAgentTarget === "function" ? getActiveLocalAgentTarget() : null,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTargetChanged = () =>
+      setLocalTargetState(
+        typeof getActiveLocalAgentTarget === "function" ? getActiveLocalAgentTarget() : null,
+      );
+    window.addEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+    return () => window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+  }, []);
+  const isLocalComputer = Boolean(
+    activeLocalTarget && (activeLocalTarget.kind === "local" || activeLocalTarget.kind === "folder"),
+  );
   const [address, setAddress] = useState("http://localhost:3000");
   const [history, setHistory] = useState<Page[]>([]);
   const [index, setIndex] = useState(-1);
@@ -46,7 +66,7 @@ export function BrowserTabView({ isActive = true }: { isActive?: boolean }) {
   useEffect(() => () => { navigation.current += 1; discovery.current += 1; }, []);
 
   useEffect(() => {
-    if (!isActive || !page?.workspacePort || !workspaceUuid) return;
+    if (isLocalComputer || !isActive || !page?.workspacePort || !workspaceUuid) return;
     const ping = () => {
       if (document.visibilityState === "visible") {
         void authedAxios.post(`${API_BASE}/sandbox/sandboxes/${workspaceUuid}/ping/`).catch(() => {});
@@ -71,9 +91,14 @@ export function BrowserTabView({ isActive = true }: { isActive?: boolean }) {
       const target = parsePreviewAddress(nextAddress);
       let nextPage: Page;
       if (target.kind === "workspace") {
-        if (!workspaceUuid) throw new Error(t("browserView.selectWorkspaceBeforeLocalhost"));
-        const { data } = await authedAxios.post(`${API_BASE}/sandbox/sandboxes/${workspaceUuid}/port-preview/`, { port: target.port, path: target.path });
-        nextPage = { address: `http://localhost:${target.port}${target.path}`, url: data.url, workspacePort: target.port };
+        if (isLocalComputer) {
+          const localUrl = `http://localhost:${target.port}${target.path}`;
+          nextPage = { address: localUrl, url: localUrl, workspacePort: target.port };
+        } else {
+          if (!workspaceUuid) throw new Error(t("browserView.selectWorkspaceBeforeLocalhost"));
+          const { data } = await authedAxios.post(`${API_BASE}/sandbox/sandboxes/${workspaceUuid}/port-preview/`, { port: target.port, path: target.path });
+          nextPage = { address: `http://localhost:${target.port}${target.path}`, url: data.url, workspacePort: target.port };
+        }
       } else {
         const origin = new URL(target.url).origin;
         if ([window.location.origin, new URL(API_BASE || window.location.origin, window.location.origin).origin].includes(origin)) {
@@ -92,7 +117,7 @@ export function BrowserTabView({ isActive = true }: { isActive?: boolean }) {
   };
 
   const discoverPorts = useCallback(async () => {
-    if (!workspaceUuid) return;
+    if (isLocalComputer || !workspaceUuid) return;
     const attempt = ++discovery.current;
     const workspace = workspaceUuid;
     setError(""); setDiscovering(true);

@@ -512,15 +512,15 @@
   "projects": {
     "selector": {
       "chooseProjectAria": "Choisir un projet : {{name}}",
-      "noProject": "Aucun environnement",
+      "noProject": "Aucun projet",
       "backToProjects": "Retour aux projets",
-      "searchPlaceholder": "Trouver un projet…",
+      "searchPlaceholder": "Rechercher un projet…",
       "searchAria": "Rechercher des projets",
-      "removeProjectAria": "Retirer le projet {{name}}",
+      "removeProjectAria": "Supprimer le projet {{name}}",
       "loadingProjects": "Chargement des projets…",
       "noMatchingProjects": "Aucun projet correspondant",
-      "noProjectsYet": "Aucun environnement",
-      "newProject": "Nouvel environnement",
+      "noProjectsYet": "Aucun projet pour le moment",
+      "newProject": "Nouveau projet vide",
       "cloneFromGithub": "Cloner depuis GitHub"
     },
     "create": {
@@ -529,9 +529,9 @@
       "workspaceChangedError": "L'espace de travail a changé. Rouvrez le formulaire de projet.",
       "clonedReloadError": "Le dépôt a été cloné. Rechargez les projets pour l'ouvrir.",
       "createFailed": "Le projet n'a pas pu être créé. Réessayez.",
-      "toastImported": "Dépôt importé",
+      "toastImported": "Projet créé",
       "toastCreated": "Projet créé",
-      "title": "Nouvel environnement",
+      "title": "Nouveau projet",
       "description": "Choisissez un nouveau dossier, un dépôt existant ou GitHub.",
       "backToRepositories": "Retour aux dépôts",
       "sourceAria": "Source du projet",
@@ -575,7 +575,7 @@
     "edit": {
       "updateFailed": "Le projet n'a pas pu être mis à jour.",
       "toastUpdated": "Projet mis à jour",
-      "title": "Paramètres de l'environnement",
+      "title": "Paramètres du projet",
       "description": "Mettez à jour le nom et la description du projet.",
       "nameLabel": "Nom",
       "descriptionLabel": "Description",
@@ -612,10 +612,10 @@
     },
     "remove": {
       "removeFailed": "Le projet n'a pas pu être retiré.",
-      "toastRemoved": "Projet retiré",
+      "toastRemoved": "Projet supprimé",
       "title": "Retirer {{name}} ?",
       "description": "Le projet sera retiré de cet espace de travail. Les fichiers dans <path>{{path}}</path> seront conservés.",
-      "removeButton": "Retirer le projet"
+      "removeButton": "Supprimer le projet"
     },
     "branchPicker": {
       "startVmFailedTitle": "Échec du démarrage de la machine",

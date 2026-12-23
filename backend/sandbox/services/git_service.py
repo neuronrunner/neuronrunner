@@ -35,10 +35,11 @@ EXCLUDED_DIFF_PATHS = (
 )
 
 # Hardened git config flags applied on every container git invocation.
+# Note: never pass `-c diff.external=` (empty value makes git try to exec "" and fail);
+# external diff drivers are disabled via `--no-ext-diff --no-textconv` on diff commands.
 SAFE_GIT_CONFIG_ARGS: tuple[str, ...] = (
     "-c", "core.hooksPath=/dev/null",
     "-c", "core.fsmonitor=false",
-    "-c", "diff.external=",
     "-c", "protocol.ext.allow=never",
     "-c", "safe.directory=*",
 )
@@ -523,7 +524,7 @@ class SandboxGitService:
             numstat_rc, numstat_stdout, _ = cls._exec_git(
                 runtime,
                 container_cwd,
-                ["diff", "--numstat", *ref_args, "--", ".", *exclude],
+                ["diff", "--no-ext-diff", "--no-textconv", "--numstat", *ref_args, "--", ".", *exclude],
                 check=False,
             )
             numstat_output = numstat_stdout if numstat_rc == 0 else ""
@@ -546,7 +547,7 @@ class SandboxGitService:
                 raw_diff, diff_truncated = cls._exec_git_limited(
                     runtime,
                     container_cwd,
-                    ["diff", "--no-color", *ref_args, "--", ".", *exclude],
+                    ["diff", "--no-ext-diff", "--no-textconv", "--no-color", *ref_args, "--", ".", *exclude],
                     MAX_DIFF_BYTES,
                 )
 

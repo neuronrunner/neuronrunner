@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   LuArrowLeft,
@@ -25,6 +25,16 @@ import useSandboxProjectsStore, { type IProject } from "@/stores/sandbox-project
 import useWorkspacesStore from "@/stores/workspaces";
 import useChatStore from "@/stores/chat";
 import { useChatBranchStore } from "@/stores/chat-branch";
+import {
+  LOCAL_AGENT_TARGET_CHANGED_EVENT,
+  LOCAL_PROJECTS_CHANGED_EVENT,
+  getActiveLocalAgentTarget,
+  getLocalComputerProjects,
+  removeLocalComputerProject,
+  setActiveLocalAgentTarget,
+} from "@/lib/request-stream";
+import { getDesktopBridge } from "@/lib/desktop-bridge";
+import type { LocalAgentTarget, LocalComputerProject } from "@/lib/desktop-bridge-types";
 
 export default function ChatProjectSelector() {
   const { t } = useTranslation("workspace");
@@ -40,14 +50,42 @@ export default function ChatProjectSelector() {
   const [removeTarget, setRemoveTarget] = useState<IProject | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState<"new" | "folder" | "repo">("repo");
+  const [activeLocalTarget, setLocalTargetState] = useState<LocalAgentTarget | null>(() =>
+    getActiveLocalAgentTarget(),
+  );
+  const [localFallbackFolders, setLocalFallbackFolders] = useState<LocalComputerProject[]>(() =>
+    getLocalComputerProjects(),
+  );
   const searchRef = useRef<HTMLInputElement>(null);
 
-  const selected = current?.workspace_uuid === workspaceUuid ? current : null;
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTargetChanged = () => setLocalTargetState(getActiveLocalAgentTarget());
+    const onProjectsChanged = () => setLocalFallbackFolders(getLocalComputerProjects());
+    window.addEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+    window.addEventListener(LOCAL_PROJECTS_CHANGED_EVENT, onProjectsChanged);
+    return () => {
+      window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+      window.removeEventListener(LOCAL_PROJECTS_CHANGED_EVENT, onProjectsChanged);
+    };
+  }, []);
+
+  const isLocalComputer =
+    activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder";
+
+  const selected =
+    current?.workspace_uuid === workspaceUuid &&
+    (isLocalComputer ? current.runtime_kind === "local" : current.runtime_kind !== "local")
+      ? current
+      : null;
   const target = pending?.workspace_uuid === workspaceUuid ? pending : null;
   const filesystemUuid = filesystem?.workspace_uuid === workspaceUuid ? filesystem.uuid : undefined;
   const query = search.trim().toLocaleLowerCase();
   const visibleProjects = projects
     .filter(project => project.workspace_uuid === workspaceUuid)
+    .filter(project =>
+      isLocalComputer ? project.runtime_kind === "local" : project.runtime_kind !== "local",
+    )
     .filter(project =>
       `${project.display_name} ${project.repo_full_name || ""} ${project.filesystem_path}`
         .toLocaleLowerCase()
@@ -55,14 +93,68 @@ export default function ChatProjectSelector() {
     )
     .sort((a, b) => Number(b.is_favorite) - Number(a.is_favorite) || a.display_name.localeCompare(b.display_name));
 
+  const backendLocalPaths = new Set(
+    projects
+      .filter(p => p.workspace_uuid === workspaceUuid && p.runtime_kind === "local")
+      .map(p => p.filesystem_path),
+  );
+  const visibleFallbackFolders = isLocalComputer
+    ? localFallbackFolders
+        .filter(lp => !backendLocalPaths.has(lp.path))
+        .filter(lp => `${lp.name} ${lp.path}`.toLocaleLowerCase().includes(query))
+    : [];
+
+  const activeFallbackFolder: LocalComputerProject | null =
+    isLocalComputer && !selected && activeLocalTarget?.folderPath
+      ? localFallbackFolders.find(lp => lp.path === activeLocalTarget.folderPath) || {
+          id: activeLocalTarget.folderPath,
+          name:
+            activeLocalTarget.folderPath.replace(/\\/g, "/").split("/").filter(Boolean).pop() ||
+            activeLocalTarget.folderPath,
+          path: activeLocalTarget.folderPath,
+        }
+      : null;
+
+  const hasSelection = Boolean(selected || activeFallbackFolder);
+  const triggerDisplayName =
+    selected?.display_name || activeFallbackFolder?.name || t("projects.selector.noProject");
+
   const select = (project: IProject | null) => {
     const active = useWorkspacesStore.getState();
     if (workspaceUuid !== (active.currentWorkspace?.uuid || active.currentWorkspaceUuid)) return;
     const chosen = useChatBranchStore.getState().pending;
     if (chosen && chosen.project !== project?.uuid) useChatBranchStore.getState().setPending(null);
     useSandboxProjectsStore.setState({ currentSandbox: project });
-    if (project) void useSandboxProjectsStore.getState().pickSandbox(project.uuid);
+    if (project) {
+      if (project.runtime_kind === "local") {
+        setActiveLocalAgentTarget({
+          kind: "local",
+          label: "This Computer",
+          folderPath: project.filesystem_path,
+        });
+      } else {
+        void useSandboxProjectsStore.getState().pickSandbox(project.uuid);
+      }
+    } else if (isLocalComputer) {
+      setActiveLocalAgentTarget({
+        kind: "local",
+        label: "This Computer",
+        folderPath: undefined,
+      });
+    }
     useChatStore.getState().setChatMode(project ? "code" : "chat");
+    setOpen(false);
+    setPending(null);
+  };
+
+  const selectFallbackFolder = (folder: LocalComputerProject) => {
+    useSandboxProjectsStore.setState({ currentSandbox: null });
+    setActiveLocalAgentTarget({
+      kind: "local",
+      label: "This Computer",
+      folderPath: folder.path,
+    });
+    useChatStore.getState().setChatMode("code");
     setOpen(false);
     setPending(null);
   };
@@ -93,16 +185,21 @@ export default function ChatProjectSelector() {
           <PopoverTrigger asChild>
             <button
               type="button"
-              aria-label={t("projects.selector.chooseProjectAria", { name: selected?.display_name || t("projects.selector.noProject") })}
-              title={selected?.repo_full_name || selected?.filesystem_path}
+              aria-label={t("projects.selector.chooseProjectAria", { name: triggerDisplayName })}
+              title={selected?.repo_full_name || selected?.filesystem_path || activeFallbackFolder?.path}
               className="flex h-9 max-w-64 items-center gap-2 rounded-lg bg-transparent px-2.5 text-sm font-medium outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
             >
-              {selected ? (
-                <LuFolderCode className="h-4 w-4 shrink-0 text-muted-foreground" />
+              {hasSelection ? (
+                <LuFolderCode
+                  className={cn(
+                    "h-4 w-4 shrink-0",
+                    isLocalComputer ? "text-emerald-500" : "text-muted-foreground",
+                  )}
+                />
               ) : (
                 <LuMessageSquare className="h-4 w-4 shrink-0 text-muted-foreground" />
               )}
-              <span className="truncate">{selected?.display_name || t("projects.selector.noProject")}</span>
+              <span className="truncate">{triggerDisplayName}</span>
               {selectedDot && <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", selectedDot)} />}
               <LuChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             </button>
@@ -158,13 +255,13 @@ export default function ChatProjectSelector() {
                 <div className="p-1">
                   <button
                     type="button"
-                    aria-pressed={!selected}
+                    aria-pressed={!hasSelection}
                     onClick={() => select(null)}
                     className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
                   >
                     <LuMessageSquare className="h-4 w-4 text-muted-foreground" />
                     <span className="flex-1">{t("projects.selector.noProject")}</span>
-                    {!selected && <LuCheck className="h-4 w-4" />}
+                    {!hasSelection && <LuCheck className="h-4 w-4" />}
                   </button>
                 </div>
                 <div className="max-h-60 overflow-y-auto overscroll-contain px-1 pb-1">
@@ -211,7 +308,43 @@ export default function ChatProjectSelector() {
                       </div>
                     );
                   })}
-                  {!visibleProjects.length && (
+                  {visibleFallbackFolders.map(folder => {
+                    const isSelected = activeFallbackFolder?.path === folder.path;
+                    return (
+                      <div key={folder.id} className="flex items-center rounded-md hover:bg-muted">
+                        <button
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => selectFallbackFolder(folder)}
+                          className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left"
+                        >
+                          <LuFolderCode
+                            className={cn(
+                              "h-4 w-4 shrink-0",
+                              isSelected ? "text-emerald-500" : "text-muted-foreground",
+                            )}
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium">{folder.name}</span>
+                            <span className="block truncate font-mono text-xs text-muted-foreground">
+                              {folder.path}
+                            </span>
+                          </span>
+                          {isSelected && <LuCheck className="h-4 w-4 shrink-0 text-emerald-500" />}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${folder.name}`}
+                          title="Remove folder from list"
+                          onClick={() => removeLocalComputerProject(folder.path)}
+                          className="mr-1 shrink-0 rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                        >
+                          <LuTrash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {!visibleProjects.length && !visibleFallbackFolders.length && (
                     <p role="status" className="px-3 py-5 text-center text-sm text-muted-foreground">
                       {loading
                         ? t("projects.selector.loadingProjects")
@@ -222,22 +355,45 @@ export default function ChatProjectSelector() {
                   )}
                 </div>
                 <div className="border-t bg-muted/15 p-1">
-                  <button
-                    type="button"
-                    onClick={() => create("repo")}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
-                  >
-                    <LuGithub className="h-4 w-4 text-muted-foreground" />
-                    {t("projects.selector.cloneFromGithub")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => create("new")}
-                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
-                  >
-                    <LuFolderPlus className="h-4 w-4 text-muted-foreground" />
-                    {t("projects.selector.newProject")}
-                  </button>
+                  {isLocalComputer ? (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const bridge = getDesktopBridge();
+                        if (!bridge) return;
+                        const picked = await bridge.localRuntime.pickFolder();
+                        if (picked.ok && picked.path) {
+                          setOpen(false);
+                          await useSandboxProjectsStore
+                            .getState()
+                            .createLocalEnvironment(picked.path, workspaceUuid || undefined);
+                        }
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
+                    >
+                      <LuFolderPlus className="h-4 w-4 text-emerald-500" />
+                      Add Local Folder
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => create("repo")}
+                        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
+                      >
+                        <LuGithub className="h-4 w-4 text-muted-foreground" />
+                        {t("projects.selector.cloneFromGithub")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => create("new")}
+                        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
+                      >
+                        <LuFolderPlus className="h-4 w-4 text-muted-foreground" />
+                        {t("projects.selector.newProject")}
+                      </button>
+                    </>
+                  )}
                 </div>
               </>
             )}
@@ -245,13 +401,17 @@ export default function ChatProjectSelector() {
         </Popover>
         {selected && (
           <>
-            <span className="h-4 w-px bg-border/60" />
-            <ProjectBranchPicker
-              key={selected.uuid}
-              uuid={filesystemUuid || selected.uuid}
-              path={selected.filesystem_path}
-              project={selected}
-            />
+            {selected.runtime_kind !== "local" && (
+              <>
+                <span className="h-4 w-px bg-border/60" />
+                <ProjectBranchPicker
+                  key={selected.uuid}
+                  uuid={filesystemUuid || selected.uuid}
+                  path={selected.filesystem_path}
+                  project={selected}
+                />
+              </>
+            )}
             <button
               type="button"
               aria-label={t("projects.edit.title")}

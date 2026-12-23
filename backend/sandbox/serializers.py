@@ -194,6 +194,8 @@ class SandboxSerializer(serializers.ModelSerializer):
             "description",
             "workspace_uuid",
             "vm_uuid",
+            "runtime_kind",
+            "local_machine_id",
             "filesystem_path",
             "usage_guide",
             "repo_full_name",
@@ -261,14 +263,27 @@ class SandboxSerializer(serializers.ModelSerializer):
 
     def validate_filesystem_path(self, value):
         from pathlib import PurePosixPath
+        from .models import normalize_local_project_path
 
         raw = (value or "").strip()
         if not raw:
             return ""
-        path = PurePosixPath(raw)
-        if not raw.startswith("/workspace/") or ".." in path.parts:
-            raise serializers.ValidationError("Path must be inside /workspace.")
-        normalized = "/" + "/".join(part for part in path.parts if part != "/")
+        raw_runtime_kind = (
+            self.initial_data.get("runtime_kind")
+            if isinstance(getattr(self, "initial_data", None), dict)
+            else None
+        ) or (self.instance.runtime_kind if self.instance else Sandbox.RUNTIME_KIND_CLOUD)
+        is_local = str(raw_runtime_kind).strip().lower() == Sandbox.RUNTIME_KIND_LOCAL
+        if is_local:
+            try:
+                normalized = normalize_local_project_path(raw)
+            except ValueError as exc:
+                raise serializers.ValidationError(str(exc)) from exc
+        else:
+            path = PurePosixPath(raw)
+            if not raw.startswith("/workspace/") or ".." in path.parts:
+                raise serializers.ValidationError("Path must be inside /workspace.")
+            normalized = "/" + "/".join(part for part in path.parts if part != "/")
         user = self.context["request"].user
         workspace_id = self.instance.workspace_id if self.instance else self.initial_data.get("workspace_uuid")
         queryset = Sandbox.objects.filter(filesystem_path=normalized)

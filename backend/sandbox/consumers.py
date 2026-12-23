@@ -77,6 +77,15 @@ class TerminalConsumer(AsyncWebsocketConsumer):
         # Automatic reconnects send resume=0: they may attach to a running runtime but never start a stopped one,
         # or a terminal that lost its VM to the idle stop would wake it again forever.
         self.resume = (params.get("resume") or ["1"])[0] != "0"
+        raw_cwd = (params.get("cwd") or [""])[0].strip().rstrip("/")
+        self.requested_cwd = (
+            raw_cwd
+            if (
+                (raw_cwd == "/workspace" or (raw_cwd.startswith("/workspace/") and ".." not in raw_cwd.split("/")))
+                and not any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_cwd)
+            )
+            else ""
+        )
         if "token" in params or "ticket" in params:
             await self.close(code=4001)
             return
@@ -147,15 +156,22 @@ class TerminalConsumer(AsyncWebsocketConsumer):
             self.manager.ensure_project_bootstrapped, thread_sensitive=False
         )(self.project, self.sandbox)
 
-        project_path = self.project.filesystem_path or f"/workspace/{self.project.slug}"
+        default_project_path = self.project.filesystem_path or f"/workspace/{self.project.slug}"
         try:
             master_fd, slave_fd = pty.openpty()
             wsz = struct.pack("HHHH", self.initial_rows, self.initial_cols, 0, 0)
             fcntl.ioctl(master_fd, termios.TIOCSWINSZ, wsz)
 
+            if self.requested_cwd:
+                # Never mkdir a deleted worktree path; fall back to the project folder if missing.
+                cd_cmd = (
+                    f"(cd {shlex.quote(self.requested_cwd)} 2>/dev/null || "
+                    f"(mkdir -p {shlex.quote(default_project_path)} && cd {shlex.quote(default_project_path)}))"
+                )
+            else:
+                cd_cmd = f"mkdir -p {shlex.quote(default_project_path)} && cd {shlex.quote(default_project_path)}"
             shell_cmd = (
-                f"mkdir -p {shlex.quote(project_path)} && "
-                f"cd {shlex.quote(project_path)} && "
+                f"{cd_cmd} && "
                 "if command -v bash >/dev/null 2>&1; then exec bash -i; else exec sh -i; fi"
             )
             docker_cmd = [
@@ -197,7 +213,13 @@ class TerminalConsumer(AsyncWebsocketConsumer):
         origin = dict(self.scope.get("headers", [])).get(b"origin", b"").decode()
         try:
             self.direct_terminal = await asyncio.to_thread(
-                opener, self.project, self.runtime_name, self.auth_payload, origin, resume=self.resume
+                opener,
+                self.project,
+                self.runtime_name,
+                self.auth_payload,
+                origin,
+                resume=self.resume,
+                cwd=self.requested_cwd or None,
             )
         except Exception as exc:
             logger.exception("Direct terminal setup failed for %s", self.sandbox_uuid)

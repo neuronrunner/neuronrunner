@@ -93,6 +93,7 @@
   /* Workspace shell is full viewport height (100dvh); root gutter is not needed */
   html:has(.app-shell--workspace) {
     scrollbar-gutter: auto;
+    overflow: hidden;
   }
 }
 
@@ -118,8 +119,15 @@
 }
 
 html.nr-desktop-app {
-  --desktop-titlebar-height: 36px;
-  --desktop-statusbar-height: 28px;
+  --desktop-titlebar-height: 0px;
+  --desktop-statusbar-height: 0px;
+  --desktop-win-controls-inset: 140px;
+  --desktop-mac-traffic-inset: 0px;
+}
+
+html.nr-desktop-app.nr-desktop-mac {
+  --desktop-win-controls-inset: 42px;
+  --desktop-mac-traffic-inset: 78px;
 }
 
 html.nr-desktop-app .app-shell__viewport {
@@ -132,10 +140,25 @@ html.nr-desktop-app .app-shell--page-no-header .app-shell__viewport {
   padding-top: var(--desktop-titlebar-height);
 }
 
+html.nr-desktop-app .desktop-header-right-inset {
+  padding-right: calc(0.75rem + var(--desktop-win-controls-inset, 0px)) !important;
+}
+
+html.nr-desktop-app.nr-desktop-mac .desktop-header-left-inset {
+  padding-left: var(--desktop-mac-traffic-inset, 78px) !important;
+}
+
 .desktop-drag-region {
   -webkit-app-region: drag;
 }
 
+.desktop-drag-region button,
+.desktop-drag-region a,
+.desktop-drag-region input,
+.desktop-drag-region select,
+.desktop-drag-region textarea,
+.desktop-drag-region [role="button"],
+.desktop-drag-region [role="tab"],
 .desktop-no-drag {
   -webkit-app-region: no-drag;
 }
@@ -427,14 +450,22 @@ textarea::placeholder {
   overflow: hidden;
 }
 
-* {
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--muted-foreground) 24%, transparent) transparent;
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--muted-foreground) 24%, transparent) transparent;
+  }
 }
 
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 ::-webkit-scrollbar-track {
@@ -464,8 +495,13 @@ textarea::placeholder {
 /* Landing page ----------------------------------------------------------- */
 .landing-scroll {
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--muted-foreground) 22%, transparent) transparent;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .landing-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--muted-foreground) 22%, transparent) transparent;
+  }
 }
 
 .landing-scroll::-webkit-scrollbar {
@@ -498,17 +534,21 @@ textarea::placeholder {
   /* No reserved gutter: it left an empty strip at the right edge (the composer, header and
      gradient span the full width) even when nothing scrolls. */
   scrollbar-gutter: auto;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--muted-foreground) 20%, transparent) transparent;
   overflow-x: hidden;
 }
 
 /* Workspace subpage scroll containers (Issues, Pull Requests, Connectors) */
 .workspace-scroll {
-  scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--muted-foreground) 20%, transparent) transparent;
+  scrollbar-gutter: auto;
   overflow-x: hidden;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  #chat-scroll-container,
+  .workspace-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--muted-foreground) 20%, transparent) transparent;
+  }
 }
 
 .workspace-scroll::-webkit-scrollbar {

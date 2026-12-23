@@ -186,12 +186,12 @@ function EditProjectForm({
       await persistFields();
       const res = await useSandboxProjectsStore.getState().runEnvironmentSetup(project.uuid, { force: true });
       if (res.ready) {
-        toaster.create({ title: t("projects.edit.setupSucceeded", "Environment setup completed"), type: "success" });
+        toaster.create({ title: t("projects.edit.setupSucceeded", "Project setup completed"), type: "success" });
       } else {
-        setError(res.error || t("projects.edit.setupFailed", "Environment setup failed."));
+        setError(res.error || t("projects.edit.setupFailed", "Project setup failed."));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("projects.edit.setupFailed", "Environment setup failed."));
+      setError(err instanceof Error ? err.message : t("projects.edit.setupFailed", "Project setup failed."));
     } finally {
       setRunningSetup(false);
     }
@@ -445,7 +445,7 @@ function EditProjectForm({
                 <div className="space-y-1.5">
                   <label htmlFor="edit-setup-script" className="block text-xs font-medium">{t("projects.create.setupScriptLabel", "Setup script")}</label>
                   <Textarea id="edit-setup-script" rows={3} className="font-mono text-xs" value={setupScript} onChange={event => setSetupScript(event.target.value)} disabled={busy} placeholder="npm ci || uv sync" />
-                  <p className="text-[11px] text-muted-foreground">{t("projects.create.setupScriptHelp", "Runs once when the environment boots fresh or lockfiles change.")}</p>
+                  <p className="text-[11px] text-muted-foreground">{t("projects.create.setupScriptHelp", "Runs once when the project boots fresh or lockfiles change.")}</p>
                 </div>
 
                 <div className="space-y-1.5">
@@ -478,7 +478,7 @@ function EditProjectForm({
             {canManageSecrets && (
               <div className="space-y-3 rounded-xl border border-border/70 bg-muted/20 p-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium">{t("projects.edit.addSecretTitle", "Add environment secret")}</span>
+                  <span className="text-xs font-medium">{t("projects.edit.addSecretTitle", "Add project secret")}</span>
                   <Button
                     type="button"
                     size="sm"
@@ -547,7 +547,7 @@ function EditProjectForm({
 
             <div className="space-y-2">
               <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                {t("projects.edit.envSecretsHeading", "Environment secrets")} ({secrets.length})
+                {t("projects.edit.envSecretsHeading", "Project secrets")} ({secrets.length})
               </h4>
               {secretsLoading ? (
                 <div className="flex items-center justify-center py-4 text-muted-foreground">
@@ -555,7 +555,7 @@ function EditProjectForm({
                 </div>
               ) : secrets.length === 0 ? (
                 <p className="rounded-lg border border-dashed py-4 text-center text-xs text-muted-foreground">
-                  {t("projects.edit.noEnvSecrets", "No environment-specific secrets yet.")}
+                  {t("projects.edit.noEnvSecrets", "No project-specific secrets yet.")}
                 </p>
               ) : (
                 <div className="divide-y rounded-lg border">

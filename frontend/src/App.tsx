@@ -115,9 +115,9 @@ function ChatWorkspaceRoute() {
   return <ChatWorkspace />;
 }
 
-function LegacyProjectRedirect() {
+function LegacyEnvironmentRedirect() {
   const { slug = "" } = useParams<{ slug: string }>();
-  return <Navigate to={slug ? `/environments/${encodeURIComponent(slug)}` : "/new"} replace />;
+  return <Navigate to={slug ? `/projects/${encodeURIComponent(slug)}` : "/new"} replace />;
 }
 
 export default function App() {
@@ -135,10 +135,10 @@ export default function App() {
             <Route path="/chat/:uuid" element={null} />
           </Route>
           <Route path="/chat" element={<Navigate to="/new" replace />} />
-          <Route path="/environments" element={<Navigate to="/new" replace />} />
-          <Route path="/environments/:slug" element={<Project />} />
           <Route path="/projects" element={<Navigate to="/new" replace />} />
-          <Route path="/projects/:slug" element={<LegacyProjectRedirect />} />
+          <Route path="/projects/:slug" element={<Project />} />
+          <Route path="/environments" element={<Navigate to="/new" replace />} />
+          <Route path="/environments/:slug" element={<LegacyEnvironmentRedirect />} />
           <Route path="/workspaces/invitations" element={<WorkspaceInvitations />} />
           <Route path="/hello" element={<Navigate to="/new" replace />} />
           <Route path="/workspaces/*" element={<LegacyWorkspaceRedirect />} />

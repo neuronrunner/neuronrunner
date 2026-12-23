@@ -76,6 +76,36 @@ class GitDiffBoundsTests(SimpleTestCase):
             for flag in SAFE_GIT_CONFIG_ARGS:
                 self.assertIn(flag, cmd)
 
+    def test_get_diff_returns_per_file_unified_diff(self):
+        with TemporaryDirectory() as tmp:
+            with override_settings(LOCAL_WORKSPACE_ROOT=tmp):
+                project = SimpleNamespace(
+                    workspace=SimpleNamespace(storage_key="test-workspace"),
+                    filesystem_path="/workspace/project",
+                    slug="project",
+                    uuid="project-uuid",
+                )
+                ws_dir = SandboxGitService.get_workspace_dir(project)
+                ws_dir.mkdir(parents=True)
+                subprocess.run(["git", "init"], cwd=ws_dir, check=True, capture_output=True)
+                subprocess.run(["git", "config", "user.name", "Test"], cwd=ws_dir, check=True)
+                subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=ws_dir, check=True)
+                (ws_dir / "hello.txt").write_text("old line\n", encoding="utf-8")
+                subprocess.run(["git", "add", "-A"], cwd=ws_dir, check=True)
+                subprocess.run(["git", "commit", "-m", "base"], cwd=ws_dir, check=True, capture_output=True)
+
+                (ws_dir / "hello.txt").write_text("new line\n", encoding="utf-8")
+                fake_runtime = _FakeContainerRuntime(ws_dir.parent)
+                with patch.object(SandboxGitService, "_get_runtime", return_value=fake_runtime):
+                    result = SandboxGitService.get_diff(project)
+
+        self.assertTrue(result["has_changes"])
+        self.assertFalse(result["truncated"])
+        self.assertIn("-old line", result["raw_diff"])
+        self.assertIn("+new line", result["raw_diff"])
+        self.assertEqual(len(result["files"]), 1)
+        self.assertIn("+new line", result["files"][0]["diff"])
+
     def test_validate_git_ref_rejects_option_injection_and_traversal(self):
         for bad in ("--output=/tmp/pwn", "-n", "HEAD..main", "main\n--flag", "abc\x00def", ""):
             with self.assertRaises(ValueError):

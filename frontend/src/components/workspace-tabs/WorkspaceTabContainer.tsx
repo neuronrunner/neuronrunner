@@ -34,6 +34,11 @@ import useAuthStore from "@/stores/auth";
 import useWorkspaceTabsStore, { detectFileType, IWorkspaceTab } from "@/stores/workspace-tabs";
 import { cn } from "@/lib/utils";
 import frontendExtension from "@cloud";
+import {
+  LOCAL_AGENT_TARGET_CHANGED_EVENT,
+  getActiveLocalAgentTarget,
+} from "@/lib/request-stream";
+import type { LocalAgentTarget } from "@/lib/desktop-bridge-types";
 
 const LoadingView = () => (
   <div className="flex h-full min-h-[200px] flex-1 items-center justify-center">
@@ -153,14 +158,46 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
   const isNewRoute = !conversationUuidFromRoute || conversationUuidFromRoute === "new" || pathname === "/new" || pathname === "/chat";
   const hasActiveConversation = !isNewRoute && Boolean(activeConversationId && activeConversationId !== "new");
 
-  const projectName = useSandboxProjectsStore((state) => {
+  const [activeLocalTarget, setLocalTargetState] = React.useState<LocalAgentTarget | null>(() =>
+    typeof getActiveLocalAgentTarget === "function" ? getActiveLocalAgentTarget() : null,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTargetChanged = () => {
+      setLocalTargetState(
+        typeof getActiveLocalAgentTarget === "function" ? getActiveLocalAgentTarget() : null,
+      );
+    };
+    window.addEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+    return () => window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+  }, []);
+
+  const isLocalTarget = Boolean(activeLocalTarget);
+
+  const sandboxProjectName = useSandboxProjectsStore((state) => {
     if (!hasActiveConversation || !activeConversationId) return "";
     const sandboxId = Object.keys(state.sandboxConversations).find((id) => state.sandboxConversations[id]?.includes(activeConversationId));
     const sandbox = state.sandboxes.find((item) => item.uuid === sandboxId);
     return sandbox ? sandbox.display_name || sandbox.slug : "";
   });
 
+  const localFolderDisplayName =
+    activeLocalTarget && (activeLocalTarget.kind === "local" || activeLocalTarget.kind === "folder")
+      ? activeLocalTarget.folderPath
+        ? activeLocalTarget.folderPath.replace(/\\/g, "/").split("/").filter(Boolean).pop() ||
+          "This Computer"
+        : "This Computer"
+      : "";
+
+  const projectName = sandboxProjectName || (hasActiveConversation ? localFolderDisplayName : "");
+
   const rightPanelTab = splitTabs.find((item) => item.id === activeSplitTabId) || splitTabs[0];
+
+  useEffect(() => {
+    if (isLocalTarget && rightPanelTab?.type === "desktop") {
+      openFilesTab();
+    }
+  }, [isLocalTarget, rightPanelTab?.type, openFilesTab]);
   const activePrimaryTab = tabs.find((item) => item.id === activeTabId) || tabs[0];
   const isFileTab = Boolean(
     activePrimaryTab && !["chat", "files", "terminal", "git", "browser", "desktop"].includes(activePrimaryTab.type)
@@ -334,7 +371,12 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
       <div className="relative min-w-0 flex-1 overflow-hidden">
         {showWorkspaceHeader && (
           <WorkspacePageHeader
-            className={cn("absolute inset-x-0 top-0 z-40", !primaryFileTab && "border-b-0 bg-transparent backdrop-blur-none")}
+            className={cn(
+              "absolute inset-x-0 top-0 z-40",
+              !primaryFileTab && "border-b-0 bg-transparent backdrop-blur-none",
+              !showPanel && "desktop-header-right-inset",
+              !isSidebarOpen && "desktop-header-left-inset",
+            )}
             actions={<WorkspaceHeaderToolbar animate={false} />}
           >
             <div className="flex min-w-0 flex-1 items-center">
@@ -513,7 +555,7 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
             )}
           />
 
-          <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border/40 bg-background/80 px-3 backdrop-blur-xl sm:px-4">
+          <header className="desktop-drag-region desktop-header-right-inset flex h-11 shrink-0 items-center gap-1.5 border-b border-border/40 bg-background/80 px-2.5 backdrop-blur-xl">
             <button
               type="button"
               aria-label={t("tabContainer.closeRightPanelAria")}
@@ -521,15 +563,17 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
               onClick={closeRightPanel}
               className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
-              <LuPanelRightClose className="h-5 w-5" />
+              <LuPanelRightClose className="h-4 w-4" />
             </button>
 
-            <div className="flex min-w-0 flex-1 items-center gap-2.5 px-1">
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border/60 bg-muted/40 text-muted-foreground">
-                <ActiveIcon className="h-3.5 w-3.5" />
-              </div>
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              {!["files", "git", "browser", "desktop", "terminal"].includes(rightPanelTab.type) && (
+                <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border/60 bg-muted/40 text-muted-foreground">
+                  <ActiveIcon className="h-3.5 w-3.5" />
+                </div>
+              )}
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-semibold leading-none tracking-[-0.01em] text-foreground">
+                <div className="truncate text-xs font-semibold leading-none tracking-[-0.01em] text-foreground">
                   {rightPanelTab.type === "terminal" ? t("common.terminal") : rightPanelTab.title || t("common.tools")}
                   {rightPanelTab.isDirty ? <span className="ml-1 text-amber-400">•</span> : null}
                 </div>
@@ -541,10 +585,12 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
                 { type: "files", label: t("common.files"), Icon: LuFolderOpen, onClick: openFiles },
                 { type: "git", label: t("common.git"), Icon: LuGitBranch, onClick: () => openGitTab() },
                 { type: "browser", label: t("common.browser"), Icon: LuGlobe, onClick: () => openBrowserTab() },
-                // Edition tools (the Cloud desktop) stay reachable while the panel is open, same as in the toolbar.
-                ...frontendExtension.getWorkspaceToolbarActions({ openDesktopTab }).map((action) => ({
-                  type: action.id, label: t(action.labelKey as any) as string, Icon: action.icon, onClick: action.onClick,
-                })),
+                // Edition tools (the Cloud desktop) only apply to Cloud VMs, not local targets.
+                ...(!isLocalTarget
+                  ? frontendExtension.getWorkspaceToolbarActions({ openDesktopTab }).map((action) => ({
+                      type: action.id, label: t(action.labelKey as any) as string, Icon: action.icon, onClick: action.onClick,
+                    }))
+                  : []),
                 { type: "terminal", label: t("common.terminal"), Icon: LuTerminal, onClick: openTerminal },
               ].map(({ type, label, Icon, onClick }) => (
                 <button

@@ -61,6 +61,16 @@ def read_file(project, path):
     return base64.b64decode(result['data']) if 'data' in result else None
 
 
+def download_entry(project, path):
+    import base64
+    result = operation(project, 'download', path)
+    return {
+        'kind': result.get('kind', 'file'),
+        'filename': result.get('filename') or 'download',
+        'data': base64.b64decode(result['data']) if 'data' in result else b'',
+    }
+
+
 def write_file(project, path, data, exclusive=False):
     if isinstance(data, str):
         data = data.encode()

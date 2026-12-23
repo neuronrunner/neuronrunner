@@ -6,7 +6,7 @@ import { lazyView } from "@/lib/lazy-view";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useRouter } from "@/lib/navigation";
 import {
-  LuChevronDown, LuChevronRight, LuChevronsDownUp, LuEllipsis, LuFileCode2,
+  LuChevronDown, LuChevronRight, LuChevronsDownUp, LuDownload, LuEllipsis, LuExternalLink, LuFileCode2,
   LuFilePlus, LuFileText, LuFolder, LuFolderOpen, LuFolderPlus, LuGithub,
   LuCircleAlert, LuImage, LuLoaderCircle, LuPencil, LuPower, LuRefreshCw, LuSearch, LuSettings, LuTable2, LuTerminal,
   LuTrash2, LuUpload,
@@ -30,16 +30,40 @@ import { repositoryRequest, type RepositoryChange, type RepositoryStatus } from 
 import { useRepositoryChanges } from "@/hooks/use-repository-status";
 import FileOperationProgress, { FileOperation } from "./file-operation-progress";
 import useSandboxProjectsStore from "@/stores/sandbox-projects";
+import { useChatBranchStore } from "@/stores/chat-branch";
 import useChatStore from "@/stores/chat";
 import useWorkspaceTabsStore from "@/stores/workspace-tabs";
 import useWorkspacesStore from "@/stores/workspaces";
 import { IProjectFile } from "@/stores/sandbox-projects";
+import { LOCAL_REPOSITORY_UUID } from "@/lib/repository-api";
+import {
+  LOCAL_AGENT_TARGET_CHANGED_EVENT,
+  getActiveLocalAgentTarget,
+} from "@/lib/request-stream";
+import { getDesktopBridge, type LocalAgentTarget } from "@/lib/desktop-bridge";
 
 const GitCloneProgress = lazyView(() => import("@/components/git/git-clone-progress").then(module => module.default));
 
 const ROOT = "/workspace";
-const parentPath = (path: string) => path.slice(0, path.lastIndexOf("/")) || ROOT;
+const parentPath = (path: string) => {
+  const idx = path.lastIndexOf("/");
+  if (idx <= 0) return path.startsWith("/") ? "/" : path;
+  return path.slice(0, idx);
+};
 const entryName = (path: string) => path.split("/").pop() || path;
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const comma = result.indexOf(",");
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error || new Error("Could not read file."));
+    reader.readAsDataURL(file);
+  });
+}
 
 type GitFileStatus = RepositoryChange["status"];
 
@@ -108,18 +132,51 @@ export const FileSystemExplorer: React.FC = () => {
   const router = useRouter();
   const {
     currentSandbox, workspaceSandbox: filesystem, files, isLoading, errorMessage, fetchSandboxes, ensureSandboxes, fetchFiles,
-    createFileOrFolder, renameFile, deleteFile, uploadFile, cloneRepository, updateSandbox,
+    createFileOrFolder, renameFile, deleteFile, uploadFile, downloadFileOrFolder, cloneRepository, updateSandbox,
   } = useSandboxProjectsStore();
   const workspaceUuid = useWorkspacesStore((state) => state.currentWorkspace?.uuid || state.currentWorkspaceUuid);
   const fetchWorkspaces = useWorkspacesStore((state) => state.fetchWorkspaces);
   const { openFileTab, openTerminalTab } = useWorkspaceTabsStore();
-  // Follow the selected sandbox/project when present, falling back to the workspace root.
+  const desktopBridge = getDesktopBridge();
+  const [activeLocalTarget, setLocalTargetState] = useState<LocalAgentTarget | null>(() =>
+    getActiveLocalAgentTarget(),
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTargetChanged = () => setLocalTargetState(getActiveLocalAgentTarget());
+    window.addEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+    return () => window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+  }, []);
+
+  const isLocalComputer = Boolean(
+    desktopBridge?.localFs &&
+      (activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder"),
+  );
+  const localFolderTarget = isLocalComputer
+    ? activeLocalTarget?.folderPath?.replace(/\\/g, "/").replace(/\/+$/, "") || ""
+    : "";
+  const [localFiles, setLocalFiles] = useState<IProjectFile[]>([]);
+  const [localRoot, setLocalRoot] = useState<string>("");
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [localLoading, setLocalLoading] = useState(false);
+
+  // Follow the selected sandbox/project and its active worktree when present, falling back to the workspace root.
   const activeSandbox = currentSandbox?.workspace_uuid === workspaceUuid ? currentSandbox : filesystem;
-  const sandboxId = activeSandbox?.workspace_uuid === workspaceUuid ? activeSandbox?.uuid : undefined;
+  const cloudSandboxId = activeSandbox?.workspace_uuid === workspaceUuid ? activeSandbox?.uuid : undefined;
+  const sandboxId = isLocalComputer ? LOCAL_REPOSITORY_UUID : cloudSandboxId;
+  const activeWorktree = useChatBranchStore((state) =>
+    !isLocalComputer && activeSandbox?.uuid ? state.activeByProject[activeSandbox.uuid] || null : null,
+  );
   const activeRoot = useMemo(() => {
-    const raw = activeSandbox?.filesystem_path?.replace(/\/+$/, "");
+    if (isLocalComputer) {
+      return (localRoot || localFolderTarget || "/").replace(/\/+$/, "") || "/";
+    }
+    const raw = (activeWorktree && !activeWorktree.isMain ? activeWorktree.path : activeSandbox?.filesystem_path)?.replace(/\/+$/, "");
     return raw && (raw === ROOT || raw.startsWith(`${ROOT}/`)) ? raw : ROOT;
-  }, [activeSandbox?.filesystem_path]);
+  }, [isLocalComputer, localRoot, localFolderTarget, activeWorktree, activeSandbox?.filesystem_path]);
+  const activeFiles = isLocalComputer ? localFiles : files;
+  const activeErrorMessage = isLocalComputer ? localError : errorMessage;
+  const activeIsLoading = isLocalComputer ? localLoading : isLoading;
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -161,9 +218,10 @@ export const FileSystemExplorer: React.FC = () => {
     );
   }, [runtimes, selectedRuntimeUuid]);
   const runtimeStatus = activeRuntime?.status;
-  const isRuntimeStopped = frontendExtension.edition === "cloud" && Boolean(activeRuntime) && runtimeStatus === "stopped";
+  const isRuntimeStopped = !isLocalComputer && frontendExtension.edition === "cloud" && Boolean(activeRuntime) && runtimeStatus === "stopped";
   const [wakingRuntime, setWakingRuntime] = useState(false);
   const isRuntimeStarting =
+    !isLocalComputer &&
     frontendExtension.edition === "cloud" &&
     (wakingRuntime || runtimeStatus === "pending" || runtimeStatus === "provisioning" || runtimeStatus === "starting");
   const autoWokeSandboxesRef = useRef<Set<string>>(new Set());
@@ -193,11 +251,33 @@ export const FileSystemExplorer: React.FC = () => {
   useEffect(() => {
     const prev = prevRuntimeStatusRef.current;
     prevRuntimeStatusRef.current = runtimeStatus;
-    if (runtimeStatus === "running" && prev && prev !== "running" && sandboxId) {
+    if (!isLocalComputer && runtimeStatus === "running" && prev && prev !== "running" && cloudSandboxId) {
       setRefreshing(true);
-      void fetchFiles(sandboxId).finally(() => setRefreshing(false));
+      void fetchFiles(cloudSandboxId).finally(() => setRefreshing(false));
     }
-  }, [runtimeStatus, sandboxId, fetchFiles]);
+  }, [isLocalComputer, runtimeStatus, cloudSandboxId, fetchFiles]);
+
+  const loadLocalFiles = useCallback(async () => {
+    if (!desktopBridge?.localFs || !isLocalComputer) return;
+    setLocalLoading(true);
+    setLocalError(null);
+    try {
+      const res = await desktopBridge.localFs.list(localFolderTarget || undefined);
+      if (res.ok) {
+        setLocalRoot(res.root);
+        setLocalFiles(res.files);
+      } else {
+        setLocalRoot(res.root || localFolderTarget);
+        setLocalFiles([]);
+        setLocalError(res.error || "Could not read local directory.");
+      }
+    } catch (err: any) {
+      setLocalFiles([]);
+      setLocalError(err?.message || "Could not read local directory.");
+    } finally {
+      setLocalLoading(false);
+    }
+  }, [desktopBridge, isLocalComputer, localFolderTarget]);
 
   useEffect(() => {
     setOperation(null);
@@ -213,22 +293,40 @@ export const FileSystemExplorer: React.FC = () => {
     setCloneOpen(false);
     setSettingsOpen(false);
     setGitChangesByRepo({});
-  }, [sandboxId]);
+  }, [sandboxId, localFolderTarget]);
 
   useEffect(() => {
+    if (isLocalComputer) return;
     if (workspaceUuid) void ensureSandboxes(workspaceUuid);
     else void fetchWorkspaces();
-  }, [workspaceUuid, ensureSandboxes, fetchWorkspaces]);
+  }, [isLocalComputer, workspaceUuid, ensureSandboxes, fetchWorkspaces]);
 
   useEffect(() => {
-    if (!sandboxId) return;
+    if (!isLocalComputer) return;
+    const onLocalRefresh = () => {
+      void loadLocalFiles();
+    };
+    window.addEventListener("nr-desktop:local-files-refresh", onLocalRefresh);
+    return () => window.removeEventListener("nr-desktop:local-files-refresh", onLocalRefresh);
+  }, [isLocalComputer, loadLocalFiles]);
+
+  useEffect(() => {
+    if (isLocalComputer) {
+      let active = true;
+      setRefreshing(true);
+      void loadLocalFiles().finally(() => {
+        if (active) setRefreshing(false);
+      });
+      return () => { active = false; };
+    }
+    if (!cloudSandboxId) return;
     let active = true;
     setRefreshing(true);
-    void fetchFiles(sandboxId).finally(() => {
+    void fetchFiles(cloudSandboxId).finally(() => {
       if (active) setRefreshing(false);
     });
     return () => { active = false; };
-  }, [sandboxId, fetchFiles]);
+  }, [isLocalComputer, loadLocalFiles, cloudSandboxId, activeRoot, fetchFiles]);
 
   useEffect(() => {
     if (operation?.status !== "success") return;
@@ -239,21 +337,37 @@ export const FileSystemExplorer: React.FC = () => {
   const entries = useMemo(() => {
     const map = new Map<string, IProjectFile>();
     if (!sandboxId) return map;
-    for (const file of [...uploadEntries, ...files]) {
+    const prefix = activeRoot === "/" ? "/" : `${activeRoot}/`;
+    for (const file of [...uploadEntries, ...activeFiles]) {
       const path = file.path.replace(/\/+$/, "");
-      if (!path.startsWith(`${activeRoot}/`)) continue;
+      if (!path.startsWith(prefix) || path === activeRoot) continue;
       map.set(path, { ...file, path });
       let parent = parentPath(path);
-      while (parent !== activeRoot && parent.startsWith(`${activeRoot}/`)) {
-        if (!map.has(parent)) map.set(parent, { uuid: parent, path: parent, is_directory: true, file_size_bytes: 0, sha256: "", mime_type: "inode/directory", modified_at: null, created_at: "" });
+      while (parent !== activeRoot && parent.startsWith(prefix)) {
+        if (!map.has(parent)) map.set(parent, { uuid: isLocalComputer ? `local:${parent}` : parent, path: parent, is_directory: true, file_size_bytes: 0, sha256: "", mime_type: "inode/directory", modified_at: null, created_at: "" });
         parent = parentPath(parent);
       }
     }
     return map;
-  }, [files, uploadEntries, sandboxId, activeRoot]);
+  }, [activeFiles, uploadEntries, sandboxId, activeRoot, isLocalComputer]);
 
   const gitRepoPaths = useMemo(() => {
     if (!sandboxId) return [] as string[];
+    if (isLocalComputer) {
+      const detected = new Set<string>();
+      for (const path of entries.keys()) {
+        if (path.endsWith("/.git")) {
+          const repoRoot = parentPath(path);
+          if (repoRoot === activeRoot || parentPath(repoRoot) === activeRoot) {
+            detected.add(repoRoot);
+          }
+        }
+      }
+      if (detected.size === 0 && activeRoot && activeRoot !== "/") {
+        detected.add(activeRoot);
+      }
+      return Array.from(detected);
+    }
     if (activeRoot !== ROOT) return [activeRoot];
     const detected = new Set<string>();
     for (const path of entries.keys()) {
@@ -265,7 +379,7 @@ export const FileSystemExplorer: React.FC = () => {
       }
     }
     return Array.from(detected);
-  }, [sandboxId, activeRoot, entries]);
+  }, [sandboxId, isLocalComputer, activeRoot, entries]);
 
   const gitRepoRevisionKey = useMemo(
     () => gitRepoPaths.map((p) => `${p}:${repoRevisions[`${sandboxId}:${p}`] || 0}`).join("|"),
@@ -296,7 +410,7 @@ export const FileSystemExplorer: React.FC = () => {
       setGitChangesByRepo(next);
     });
     return () => controller.abort();
-  }, [sandboxId, gitRepoPaths, gitRepoRevisionKey, files, isChatStreaming]);
+  }, [sandboxId, gitRepoPaths, gitRepoRevisionKey, activeFiles, isChatStreaming]);
 
   const { fileGitStatus, folderGitStatus, totalGitChanges } = useMemo(() => {
     const fileMap = new Map<string, GitFileStatus>();
@@ -325,9 +439,9 @@ export const FileSystemExplorer: React.FC = () => {
   }, [gitChangesByRepo, activeRoot]);
 
   const pendingPaths = useMemo(() => {
-    const existing = new Set(files.map(file => file.path));
+    const existing = new Set(activeFiles.map(file => file.path));
     return new Set(uploadEntries.filter(entry => !existing.has(entry.path)).map(entry => entry.path));
-  }, [files, uploadEntries]);
+  }, [activeFiles, uploadEntries]);
   const operationPaths = operation?.paths;
   const operationKind = operation?.kind;
   const operationStatus = operation?.status;
@@ -399,6 +513,10 @@ export const FileSystemExplorer: React.FC = () => {
   const refresh = async () => {
     if (!sandboxId || refreshing) return;
     setRefreshing(true);
+    if (isLocalComputer) {
+      try { await loadLocalFiles(); } finally { setRefreshing(false); }
+      return;
+    }
     useSandboxProjectsStore.getState().resetError();
     try { await fetchFiles(sandboxId); } finally { setRefreshing(false); }
   };
@@ -410,9 +528,25 @@ export const FileSystemExplorer: React.FC = () => {
       return;
     }
     const id = sandboxId;
-    const path = `${entryDialog === "rename" && selected ? parentPath(selected.path) : targetFolder}/${trimmed}`;
+    const baseDir = entryDialog === "rename" && selected ? parentPath(selected.path) : targetFolder;
+    const path = `${baseDir === "/" ? "" : baseDir}/${trimmed}`;
     setBusy(true);
     try {
+      if (isLocalComputer && desktopBridge?.localFs) {
+        const res = entryDialog === "rename" && selected
+          ? await desktopBridge.localFs.rename(selected.path, path)
+          : await desktopBridge.localFs.create(path, entryDialog === "folder");
+        if (!res.ok) {
+          toaster.create({ title: res.error || t("explorer.unableToSave"), type: "error" });
+          return;
+        }
+        await loadLocalFiles();
+        setExpanded((previous) => new Set([...previous, parentPath(path)]));
+        setSelectedPath(path);
+        setEntryDialog(null);
+        if (entryDialog === "file") openFileTab({ uuid: `local:${path}`, path });
+        return;
+      }
       const ok = entryDialog === "rename" && selected
         ? await renameFile(id, selected.path, path)
         : await createFileOrFolder(id, path, entryDialog === "folder");
@@ -433,6 +567,23 @@ export const FileSystemExplorer: React.FC = () => {
     setBusy(true);
     setOperation({ kind: "delete", status: "running", label: file.is_directory ? t("explorer.deletingFolder") : t("explorer.deletingFile"), detail: file.path, paths: [file.path] });
     try {
+      if (isLocalComputer && desktopBridge?.localFs) {
+        const res = await desktopBridge.localFs.remove(file.path);
+        if (!isCurrent()) return;
+        if (res.ok) {
+          await loadLocalFiles();
+          setOperation(previous => previous && { ...previous, status: "success", label: file.is_directory ? t("explorer.folderDeleted") : t("explorer.fileDeleted") });
+          setSelectedPath(null);
+          if (useWorkspaceTabsStore.getState().closeDeletedFileTabs(file.path)) {
+            useChatStore.getState().reset();
+            router.push("/new");
+          }
+        } else {
+          setOperation(previous => previous && { ...previous, status: "error", label: t("explorer.deletionFailed"), detail: res.error || t("explorer.pleaseTryAgain") });
+          toaster.create({ title: res.error || t("explorer.unableToDelete"), type: "error" });
+        }
+        return;
+      }
       const ok = await deleteFile(id, file.path);
       if (!isCurrent()) return;
       if (ok) {
@@ -450,8 +601,35 @@ export const FileSystemExplorer: React.FC = () => {
       if (isCurrent()) { setBusy(false); operationLock.current = false; }
     }
   };
+  const handleDownload = useCallback(async (targetPath: string, isDirectory: boolean) => {
+    if (isLocalComputer || !sandboxId || busy) return;
+    const label = entryName(targetPath) || "workspace";
+    toaster.create({
+      title: isDirectory
+        ? t("explorer.downloadingFolder", { name: label, defaultValue: `Preparing ${label}.zip…` })
+        : t("explorer.downloadingFile", { name: label, defaultValue: `Downloading ${label}…` }),
+      type: "info",
+    });
+    const ok = await downloadFileOrFolder(sandboxId, targetPath);
+    if (!ok) {
+      reportError(t("explorer.unableToDownload", { defaultValue: "Unable to download" }));
+    }
+  }, [isLocalComputer, sandboxId, busy, downloadFileOrFolder, t]);
+
+  const handleReveal = useCallback(async (targetPath: string) => {
+    if (!desktopBridge?.localFs?.reveal) return;
+    const res = await desktopBridge.localFs.reveal(targetPath);
+    if (!res.ok) {
+      toaster.create({
+        title: res.error || t("explorer.unableToReveal", { defaultValue: "Could not reveal in file manager" }),
+        type: "error",
+      });
+    }
+  }, [desktopBridge, t]);
+
   const upload = useCallback(async (selection: UploadSelection | Promise<UploadSelection>) => {
     if (!sandboxId || busy || operationLock.current) return;
+    if (isLocalComputer && !desktopBridge?.localFs) return;
     const id = sandboxId;
     const version = ++operationVersion.current;
     const isCurrent = () => activeId.current === id && operationVersion.current === version;
@@ -473,7 +651,7 @@ export const FileSystemExplorer: React.FC = () => {
       const items = incoming.files.map(item => ({ ...item, path: uploadDestination(destination, item.relativePath) }));
       const directories = incoming.directories.map(path => uploadDestination(destination, path));
       const pending = [...directories.map(path => ({ path, is_directory: true })), ...items.map(item => ({ path: item.path, is_directory: false }))]
-        .map(item => ({ ...item, uuid: item.path, file_size_bytes: 0, sha256: "", mime_type: item.is_directory ? "inode/directory" : "", modified_at: null, created_at: "" }));
+        .map(item => ({ ...item, uuid: isLocalComputer ? `local:${item.path}` : item.path, file_size_bytes: 0, sha256: "", mime_type: item.is_directory ? "inode/directory" : "", modified_at: null, created_at: "" }));
       setUploadEntries(pending);
       const parents = new Set<string>();
       for (const entry of pending) {
@@ -493,7 +671,9 @@ export const FileSystemExplorer: React.FC = () => {
         if (!isCurrent()) return;
         update(t("explorer.creatingFolders"), path);
         refreshNeeded = true;
-        const ok = await createFileOrFolder(id, path, true, { refresh: false });
+        const ok = isLocalComputer && desktopBridge?.localFs
+          ? (await desktopBridge.localFs.create(path, true)).ok
+          : await createFileOrFolder(id, path, true, { refresh: false });
         if (!isCurrent()) return;
         if (ok) createdFolders++;
         else { failed++; reportError(t("explorer.unableToCreate", { name: entryName(path) })); }
@@ -505,18 +685,31 @@ export const FileSystemExplorer: React.FC = () => {
         const progress = (fraction: number) => totalBytes ? (completedBytes + item.file.size * fraction) / totalBytes : index / total;
         update(label, item.relativePath, progress(0));
         refreshNeeded = true;
-        const ok = await uploadFile(id, item.file, item.path, { refresh: false, onProgress: fraction => {
-          update(fraction === 1 ? t("explorer.savingFile", { current: index + 1, total }) : label, item.relativePath, progress(fraction));
-        } });
+        let ok = false;
+        if (isLocalComputer && desktopBridge?.localFs) {
+          const base64 = await fileToBase64(item.file);
+          if (!isCurrent()) return;
+          update(t("explorer.savingFile", { current: index + 1, total }), item.relativePath, progress(0.75));
+          const res = await desktopBridge.localFs.writeBase64(item.path, base64);
+          ok = res.ok;
+          if (!ok && res.error) {
+            toaster.create({ title: res.error, type: "error" });
+          }
+        } else {
+          ok = Boolean(await uploadFile(id, item.file, item.path, { refresh: false, onProgress: fraction => {
+            update(fraction === 1 ? t("explorer.savingFile", { current: index + 1, total }) : label, item.relativePath, progress(fraction));
+          } }));
+        }
         if (!isCurrent()) return;
         completedBytes += item.file.size;
         if (ok) uploaded++;
-        else { failed++; reportError(t("explorer.unableToUpload", { name: item.relativePath })); }
+        else { failed++; if (!isLocalComputer) reportError(t("explorer.unableToUpload", { name: item.relativePath })); }
       }
       if (!isCurrent()) return;
       update(t("explorer.updatingFiles"), destination, 1);
       // Keep the current tree visible; reconcile once at the end of the batch.
-      await fetchFiles(id);
+      if (isLocalComputer) await loadLocalFiles();
+      else await fetchFiles(id);
       refreshNeeded = false;
       if (!isCurrent()) return;
       const summaryParts = [
@@ -531,13 +724,16 @@ export const FileSystemExplorer: React.FC = () => {
       }
     } finally {
       if (isCurrent()) {
-        if (refreshNeeded) await fetchFiles(id);
+        if (refreshNeeded) {
+          if (isLocalComputer) await loadLocalFiles();
+          else await fetchFiles(id);
+        }
         if (isCurrent()) { setUploadEntries([]); setBusy(false); operationLock.current = false; }
       }
     }
-  }, [sandboxId, busy, targetFolder, uploadFile, createFileOrFolder, fetchFiles, t]);
+  }, [isLocalComputer, desktopBridge, sandboxId, busy, targetFolder, activeRoot, uploadFile, createFileOrFolder, fetchFiles, loadLocalFiles, t]);
   const clone = async () => {
-    if (!sandboxId || !repoUrl.trim() || cloning || connectingGithub) return;
+    if (isLocalComputer || !sandboxId || !repoUrl.trim() || cloning || connectingGithub) return;
     const id = sandboxId;
     setCloning(true);
     setCloneError("");
@@ -591,7 +787,11 @@ export const FileSystemExplorer: React.FC = () => {
       <div className="workspace-tool-header workspace-tool-toolbar justify-between">
         <div className="flex min-w-0 items-center gap-1.5 px-2">
           <span className="min-w-0 truncate text-xs font-medium text-muted-foreground" title={activeRoot}>
-            {currentSandbox?.workspace_uuid === workspaceUuid ? currentSandbox.display_name : t("explorer.title")}
+            {isLocalComputer
+              ? entryName(activeRoot) || "This Computer"
+              : currentSandbox?.workspace_uuid === workspaceUuid
+                ? currentSandbox.display_name
+                : t("explorer.title")}
           </span>
           {totalGitChanges > 0 && (
             <span
@@ -609,7 +809,10 @@ export const FileSystemExplorer: React.FC = () => {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-48">
               <DropdownMenuItem onClick={() => openEntryDialog("file")}><LuFilePlus className="mr-2 h-4 w-4" />{t("explorer.newFile")}</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => uploadInput.current?.click()}><LuUpload className="mr-2 h-4 w-4" />{t("explorer.uploadFiles")}</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => uploadInput.current?.click()}>
+                <LuUpload className="mr-2 h-4 w-4" />
+                {isLocalComputer ? t("explorer.copyFilesHere", { defaultValue: "Copy Files Here" }) : t("explorer.uploadFiles")}
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
           <DropdownMenu>
@@ -618,9 +821,14 @@ export const FileSystemExplorer: React.FC = () => {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-48">
               <DropdownMenuItem onClick={() => openEntryDialog("folder")}><LuFolderPlus className="mr-2 h-4 w-4" />{t("explorer.newFolder")}</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => { setCloneLog(""); setCloneError(""); setRepoUrl(""); setCloneOpen(true); }}><LuGithub className="mr-2 h-4 w-4" />{t("explorer.githubClone")}</DropdownMenuItem>
+              {!isLocalComputer && (
+                <DropdownMenuItem onClick={() => { setCloneLog(""); setCloneError(""); setRepoUrl(""); setCloneOpen(true); }}><LuGithub className="mr-2 h-4 w-4" />{t("explorer.githubClone")}</DropdownMenuItem>
+              )}
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => folderUploadInput.current?.click()}><LuFolderOpen className="mr-2 h-4 w-4" />{t("explorer.uploadFolder")}</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => folderUploadInput.current?.click()}>
+                <LuFolderOpen className="mr-2 h-4 w-4" />
+                {isLocalComputer ? t("explorer.copyFolderHere", { defaultValue: "Copy Folder Here" }) : t("explorer.uploadFolder")}
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
           <button type="button" title={t("explorer.refreshFiles")} aria-label={t("explorer.refreshFiles")} disabled={!sandboxId || refreshing || busy} onClick={() => void refresh()} className="workspace-tool-icon-button"><LuRefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} /></button>
@@ -629,7 +837,21 @@ export const FileSystemExplorer: React.FC = () => {
             <DropdownMenuTrigger asChild><button type="button" title={t("explorer.moreActions")} aria-label={t("explorer.moreActions")} className="workspace-tool-icon-button"><LuEllipsis className="h-4 w-4" /></button></DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem disabled={!sandboxId} onClick={() => openTerminalTab()}><LuTerminal className="mr-2 h-4 w-4" />{t("explorer.openTerminal")}</DropdownMenuItem>
-              <DropdownMenuItem disabled={!sandboxId} onClick={() => { setCpu(coresToVcpu(filesystem?.sandbox_cpu) || 4); setMemory(filesystem?.sandbox_memory || 8192); setSettingsOpen(true); }}><LuSettings className="mr-2 h-4 w-4" />{t("explorer.runtimeSettings")}</DropdownMenuItem>
+              {isLocalComputer ? (
+                <DropdownMenuItem disabled={!activeRoot} onClick={() => void handleReveal(activeRoot)}>
+                  <LuExternalLink className="mr-2 h-4 w-4" />
+                  {t("explorer.revealInFileManager", { defaultValue: "Reveal in File Manager" })}
+                </DropdownMenuItem>
+              ) : (
+                <>
+                  <DropdownMenuItem disabled={!sandboxId || busy} onClick={() => void handleDownload(activeRoot, true)}>
+                    <LuDownload className="mr-2 h-4 w-4" />
+                    {t("explorer.downloadFolderZip", { defaultValue: "Download Folder (.zip)" })}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem disabled={!sandboxId} onClick={() => { setCpu(coresToVcpu(filesystem?.sandbox_cpu) || 4); setMemory(filesystem?.sandbox_memory || 8192); setSettingsOpen(true); }}><LuSettings className="mr-2 h-4 w-4" />{t("explorer.runtimeSettings")}</DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -677,6 +899,19 @@ export const FileSystemExplorer: React.FC = () => {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
                 {file.is_directory && <DropdownMenuItem onClick={() => openEntryDialog("file")}><LuFilePlus className="mr-2 h-4 w-4" />{t("explorer.newFile")}</DropdownMenuItem>}
+                {isLocalComputer ? (
+                  <DropdownMenuItem onClick={() => void handleReveal(file.path)}>
+                    <LuExternalLink className="mr-2 h-4 w-4" />
+                    {t("explorer.revealInFileManager", { defaultValue: "Reveal in File Manager" })}
+                  </DropdownMenuItem>
+                ) : (
+                  <DropdownMenuItem onClick={() => void handleDownload(file.path, file.is_directory)} disabled={busy}>
+                    <LuDownload className="mr-2 h-4 w-4" />
+                    {file.is_directory
+                      ? t("explorer.downloadZip", { defaultValue: "Download (.zip)" })
+                      : t("explorer.download", { defaultValue: "Download" })}
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onClick={() => openEntryDialog("rename")} disabled={busy}><LuPencil className="mr-2 h-4 w-4" />{t("explorer.rename")}<span className="ml-auto text-xs text-muted-foreground">F2</span></DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => void removeEntry(file)} disabled={busy} className="text-red-500 focus:text-red-500"><LuTrash2 className="mr-2 h-4 w-4" />{t("explorer.delete")}</DropdownMenuItem>
@@ -690,11 +925,11 @@ export const FileSystemExplorer: React.FC = () => {
           <div className="workspace-tool-empty" data-files-empty-state>
             <div className="flex w-full max-w-xs flex-col items-center">
               <div className="workspace-tool-empty-icon">
-                {isLoading || refreshing || isRuntimeStarting ? (
+                {activeIsLoading || refreshing || isRuntimeStarting ? (
                   <LuLoaderCircle className="h-5 w-5 animate-spin" />
                 ) : isRuntimeStopped ? (
                   <LuPower className="h-5 w-5" />
-                ) : errorMessage ? (
+                ) : activeErrorMessage ? (
                   <LuCircleAlert className="h-5 w-5" />
                 ) : query ? (
                   <LuSearch className="h-5 w-5" />
@@ -721,12 +956,12 @@ export const FileSystemExplorer: React.FC = () => {
                     {t("explorer.startMachine", { defaultValue: "Start Machine" })}
                   </Button>
                 </>
-              ) : isLoading || refreshing || (!sandboxId && !errorMessage) ? (
+              ) : activeIsLoading || refreshing || (!sandboxId && !activeErrorMessage) ? (
                 <p role="status" className="text-[13px] font-medium text-foreground">{t("explorer.loadingFiles")}</p>
-              ) : errorMessage ? (
+              ) : activeErrorMessage ? (
                 <>
                   <h3 className="workspace-tool-empty-title">{t("explorer.filesUnavailable")}</h3>
-                  <p className="workspace-tool-empty-description break-words">{errorMessage}</p>
+                  <p className="workspace-tool-empty-description break-words">{activeErrorMessage}</p>
                   <Button size="sm" variant="outline" className="mt-5" onClick={() => sandboxId ? void refresh() : workspaceUuid && void fetchSandboxes(workspaceUuid)}>
                     <LuRefreshCw />{t("explorer.tryAgain")}
                   </Button>
@@ -745,12 +980,17 @@ export const FileSystemExplorer: React.FC = () => {
                     <Button size="sm" disabled={busy} onClick={() => openEntryDialog("file")} className="h-8 w-full shadow-none">
                       <LuFilePlus />{t("explorer.newFile")}
                     </Button>
-                    <Button size="sm" variant="outline" disabled={busy || cloning} className="h-8 w-full shadow-none" onClick={() => { setCloneLog(""); setCloneError(""); setRepoUrl(""); setCloneOpen(true); }}>
-                      <LuGithub />{t("explorer.githubClone")}
-                    </Button>
+                    {!isLocalComputer && (
+                      <Button size="sm" variant="outline" disabled={busy || cloning} className="h-8 w-full shadow-none" onClick={() => { setCloneLog(""); setCloneError(""); setRepoUrl(""); setCloneOpen(true); }}>
+                        <LuGithub />{t("explorer.githubClone")}
+                      </Button>
+                    )}
                   </div>
                   <button type="button" disabled={busy} onClick={() => uploadInput.current?.click()} className="mt-5 inline-flex items-center gap-1.5 rounded text-[11px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50">
-                    <LuUpload className="h-3 w-3" />{t("explorer.uploadFilesLower")}
+                    <LuUpload className="h-3 w-3" />
+                    {isLocalComputer
+                      ? t("explorer.copyFilesHereLower", { defaultValue: "Copy files here" })
+                      : t("explorer.uploadFilesLower")}
                   </button>
                 </>
               )}

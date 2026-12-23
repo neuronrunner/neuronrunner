@@ -24,7 +24,10 @@
         "dialogSubtitle": "Terminalde bir sağlayıcı seçip giriş yap ya da bir API anahtarı yapıştır. Ücretsiz modeller bunsuz da çalışır. Bitirince Tamam'a bas.",
         "doneButton": "Tamam",
         "setupTimeout": "OpenCode kurulumu çok uzun sürdü. Tekrar dene.",
-        "setupFailed": "OpenCode kurulamadı"
+        "setupFailed": "OpenCode kurulamadı",
+        "installLocal": "Yerelde kur",
+        "localInstallSubtitle": "OpenCode CLI bilgisayarınıza kuruluyor. Ücretsiz modeller giriş gerektirmeden hemen çalışır.",
+        "localDialogSubtitle": "Yerel terminalde bir sağlayıcı seçip giriş yapın veya API anahtarı yapıştırın. Bitince Tamam'a tıklayın."
       },
       "ariaLabel": "Bulut ajanı seç",
       "title": "Bulut Ajanı",
@@ -99,8 +102,24 @@
         "wsTimeout": "Terminal bağlantısı zaman aşımına uğradı. Yeniden bağlanmak için Tekrar Dene'ye tıklayın.",
         "retryButton": "Tekrar Dene",
         "vmDisclaimer": "{{agent}} oturumunuz Bulut VM'lerinizin bağlı kalması için şifrelenerek saklanır ve bağlantıyı kestiğinizde silinir. Neuron Runner bu sağlayıcıyla ilişkili değildir; koşullarına uymak sizin sorumluluğunuzdadır.",
-        "vmDisclaimerTerms": "Kullanım Koşulları"
-      }
+        "vmDisclaimerTerms": "Kullanım Koşulları",
+        "localDialogTitle": "{{agent}} bağlantısını bu bilgisayarda yapın",
+        "localInstallTitle": "{{agent}} aracını bu bilgisayara kurun",
+        "dockerDialogTitle": "{{agent}} bağlantısını Docker container'da yapın",
+        "dockerInstallTitle": "{{agent}} aracını Docker container'a kurun",
+        "dockerDisclaimer": "{{agent}} oturum bilgileriniz yalnızca kendi yerel Docker container'ınızda kalır ve Neuron Runner sunucularına yüklenmez. Neuron Runner bu sağlayıcıya bağlı değildir; kullanım şartlarına uymak sizin sorumluluğunuzdadır.",
+        "localDialogSubtitle": "Doğrudan bilgisayarınızdaki resmi CLI üzerinden giriş yapın. Yetkilendirmek için oluşturulan giriş bağlantısına tıklayın.",
+        "localDisclaimer": "{{agent}} oturum bilgileriniz yalnızca kendi bilgisayarınızda kalır ve Neuron Runner sunucularına yüklenmez. Neuron Runner bu sağlayıcıya bağlı değildir; kullanım şartlarına uymak sizin sorumluluğunuzdadır.",
+        "localSyncFailed": "Henüz yerel oturum bilgisi algılanmadı. Yukarıdaki terminalde girişi tamamladıktan sonra Doğrula ve Bağla'ya tıklayın.",
+        "localCliMissing": "CLI hâlâ kuruluyor veya PATH içinde bulunamadı. Yukarıdaki terminal komutu bittikten sonra tekrar deneyin.",
+        "localStartFailed": "Yerel terminal girişi başlatılamadı.",
+        "connectedLocalToast": "{{agent}} bu bilgisayarda bağlandı"
+      },
+      "localTitle": "Yerel Ajan",
+      "localSubtitle": "Doğrudan bu bilgisayarda çalışır",
+      "signInLocalBadge": "Yerelde Giriş Yap",
+      "installSignInLocalBadge": "Kur ve Giriş Yap",
+      "reconnectLocal": "Yerelde giriş yap / hesap değiştir"
     }
   },
   "seo": {

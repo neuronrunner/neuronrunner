@@ -200,9 +200,15 @@ export function selectedRuntimeFor(workspaceUuid: string | null | undefined): st
 const NullComponent = () => null;
 
 // Loaded on first render so this module stays free of UI imports.
-const LazyRuntimePicker = React.lazy(() => import("./RuntimePicker"));
-const RuntimeToolbarSlot = () =>
-  React.createElement(React.Suspense, { fallback: null }, React.createElement(LazyRuntimePicker));
+const LazyOssSidebarMachineSwitcher = React.lazy(() => import("./SidebarMachineSwitcher"));
+const OssSidebarMachineSwitcherSlot: React.ComponentType<
+  import("../types").SidebarMachineSwitcherProps
+> = (props) =>
+  React.createElement(
+    React.Suspense,
+    { fallback: null },
+    React.createElement(LazyOssSidebarMachineSwitcher, props),
+  );
 
 const useRuntimeList = () => {
   const items = useLocalRuntimesStore((state) => state.items);
@@ -216,7 +222,8 @@ export const frontendExtension: NeuronRunnerFrontendExtension = {
   routes: [],
   NavigationEffects: NullComponent,
   settingsTabs: [],
-  WorkspaceToolbarLeading: RuntimeToolbarSlot,
+  WorkspaceToolbarLeading: NullComponent,
+  SidebarMachineSwitcher: OssSidebarMachineSwitcherSlot,
   getWorkspaceToolbarActions: () => [],
   DesktopTabPanel: NullComponent,
   SidebarPlanBadge: NullComponent,

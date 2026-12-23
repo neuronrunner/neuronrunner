@@ -1,6 +1,7 @@
 import { env } from "@/lib/env";
 import { workspaceHeaders, notifyInsufficientBalanceIfNeeded } from "@/lib/axios";
 import {
+  getActiveLocalAgentProvider,
   getActiveLocalAgentTarget,
   inferLocalAgentProviderFromModel,
   subscribeToLocalAgentRun,
@@ -777,6 +778,22 @@ const useChatStore = create<ChatState>()(
 
           const data = await res.json();
           if (controller.signal.aborted || get().requestId !== newRequestId) return;
+          const convWorktreePath = typeof data?.conversation?.worktree_path === "string" ? data.conversation.worktree_path.trim() : "";
+          const activeProj = useSandboxProjectsStore.getState().currentSandbox;
+          if (activeProj?.uuid) {
+            const branchStore = useChatBranchStore.getState();
+            if (convWorktreePath) {
+              const wtName = convWorktreePath.split("/").pop() || "worktree";
+              branchStore?.setActiveWorktree?.(activeProj.uuid, {
+                path: convWorktreePath,
+                name: wtName,
+                branch: wtName,
+                isMain: false,
+              });
+            } else if (!options?.silent) {
+              branchStore?.setActiveWorktree?.(activeProj.uuid, null);
+            }
+          }
           const existingClientKeys = new Map<string, string>();
           for (const existing of get().messages) {
             if (existing.uuid && existing.clientKey) {
@@ -1085,11 +1102,40 @@ const useChatStore = create<ChatState>()(
           ? rawModelToUse.split(":")[0]
           : rawModelToUse;
         const currentConversationId = conversationId ?? get().conversationId;
+        const desktopBridge =
+          typeof window !== "undefined" && (window as any).nrDesktop?.isDesktop
+            ? (window as any).nrDesktop
+            : null;
+        const activeLocalTarget =
+          desktopBridge?.localAgent && typeof getActiveLocalAgentTarget === "function"
+            ? getActiveLocalAgentTarget()
+            : null;
         const sandboxState = useSandboxProjectsStore.getState();
-        const activeProjectId = sandboxState.currentSandbox?.uuid || sandboxState.workspaceSandbox?.uuid;
-        // A branch picked before this chat existed becomes the chat's own checkout with its first message.
-        const chosenBranch = useChatBranchStore.getState().pending;
-        let branchForRequest = chosenBranch && chosenBranch.project === activeProjectId ? chosenBranch : null;
+        const matchedLocalSandbox = activeLocalTarget
+          ? (sandboxState.currentSandbox?.runtime_kind === "local" &&
+            (!activeLocalTarget.folderPath ||
+              sandboxState.currentSandbox.filesystem_path === activeLocalTarget.folderPath)
+              ? sandboxState.currentSandbox
+              : null) ||
+            (activeLocalTarget.folderPath
+              ? sandboxState.sandboxes.find(
+                  (s) =>
+                    s.runtime_kind === "local" &&
+                    s.filesystem_path === activeLocalTarget.folderPath,
+                )
+              : null) ||
+            null
+          : null;
+        const activeCloudProjectId =
+          sandboxState.currentSandbox?.runtime_kind === "local"
+            ? sandboxState.workspaceSandbox?.uuid
+            : sandboxState.currentSandbox?.uuid || sandboxState.workspaceSandbox?.uuid;
+        const activeProjectId = activeLocalTarget ? matchedLocalSandbox?.uuid : activeCloudProjectId;
+        // A worktree or branch picked before this chat existed becomes the chat's checkout with its first message.
+        const branchState = useChatBranchStore.getState();
+        const activeWorktree = !activeLocalTarget && activeProjectId ? branchState?.activeByProject?.[activeProjectId] || null : null;
+        const chosenBranch = branchState?.pending;
+        let branchForRequest = !activeLocalTarget && chosenBranch && chosenBranch.project === activeProjectId ? chosenBranch : null;
         const linkToActiveProject = (conversationUuid?: string | null) => {
           if (activeProjectId && conversationUuid) {
             useSandboxProjectsStore
@@ -1157,7 +1203,7 @@ const useChatStore = create<ChatState>()(
         };
 
         // Upload attached files to sandbox VM at /workspace/.uploads/
-        if (actualHasFiles && actualFiles && activeProjectId) {
+        if (!activeLocalTarget && actualHasFiles && actualFiles && activeProjectId) {
           const targetSandbox = activeProjectId;
           void Promise.all(
             actualFiles.map(async (file) => {
@@ -1305,6 +1351,7 @@ const useChatStore = create<ChatState>()(
           const payload: any = {
             parent_message_id: parentIdToUse,
             project_uuid: activeProjectId,
+            ...(activeWorktree && !activeWorktree.isMain ? { worktree_path: activeWorktree.path } : {}),
             ...(branchForRequest ? { branch: branchForRequest.branch, branch_create: branchForRequest.create } : {}),
             model: modelToUse,
             conversation: currentConversationId || undefined,
@@ -1415,11 +1462,6 @@ const useChatStore = create<ChatState>()(
             },
           });
 
-          const desktopBridge =
-            typeof window !== "undefined" && (window as any).nrDesktop?.isDesktop
-              ? (window as any).nrDesktop
-              : null;
-          const activeLocalTarget = desktopBridge?.localAgent ? getActiveLocalAgentTarget() : null;
           let isLocalAgentRun = false;
           let acceptedConvId: string;
           let acceptedReqId: string;
@@ -1430,8 +1472,9 @@ const useChatStore = create<ChatState>()(
             const localStart = await desktopBridge.localAgent.startRun({
               conversationId: currentConversationId || undefined,
               parentMessageId: actualParentId,
+              sandboxUuid: matchedLocalSandbox?.uuid,
               prompt: provisionalContent,
-              provider: inferLocalAgentProviderFromModel(modelToUse),
+              provider: getActiveLocalAgentProvider() || inferLocalAgentProviderFromModel(modelToUse),
               modelName: modelToUse,
               target: activeLocalTarget,
             });

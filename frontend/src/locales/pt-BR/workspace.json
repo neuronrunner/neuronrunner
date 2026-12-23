@@ -512,15 +512,15 @@
   "projects": {
     "selector": {
       "chooseProjectAria": "Escolher projeto: {{name}}",
-      "noProject": "Nenhum ambiente",
+      "noProject": "Sem projeto",
       "backToProjects": "Voltar aos projetos",
-      "searchPlaceholder": "Encontrar um projeto…",
-      "searchAria": "Pesquisar projetos",
+      "searchPlaceholder": "Buscar projeto…",
+      "searchAria": "Buscar projetos",
       "removeProjectAria": "Remover projeto {{name}}",
       "loadingProjects": "Carregando projetos…",
       "noMatchingProjects": "Nenhum projeto correspondente",
-      "noProjectsYet": "Nenhum ambiente",
-      "newProject": "Novo ambiente",
+      "noProjectsYet": "Ainda não há projetos",
+      "newProject": "Novo projeto em branco",
       "cloneFromGithub": "Clonar do GitHub"
     },
     "create": {
@@ -529,9 +529,9 @@
       "workspaceChangedError": "O espaço de trabalho mudou. Abra o formulário de projeto novamente.",
       "clonedReloadError": "O repositório foi clonado. Recarregue os projetos para abri-lo.",
       "createFailed": "Não foi possível criar o projeto. Tente novamente.",
-      "toastImported": "Repositório importado",
+      "toastImported": "Projeto criado",
       "toastCreated": "Projeto criado",
-      "title": "Novo ambiente",
+      "title": "Novo projeto",
       "description": "Escolha uma nova pasta, um repositório existente ou o GitHub.",
       "backToRepositories": "Voltar aos repositórios",
       "sourceAria": "Origem do projeto",
@@ -575,7 +575,7 @@
     "edit": {
       "updateFailed": "Não foi possível atualizar o projeto.",
       "toastUpdated": "Projeto atualizado",
-      "title": "Configurações do ambiente",
+      "title": "Configurações do projeto",
       "description": "Atualize o nome e a descrição do projeto.",
       "nameLabel": "Nome",
       "descriptionLabel": "Descrição",

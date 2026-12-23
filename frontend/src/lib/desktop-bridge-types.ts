@@ -210,7 +210,7 @@ export interface DetectedIDE {
   command: string;
 }
 
-export type LocalAgentTargetKind = "docker" | "folder";
+export type LocalAgentTargetKind = "docker" | "local" | "folder";
 
 export type LocalAgentProvider = "auto" | "claude" | "codex" | "opencode" | "antigravity";
 
@@ -223,11 +223,21 @@ export interface LocalAgentTarget {
   useBwrap?: boolean;
 }
 
+export interface LocalComputerProject {
+  id: string;
+  name: string;
+  path: string;
+}
+
 export interface LocalAgentProviderStatus {
   id: Exclude<LocalAgentProvider, "auto">;
+  providerKey: "anthropic_sub" | "openai_sub" | "opencode_sub" | "antigravity_sub";
   name: string;
   command: string;
   available: boolean;
+  authenticated: boolean;
+  loginCommand: string;
+  installCommand?: string;
 }
 
 export interface LocalAgentCapabilities {
@@ -241,6 +251,7 @@ export interface StartLocalAgentRunInput {
   requestId?: string;
   userMessageId?: string;
   parentMessageId?: string;
+  sandboxUuid?: string;
   prompt: string;
   title?: string;
   provider?: LocalAgentProvider;
@@ -307,6 +318,57 @@ export interface DesktopAppInfo {
   isPackaged: boolean;
   loopbackOrigin: string;
   activeProfileId: string;
+}
+
+export interface LocalFsFileEntry {
+  uuid: string;
+  path: string;
+  file_size_bytes: number;
+  sha256: string;
+  mime_type: string;
+  is_directory: boolean;
+  modified_at: string | null;
+  created_at: string;
+}
+
+export interface LocalFsListResult {
+  ok: boolean;
+  root: string;
+  files: LocalFsFileEntry[];
+  truncated?: boolean;
+  error?: string;
+}
+
+export interface LocalFsReadResult {
+  ok: boolean;
+  path: string;
+  content: string;
+  isBinary: boolean;
+  size: number;
+  error?: string;
+}
+
+export interface LocalFsReadBase64Result {
+  ok: boolean;
+  path: string;
+  base64: string;
+  mimeType: string;
+  size: number;
+  error?: string;
+}
+
+export interface LocalGitCallResult<T = any> {
+  ok: boolean;
+  data?: T;
+  error?: string;
+  code?: string;
+}
+
+export interface LocalTerminalEvent {
+  sessionId: string;
+  type: "data" | "exit";
+  data?: string;
+  exitCode?: number;
 }
 
 export interface DesktopBridgeAPI {
@@ -381,13 +443,36 @@ export interface DesktopBridgeAPI {
   };
 
   localAgent: {
-    getCapabilities: () => Promise<LocalAgentCapabilities>;
+    getCapabilities: (target?: LocalAgentTarget | null) => Promise<LocalAgentCapabilities>;
     startRun: (input: StartLocalAgentRunInput) => Promise<StartLocalAgentRunResult>;
     cancelRun: (requestId: string) => Promise<{ ok: boolean; error?: string }>;
     listActiveRuns: () => Promise<Array<{ requestId: string; conversationId: string; viewers: number; provider: string; target: LocalAgentTarget }>>;
     getSyncStatus: () => Promise<CloudSyncStatus>;
     setSyncEnabled: (enabled: boolean) => Promise<CloudSyncStatus>;
     flushSync: () => Promise<CloudSyncStatus>;
+  };
+
+  localFs: {
+    list: (rootPath?: string | null) => Promise<LocalFsListResult>;
+    read: (filePath: string) => Promise<LocalFsReadResult>;
+    readBase64: (filePath: string) => Promise<LocalFsReadBase64Result>;
+    write: (filePath: string, content: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
+    writeBase64: (filePath: string, base64: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
+    create: (targetPath: string, isDirectory: boolean) => Promise<{ ok: boolean; path?: string; error?: string }>;
+    rename: (oldPath: string, newPath: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
+    remove: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
+    reveal: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
+  };
+
+  localGit: {
+    call: <T = any>(endpoint: string, params?: Record<string, unknown>) => Promise<LocalGitCallResult<T>>;
+  };
+
+  localTerminal: {
+    create: (input: { sessionId: string; cwd?: string | null; cols?: number; rows?: number }) => Promise<{ ok: boolean; cwd?: string; error?: string }>;
+    write: (sessionId: string, data: string) => Promise<{ ok: boolean }>;
+    resize: (sessionId: string, cols: number, rows: number) => Promise<{ ok: boolean }>;
+    close: (sessionId: string) => Promise<{ ok: boolean }>;
   };
 
   updater: {
@@ -405,6 +490,7 @@ export interface DesktopBridgeAPI {
     onDockerInstallProgress: (cb: (progress: DockerInstallProgress) => void) => () => void;
     onPortForwardsChanged: (cb: (rules: PortForwardRule[]) => void) => () => void;
     onLocalAgentStream: (cb: (event: LocalAgentStreamEvent) => void) => () => void;
+    onLocalTerminalEvent: (cb: (event: LocalTerminalEvent) => void) => () => void;
     onCloudSyncStatusChanged: (cb: (status: CloudSyncStatus) => void) => () => void;
     onUpdateStatusChanged: (cb: (status: DesktopUpdateStatus) => void) => () => void;
   };

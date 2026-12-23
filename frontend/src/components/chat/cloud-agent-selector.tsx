@@ -16,10 +16,32 @@ import NeuronLogo from "@/components/neuron-logo";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { toaster } from "@/components/ui/toaster";
 import { authedAxios } from "@/lib/axios";
+import { getDesktopBridge, type LocalAgentCapabilities, type LocalAgentProvider, type LocalAgentTarget } from "@/lib/desktop-bridge";
 import { env } from "@/lib/env";
+import {
+  LOCAL_AGENT_PROVIDER_CHANGED_EVENT,
+  LOCAL_AGENT_TARGET_CHANGED_EVENT,
+  getActiveLocalAgentProvider,
+  getActiveLocalAgentTarget,
+  setActiveLocalAgentProvider,
+} from "@/lib/request-stream";
 import useChatStore from "@/stores/chat";
 import useModelStore from "@/stores/search-models";
 import useWorkspacesStore from "@/stores/workspaces";
+
+const BYOS_TO_LOCAL_PROVIDER: Record<ByosProvider, Exclude<LocalAgentProvider, "auto">> = {
+  anthropic_sub: "claude",
+  openai_sub: "codex",
+  opencode_sub: "opencode",
+  antigravity_sub: "antigravity",
+};
+
+const LOCAL_TO_BYOS_PROVIDER: Record<Exclude<LocalAgentProvider, "auto">, ByosProvider> = {
+  claude: "anthropic_sub",
+  codex: "openai_sub",
+  opencode: "opencode_sub",
+  antigravity: "antigravity_sub",
+};
 
 const API_BASE = env.API_URL || "";
 export const BYOS_PROVIDER_IDS = new Set<string>(["anthropic_sub", "openai_sub", "antigravity_sub", "opencode_sub"]);
@@ -142,6 +164,67 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
   const [loadingKeys, setLoadingKeys] = useState(false);
   const [refreshingAgent, setRefreshingAgent] = useState<ByosProvider | null>(null);
   const [vmDialogProvider, setVmDialogProvider] = useState<ByosProvider | null>(null);
+  const [localDialogInstallOnly, setLocalDialogInstallOnly] = useState(false);
+
+  const desktopBridge = getDesktopBridge();
+  const [activeLocalTarget, setActiveLocalTargetState] = useState<LocalAgentTarget | null>(() =>
+    getActiveLocalAgentTarget()
+  );
+  const [activeLocalProvider, setActiveLocalProviderState] = useState<Exclude<LocalAgentProvider, "auto"> | null>(() =>
+    getActiveLocalAgentProvider()
+  );
+  const [localCaps, setLocalCaps] = useState<LocalAgentCapabilities | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTargetChanged = () => setActiveLocalTargetState(getActiveLocalAgentTarget());
+    const onProviderChanged = () => setActiveLocalProviderState(getActiveLocalAgentProvider());
+    window.addEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+    window.addEventListener(LOCAL_AGENT_PROVIDER_CHANGED_EVENT, onProviderChanged);
+    return () => {
+      window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+      window.removeEventListener(LOCAL_AGENT_PROVIDER_CHANGED_EVENT, onProviderChanged);
+    };
+  }, []);
+
+  const isLocalComputer = Boolean(
+    desktopBridge?.localAgent &&
+      (activeLocalTarget?.kind === "local" ||
+        activeLocalTarget?.kind === "folder" ||
+        activeLocalTarget?.kind === "docker")
+  );
+  const isLocalDocker = isLocalComputer && activeLocalTarget?.kind === "docker";
+
+  const fetchLocalCapabilities = useCallback(async () => {
+    if (!isLocalComputer || !desktopBridge?.localAgent) return null;
+    setLoadingKeys(true);
+    try {
+      const caps = await desktopBridge.localAgent.getCapabilities(activeLocalTarget);
+      setLocalCaps(caps);
+      return caps;
+    } catch {
+      return null;
+    } finally {
+      setLoadingKeys(false);
+    }
+  }, [activeLocalTarget, desktopBridge, isLocalComputer]);
+
+  useEffect(() => {
+    if (isLocalComputer) {
+      void fetchLocalCapabilities();
+    } else {
+      setLocalCaps(null);
+    }
+  }, [isLocalComputer, activeLocalTarget?.kind, activeLocalTarget?.containerName, open, fetchLocalCapabilities]);
+
+  const localStatusByByos = useMemo(() => {
+    const map = new Map<ByosProvider, LocalAgentCapabilities["providers"][number]>();
+    for (const p of localCaps?.providers || []) {
+      const byos = p.providerKey || LOCAL_TO_BYOS_PROVIDER[p.id];
+      if (byos) map.set(byos, p);
+    }
+    return map;
+  }, [localCaps]);
 
   const lastNeuronModelRef = useRef<string>("");
 
@@ -156,6 +239,16 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
   );
 
   const activeAgentId: AgentId | null = useMemo(() => {
+    if (isLocalComputer) {
+      if (activeLocalProvider) {
+        return LOCAL_TO_BYOS_PROVIDER[activeLocalProvider];
+      }
+      const firstReady = localCaps?.providers.find((p) => p.available && p.authenticated);
+      if (firstReady) {
+        return firstReady.providerKey || LOCAL_TO_BYOS_PROVIDER[firstReady.id];
+      }
+      return null;
+    }
     const providerName = activeModelObj?.provider_name;
     if (providerName === "anthropic_sub" || selectedModel.includes("-byos-claude-")) {
       return "anthropic_sub";
@@ -173,7 +266,7 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
       return "neuron";
     }
     return null;
-  }, [activeModelObj, selectedModel]);
+  }, [activeLocalProvider, activeModelObj, isLocalComputer, localCaps, selectedModel]);
 
   useEffect(() => {
     if (activeAgentId === "neuron" && selectedModel) {
@@ -197,13 +290,18 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
   }, [workspaceUuid]);
 
   useEffect(() => {
-    if (open && workspaceUuid) {
+    if (!isLocalComputer && open && workspaceUuid) {
       void fetchProviderKeys();
     }
-  }, [open, workspaceUuid, fetchProviderKeys]);
+  }, [isLocalComputer, open, workspaceUuid, fetchProviderKeys]);
 
   const isAgentConnected = useCallback(
     (id: AgentId): boolean => {
+      if (isLocalComputer) {
+        if (id === "neuron") return false;
+        const st = localStatusByByos.get(id);
+        return Boolean(st?.available && st?.authenticated);
+      }
       if (id === "neuron") {
         if (neuronModels.length > 0) return true;
         return providerKeys.some((k) => k.auth_type !== "subscription" && !BYOS_PROVIDER_IDS.has(k.provider));
@@ -211,7 +309,7 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
       if (providerKeys.some((k) => k.provider === id)) return true;
       return models.some((m) => m.provider_name === id);
     },
-    [neuronModels.length, providerKeys, models]
+    [isLocalComputer, localStatusByByos, neuronModels.length, providerKeys, models]
   );
 
   const agentModelCount = useCallback(
@@ -307,6 +405,13 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
 
   const activateAgentModel = useCallback(
     (agentId: AgentId) => {
+      if (isLocalComputer) {
+        if (agentId !== "neuron") {
+          setActiveLocalAgentProvider(BYOS_TO_LOCAL_PROVIDER[agentId]);
+        }
+        setOpen(false);
+        return;
+      }
       if (agentId === "neuron") {
         const currentNeuronModels = useModelStore
           .getState()
@@ -334,13 +439,26 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
       // refresh button does that (selecting OpenCode must not start a VM).
       if (agentId !== "opencode_sub") void refreshLiveModelsForAgent(agentId);
     },
-    [fetchModelDetails, findModelForByosProvider, openProviderKeysSettings, refreshLiveModelsForAgent, setSelectedModel]
+    [fetchModelDetails, findModelForByosProvider, isLocalComputer, openProviderKeysSettings, refreshLiveModelsForAgent, setSelectedModel]
   );
 
   const finishVmConnect = useCallback(
     async (provider: ByosProvider) => {
       const def = AGENT_DEFINITIONS.find((a) => a.id === provider);
       const agentLabel = def ? t(def.labelKey, { defaultValue: def.fallbackLabel }) : provider;
+      if (isLocalComputer) {
+        await fetchLocalCapabilities();
+        setActiveLocalAgentProvider(BYOS_TO_LOCAL_PROVIDER[provider]);
+        toaster.create({
+          title: t("home.agentSelector.oauth.connectedLocalToast", {
+            agent: agentLabel,
+            defaultValue: "{{agent}} connected on this computer",
+          }),
+          type: "success",
+          duration: 3500,
+        });
+        return;
+      }
       await Promise.all([fetchProviderKeys(), useModelStore.getState().fetchFirstPage()]);
       activateAgentModel(provider);
       toaster.create({
@@ -352,10 +470,16 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
         duration: 3500,
       });
     },
-    [activateAgentModel, fetchProviderKeys, t]
+    [activateAgentModel, fetchLocalCapabilities, fetchProviderKeys, isLocalComputer, t]
   );
 
-  const openVmConnect = (provider: ByosProvider) => {
+  const openVmConnect = (provider: ByosProvider, options?: { installOnly?: boolean }) => {
+    if (isLocalComputer) {
+      setOpen(false);
+      setLocalDialogInstallOnly(Boolean(options?.installOnly));
+      setVmDialogProvider(provider);
+      return;
+    }
     if (!workspaceUuid) {
       toaster.create({
         title: t("home.agentSelector.oauth.noWorkspace", {
@@ -375,6 +499,7 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
       return;
     }
     setOpen(false);
+    setLocalDialogInstallOnly(false);
     setVmDialogProvider(provider);
   };
 
@@ -418,6 +543,19 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
   };
 
   const handleAgentClick = (agent: AgentDefinition) => {
+    if (isLocalComputer) {
+      if (agent.id === "neuron") return;
+      if (isAgentConnected(agent.id)) {
+        activateAgentModel(agent.id);
+        return;
+      }
+      if (agent.id === "opencode_sub") {
+        openVmConnect("opencode_sub", { installOnly: true });
+        return;
+      }
+      openVmConnect(agent.id);
+      return;
+    }
     if (agent.id === "neuron") {
       if (isAgentConnected("neuron")) {
         activateAgentModel("neuron");
@@ -437,7 +575,16 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
     openVmConnect(agent.id);
   };
 
+  const visibleAgents = useMemo(
+    () => (isLocalComputer ? AGENT_DEFINITIONS.filter((a) => a.id !== "neuron") : AGENT_DEFINITIONS),
+    [isLocalComputer]
+  );
+
   const activeDef = activeAgentId ? AGENT_DEFINITIONS.find((a) => a.id === activeAgentId) || null : null;
+  const activeDialogLocalStatus = vmDialogProvider ? localStatusByByos.get(vmDialogProvider) : undefined;
+  const activeDialogLocalCommand = activeDialogLocalStatus
+    ? (localDialogInstallOnly && activeDialogLocalStatus.installCommand) || activeDialogLocalStatus.loginCommand
+    : undefined;
 
   return (
     <>
@@ -491,22 +638,33 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
             <div className="flex items-center justify-between border-b border-border/60 bg-gradient-to-b from-muted/30 to-transparent px-4 py-3">
               <div>
                 <p className="text-[13px] font-semibold tracking-tight text-foreground">
-                  {t("home.agentSelector.title", { defaultValue: "Cloud Agent" })}
+                  {isLocalComputer
+                    ? t("home.agentSelector.localTitle", { defaultValue: "Local Agent" })
+                    : t("home.agentSelector.title", { defaultValue: "Cloud Agent" })}
                 </p>
                 <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                   <span className="inline-flex h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.75)]" />
-                  <span>{vmAttached ? t("home.status.vmAttached") : t("home.status.ready")}</span>
+                  <span>
+                    {isLocalDocker
+                      ? `Docker · ${activeLocalTarget?.label || activeLocalTarget?.containerName}`
+                      : isLocalComputer
+                        ? t("home.agentSelector.localSubtitle", { defaultValue: "Runs directly on this computer" })
+                        : vmAttached
+                          ? t("home.status.vmAttached")
+                          : t("home.status.ready")}
+                  </span>
                 </p>
               </div>
               {loadingKeys && <LuLoader className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
             </div>
 
             <div className="space-y-1.5 p-2">
-              {AGENT_DEFINITIONS.map((agent) => {
+              {visibleAgents.map((agent) => {
                 const isSelected = activeAgentId === agent.id;
                 const connected = isAgentConnected(agent.id);
-                const count = agentModelCount(agent.id);
+                const count = isLocalComputer ? 0 : agentModelCount(agent.id);
                 const isRefreshing = refreshingAgent === agent.id;
+                const localStatus = isLocalComputer && agent.id !== "neuron" ? localStatusByByos.get(agent.id) : undefined;
 
                 return (
                   <div
@@ -568,11 +726,17 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
                         </span>
                       ) : (
                         <span className="shrink-0 rounded-full border border-border/80 bg-background/85 px-2.5 py-1 font-mono text-[10px] font-medium text-foreground/85 shadow-sm transition-all group-hover:border-foreground/30 group-hover:bg-background group-hover:text-foreground">
-                          {agent.id === "opencode_sub"
-                            ? t("home.agentSelector.opencode.useFree", { defaultValue: "Use for free" })
-                            : agent.id === "neuron"
-                            ? t("home.agentSelector.addApiKeyBadge", { defaultValue: "Add API Key" })
-                            : t("home.agentSelector.oauthConnectBadge", { defaultValue: "Connect in sandbox" })}
+                          {isLocalComputer
+                            ? agent.id === "opencode_sub"
+                              ? t("home.agentSelector.opencode.installLocal", { defaultValue: "Install locally" })
+                              : localStatus?.available
+                                ? t("home.agentSelector.signInLocalBadge", { defaultValue: "Sign in locally" })
+                                : t("home.agentSelector.installSignInLocalBadge", { defaultValue: "Install & Sign in" })
+                            : agent.id === "opencode_sub"
+                              ? t("home.agentSelector.opencode.useFree", { defaultValue: "Use for free" })
+                              : agent.id === "neuron"
+                                ? t("home.agentSelector.addApiKeyBadge", { defaultValue: "Add API Key" })
+                                : t("home.agentSelector.oauthConnectBadge", { defaultValue: "Connect in sandbox" })}
                         </span>
                       )}
                     </button>
@@ -595,14 +759,20 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
                       <div className="mr-1.5 flex shrink-0 items-center gap-0.5 rounded-lg border border-border/50 bg-background/45 p-0.5 backdrop-blur-sm">
                         <button
                           type="button"
-                          title="Sync live models"
-                          aria-label="Sync live models"
+                          title={isLocalComputer ? "Refresh local status" : "Sync live models"}
+                          aria-label={isLocalComputer ? "Refresh local status" : "Sync live models"}
                           disabled={isRefreshing}
-                          onClick={() =>
-                            agent.id === "opencode_sub" && !providerKeys.some((k) => k.provider === "opencode_sub")
-                              ? void setupOpencode()
-                              : void refreshLiveModelsForAgent(agent.id as ByosProvider, true)
-                          }
+                          onClick={() => {
+                            if (isLocalComputer) {
+                              void fetchLocalCapabilities();
+                              return;
+                            }
+                            if (agent.id === "opencode_sub" && !providerKeys.some((k) => k.provider === "opencode_sub")) {
+                              void setupOpencode();
+                            } else {
+                              void refreshLiveModelsForAgent(agent.id as ByosProvider, true);
+                            }
+                          }}
                           className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
                         >
                           <LuRefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
@@ -612,12 +782,16 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
                           title={
                             agent.id === "opencode_sub"
                               ? t("home.agentSelector.opencode.signIn", { defaultValue: "Sign in or add an API key" })
-                              : t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })
+                              : isLocalComputer
+                                ? t("home.agentSelector.reconnectLocal", { defaultValue: "Sign in / switch account locally" })
+                                : t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })
                           }
                           aria-label={
                             agent.id === "opencode_sub"
                               ? t("home.agentSelector.opencode.signIn", { defaultValue: "Sign in or add an API key" })
-                              : t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })
+                              : isLocalComputer
+                                ? t("home.agentSelector.reconnectLocal", { defaultValue: "Sign in / switch account locally" })
+                                : t("home.agentSelector.reconnect", { defaultValue: "Reconnect in sandbox" })
                           }
                           onClick={() => openVmConnect(agent.id as ByosProvider)}
                           className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
@@ -638,8 +812,16 @@ export default function CloudAgentSelector({ vmAttached = false, variant = "pill
         open={Boolean(vmDialogProvider)}
         provider={vmDialogProvider}
         workspaceUuid={workspaceUuid}
+        mode={isLocalComputer ? "local" : "cloud"}
+        localTarget={isLocalComputer ? activeLocalTarget : null}
+        localCommand={activeDialogLocalCommand}
+        localCwd={activeLocalTarget?.folderPath}
+        localInstallOnly={localDialogInstallOnly}
         onOpenChange={(next) => {
-          if (!next) setVmDialogProvider(null);
+          if (!next) {
+            setVmDialogProvider(null);
+            setLocalDialogInstallOnly(false);
+          }
         }}
         onConnected={finishVmConnect}
       />

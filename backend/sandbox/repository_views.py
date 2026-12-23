@@ -263,6 +263,11 @@ class RepositoryWorktreeView(APIView):
         project, conversation, failure = self._context(request, sandbox_uuid)
         if failure:
             return failure
+        if getattr(project, "runtime_kind", "cloud") == "local":
+            return Response(
+                {"error": "Local computer repositories are managed locally by the Desktop app.", "code": "local_project_runtime"},
+                status=400,
+            )
         try:
             return Response(action(project, conversation))
         except RepositoryUnavailable as error:
@@ -279,6 +284,17 @@ class RepositoryWorktreeView(APIView):
         return self._run(request, sandbox_uuid, conversation_worktree.checkout_status)
 
     def post(self, request, sandbox_uuid):
+        if "worktree_path" in request.data and not request.data.get("branch"):
+            worktree_path = request.data.get("worktree_path") or ""
+            if not isinstance(worktree_path, str):
+                return Response({"error": "Choose a valid worktree path."}, status=400)
+            return self._run(
+                request,
+                sandbox_uuid,
+                lambda project, conversation: conversation_worktree.select_worktree(
+                    project, conversation, worktree_path
+                ),
+            )
         branch = request.data.get("branch")
         if not isinstance(branch, str) or not branch:
             return Response({"error": "Choose a valid branch name."}, status=400)
@@ -288,6 +304,153 @@ class RepositoryWorktreeView(APIView):
 
     def delete(self, request, sandbox_uuid):
         return self._run(request, sandbox_uuid, conversation_worktree.detach)
+
+
+class RepositoryWorktreesView(APIView):
+    """List, create, and remove first-class named Git worktrees for a project."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _resolve_project(self, request, sandbox_uuid):
+        from .models import Sandbox
+
+        access = _get_accessible_project(request.user, sandbox_uuid)
+        req_path = (request.data.get("path") if isinstance(request.data, dict) else None) or request.query_params.get("path") or ""
+        cleaned = str(req_path).rstrip("/")
+        if cleaned and cleaned != "/workspace" and access.filesystem_path.rstrip("/") != cleaned:
+            matched = Sandbox.objects.filter(
+                workspace_id=access.workspace_id,
+                filesystem_path=cleaned,
+            ).first()
+            if matched:
+                return matched
+        return access
+
+    def _resolve_conversation(self, request, project):
+        from chat.models import Conversation
+
+        conv_id = request.data.get("conversation_id") if isinstance(request.data, dict) else None
+        if not conv_id:
+            return None
+        try:
+            return Conversation.objects.filter(pk=conv_id, workspace_id=project.workspace_id).filter(
+                models.Q(user=request.user) | models.Q(workspace__memberships__user=request.user)
+            ).distinct().first()
+        except (ValueError, DjangoValidationError):
+            return None
+
+    def get(self, request, sandbox_uuid):
+        project = self._resolve_project(request, sandbox_uuid)
+        if getattr(project, "runtime_kind", "cloud") == "local":
+            return Response(
+                {"error": "Local computer repositories are managed locally by the Desktop app.", "code": "local_project_runtime"},
+                status=400,
+            )
+        repo_path = conversation_worktree.project_repository_path(project)
+        if not _has_live_runtime(project):
+            fallback = _db_environment_status(project.workspace, repo_path, request.user)
+            if fallback:
+                return Response({
+                    "worktrees": [{
+                        "path": repo_path,
+                        "name": repo_path.rsplit("/", 1)[-1] or project.slug,
+                        "branch": fallback.get("branch") or "main",
+                        "head": "",
+                        "is_main": True,
+                        "dirty_count": 0,
+                        "locked": False,
+                        "prunable": False,
+                        "conversation_count": 0,
+                    }],
+                    "branches": fallback.get("branches") or [],
+                    "repository_path": repo_path,
+                    "offline": True,
+                })
+            return _no_vm_response()
+        try:
+            return Response(conversation_worktree.list_worktrees(project))
+        except RepositoryUnavailable as error:
+            return Response({"error": str(error), "code": error.code}, status=404)
+        except ValueError as error:
+            return Response({"error": str(error)}, status=400)
+        except (OSError, subprocess.TimeoutExpired):
+            return Response({"error": "Git could not list worktrees. Refresh and try again."}, status=400)
+        except Exception:
+            logger.exception("Listing worktrees failed")
+            return Response({"error": "The workspace is temporarily unavailable."}, status=503)
+
+    def post(self, request, sandbox_uuid):
+        project = self._resolve_project(request, sandbox_uuid)
+        if getattr(project, "runtime_kind", "cloud") == "local":
+            return Response(
+                {"error": "Local computer repositories are managed locally by the Desktop app.", "code": "local_project_runtime"},
+                status=400,
+            )
+        if not _has_running_vm(project):
+            return _no_vm_response()
+        branch = request.data.get("branch")
+        if not isinstance(branch, str) or not branch.strip():
+            return Response({"error": "Choose a valid branch name."}, status=400)
+        name = request.data.get("name") or ""
+        base_branch = request.data.get("base_branch") or ""
+        create_branch = request.data.get("create_branch", True) is not False
+        fetch = request.data.get("fetch") is True
+        token = _get_user_github_token(request.user, _requested_account(request)) if fetch else None
+        conversation = self._resolve_conversation(request, project)
+        try:
+            result = conversation_worktree.create_worktree(
+                project,
+                branch=branch.strip(),
+                name=str(name).strip() if isinstance(name, str) else "",
+                base_branch=str(base_branch).strip() if isinstance(base_branch, str) else "",
+                create_branch=create_branch,
+                fetch=fetch,
+                token=token,
+                conversation=conversation,
+            )
+            return Response(result, status=201)
+        except RepositoryUnavailable as error:
+            return Response({"error": str(error), "code": error.code}, status=404)
+        except ValueError as error:
+            return Response({"error": str(error)}, status=400)
+        except (OSError, subprocess.TimeoutExpired):
+            return Response({"error": "Git could not create the worktree. Refresh and try again."}, status=400)
+        except Exception:
+            logger.exception("Creating worktree failed")
+            return Response({"error": "The workspace is temporarily unavailable."}, status=503)
+
+    def delete(self, request, sandbox_uuid):
+        project = self._resolve_project(request, sandbox_uuid)
+        if getattr(project, "runtime_kind", "cloud") == "local":
+            return Response(
+                {"error": "Local computer repositories are managed locally by the Desktop app.", "code": "local_project_runtime"},
+                status=400,
+            )
+        if not _has_running_vm(project):
+            return _no_vm_response()
+        worktree_path = (
+            (request.data.get("worktree_path") if isinstance(request.data, dict) else None)
+            or request.query_params.get("worktree_path")
+            or ""
+        )
+        force = (
+            (request.data.get("force") is True if isinstance(request.data, dict) else False)
+            or request.query_params.get("force") in ("1", "true", "True")
+        )
+        if not isinstance(worktree_path, str) or not worktree_path.strip():
+            return Response({"error": "Choose a worktree to remove."}, status=400)
+        try:
+            result = conversation_worktree.remove_worktree(project, worktree_path.strip(), force=force)
+            return Response(result)
+        except RepositoryUnavailable as error:
+            return Response({"error": str(error), "code": error.code}, status=404)
+        except ValueError as error:
+            return Response({"error": str(error)}, status=400)
+        except (OSError, subprocess.TimeoutExpired):
+            return Response({"error": "Git could not remove the worktree. Refresh and try again."}, status=400)
+        except Exception:
+            logger.exception("Removing worktree failed")
+            return Response({"error": "The workspace is temporarily unavailable."}, status=503)
 
 
 class RepositoryPushView(RepositoryWriteView):

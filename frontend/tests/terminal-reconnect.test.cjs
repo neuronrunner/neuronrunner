@@ -58,6 +58,7 @@ function mountTerminal(t, postTicket) {
     if (id === '@xterm/addon-fit') return { FitAddon: class { fit() {} } };
     if (id === '@/stores/workspace-tabs') return { __esModule: true, default: selector => selector(tabs) };
     if (id === '@/stores/sandbox-projects') return { __esModule: true, default: selector => selector({ workspaceSandbox: { uuid: 'workspace-one' } }) };
+    if (id === '@/stores/chat-branch') return { useChatBranchStore: selector => selector({ activeByProject: {} }) };
     if (id === '@/stores/auth') return { __esModule: true, default: selector => selector({ token: 'access-token' }) };
     if (id === '@/lib/utils') return { cn: () => '' };
     if (id === '@/lib/axios') return { authedAxios: { post: async (...args) => {

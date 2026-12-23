@@ -13,7 +13,9 @@ import subprocess
 import sys
 
 SKIP_DIRS = {".git", ".worktrees", "node_modules", ".venv", "venv", "__pycache__", ".next", "vendor"}
-WORKTREE_PATH = re.compile(r"/workspace/\.worktrees/[0-9a-f]{32}-[0-9a-f]{8}")
+WORKTREE_PATH = re.compile(
+    r"/workspace/\.worktrees/(?:[0-9a-f]{32}-[0-9a-f]{8}|[A-Za-z0-9][A-Za-z0-9._-]{0,79}/[A-Za-z0-9][A-Za-z0-9._-]{0,79})"
+)
 
 
 class RepositoryUnavailable(ValueError):
@@ -250,9 +252,140 @@ def detach_worktree(root: Path, repository: Path, data: dict) -> None:
         return
     if not is_repository(worktree, root):
         raise ValueError("The agent workspace folder is not a Git checkout.")
-    if git(worktree, "status", "--porcelain=v1", "--untracked-files=all").strip():
-        raise ValueError("This chat's branch checkout has uncommitted changes. Commit or discard them first.")
-    git(repository, "worktree", "remove", str(worktree), required=True)
+    if not data.get("force") and git(worktree, "status", "--porcelain=v1", "--untracked-files=all").strip():
+        raise ValueError("This worktree has uncommitted changes. Commit, discard, or force remove it.")
+    args = ["worktree", "remove"]
+    if data.get("force") is True:
+        args.append("--force")
+    args.append(str(worktree))
+    git(repository, *args, required=True)
+
+
+def list_worktrees(root: Path, repository: Path) -> dict:
+    """List the main checkout and all linked git worktrees with branch and dirty counts."""
+    git(repository, "worktree", "prune")
+    raw = git(repository, "worktree", "list", "--porcelain", required=True)
+    repo_resolved = repository.resolve()
+    root_resolved = root.resolve()
+    entries: list[dict] = []
+    block: dict[str, object] = {}
+
+    def flush_block() -> None:
+        wt_raw = block.get("worktree")
+        if not isinstance(wt_raw, str) or not wt_raw:
+            return
+        wt_path = Path(wt_raw).resolve()
+        if not wt_path.is_relative_to(root_resolved):
+            return
+        rel = wt_path.relative_to(root_resolved)
+        ws_path = "/workspace" if str(rel) == "." else f"/workspace/{rel.as_posix()}"
+        is_main = wt_path == repo_resolved
+        branch_ref = block.get("branch")
+        if isinstance(branch_ref, str) and branch_ref:
+            branch = branch_ref.removeprefix("refs/heads/")
+        elif block.get("detached"):
+            branch = "Detached HEAD"
+        else:
+            branch = git(wt_path, "symbolic-ref", "HEAD").strip().removeprefix("refs/heads/") or "Detached HEAD"
+        head = str(block.get("HEAD") or "")[:7]
+        dirty_count = 0
+        if wt_path.is_dir() and is_repository(wt_path, root_resolved):
+            porcelain = git(wt_path, "status", "--porcelain=v1", "--untracked-files=all")
+            dirty_count = sum(1 for ln in porcelain.splitlines() if ln.strip())
+        entries.append({
+            "path": ws_path,
+            "name": wt_path.name,
+            "branch": branch,
+            "head": head,
+            "is_main": is_main,
+            "dirty_count": dirty_count,
+            "locked": bool(block.get("locked")),
+            "prunable": bool(block.get("prunable")),
+        })
+
+    for line in raw.splitlines():
+        if not line.strip():
+            flush_block()
+            block = {}
+            continue
+        key, _, value = line.partition(" ")
+        if key in {"detached", "bare", "locked", "prunable"}:
+            block[key] = True
+        else:
+            block[key] = value.strip()
+    flush_block()
+
+    # Keep main checkout first, then linked worktrees alphabetically.
+    entries.sort(key=lambda item: (0 if item["is_main"] else 1, str(item["name"]).lower()))
+    local = branch_names(repository)
+    remote = branch_names(repository, remote=True)
+    branches = [{"name": name, "remote": False} for name in local]
+    branches.extend({"name": name, "remote": True} for name in remote if not name.endswith("/HEAD"))
+    repo_rel = repo_resolved.relative_to(root_resolved)
+    repo_ws = "/workspace" if str(repo_rel) == "." else f"/workspace/{repo_rel.as_posix()}"
+    return {"worktrees": entries, "branches": branches, "repository_path": repo_ws}
+
+
+def create_worktree(root: Path, repository: Path, data: dict) -> dict:
+    """Create a named linked worktree for a new or existing branch."""
+    branch = data.get("branch")
+    if not isinstance(branch, str) or not branch.strip() or len(branch.strip()) > 250:
+        raise ValueError("Choose a valid branch name.")
+    branch = branch.strip()
+    git(repository, "check-ref-format", "--branch", branch, required=True)
+    worktree = worktree_location(root, data)
+    if worktree.exists():
+        raise ValueError("A worktree with this name already exists. Choose a different name.")
+
+    exclude = Path(git(repository, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude").strip())
+    if exclude.parent.is_dir() and ".worktrees/" not in (exclude.read_text(errors="replace").splitlines() if exclude.exists() else []):
+        with exclude.open("a") as stream:
+            stream.write(".worktrees/\n")
+
+    worktree.parent.mkdir(parents=True, exist_ok=True)
+    git(repository, "worktree", "prune")
+
+    base_branch = data.get("base_branch")
+    if isinstance(base_branch, str):
+        base_branch = base_branch.strip()
+    else:
+        base_branch = ""
+    local = branch_names(repository)
+    remote = branch_names(repository, remote=True)
+    if base_branch:
+        if base_branch.startswith("-") or "\0" in base_branch:
+            raise ValueError("Choose a valid base branch.")
+        git(repository, "check-ref-format", "--branch", base_branch.removeprefix("origin/"), required=True)
+        if base_branch not in local and base_branch not in remote:
+            raise ValueError("Base branch not found. Refresh branches and try again.")
+
+    create_new = data.get("create_branch")
+    if branch in local:
+        git(repository, "worktree", "add", str(worktree), branch, required=True, timeout=120)
+    elif create_new is False:
+        if data.get("fetch") is True:
+            fetch_remote_branch(repository, {"branch": branch, "fetch": True, "token": data.get("token")}, local)
+            remote = branch_names(repository, remote=True)
+        if branch in remote and "/" in branch:
+            local_name = branch.partition("/")[2]
+            if local_name in local:
+                check_tracking(repository, local_name, branch)
+                git(repository, "worktree", "add", str(worktree), local_name, required=True, timeout=120)
+            else:
+                git(repository, "worktree", "add", "--track", "-b", local_name, str(worktree), branch, required=True, timeout=120)
+        elif f"origin/{branch}" in remote and "/" not in branch:
+            git(repository, "worktree", "add", "--track", "-b", branch, str(worktree), f"origin/{branch}", required=True, timeout=120)
+        else:
+            raise ValueError("Branch not found. Choose an existing branch or enable creating a new branch.")
+    else:
+        cmd = ["worktree", "add", "-b", branch, str(worktree)]
+        if base_branch:
+            cmd.append(base_branch)
+        git(repository, *cmd, required=True, timeout=120)
+
+    listing = list_worktrees(root, repository)
+    created = next((item for item in listing["worktrees"] if item["path"] == data["worktree_path"]), None)
+    return {**listing, "created": created}
 
 
 def read(root: Path, operation: str, workspace_path: str = "/workspace", file: str = "", data: dict | None = None) -> dict:
@@ -357,6 +490,13 @@ def read(root: Path, operation: str, workspace_path: str = "/workspace", file: s
     if operation == "worktree_detach":
         detach_worktree(root, path, data or {})
         return read(root, "status", workspace_path)
+    if operation == "worktrees_list":
+        return list_worktrees(root, path)
+    if operation == "worktree_create":
+        return create_worktree(root, path, data or {})
+    if operation == "worktree_remove":
+        detach_worktree(root, path, data or {})
+        return list_worktrees(root, path)
     if operation == "push":
         data = data or {}
         branch = data.get("branch") or git(path, "symbolic-ref", "HEAD").strip().removeprefix("refs/heads/")

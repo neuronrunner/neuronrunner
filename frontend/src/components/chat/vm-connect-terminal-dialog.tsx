@@ -28,6 +28,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { authedAxios } from "@/lib/axios";
+import { getDesktopBridge, type LocalAgentTarget } from "@/lib/desktop-bridge";
 import { env } from "@/lib/env";
 import useAuthStore from "@/stores/auth";
 
@@ -49,6 +50,11 @@ interface Props {
   open: boolean;
   provider: ByosProvider | null;
   workspaceUuid?: string | null;
+  mode?: "cloud" | "local";
+  localTarget?: LocalAgentTarget | null;
+  localCommand?: string | null;
+  localCwd?: string | null;
+  localInstallOnly?: boolean;
   onOpenChange: (open: boolean) => void;
   onConnected: (provider: ByosProvider) => Promise<void> | void;
 }
@@ -101,12 +107,20 @@ export default function VmConnectTerminalDialog({
   open,
   provider,
   workspaceUuid,
+  mode = "cloud",
+  localTarget,
+  localCommand,
+  localCwd,
+  localInstallOnly = false,
   onOpenChange,
   onConnected,
 }: Props) {
   const { t } = useTranslation("landing");
   const { theme, resolvedTheme } = useTheme();
   const token = useAuthStore((s) => s.token);
+  const desktopBridge = getDesktopBridge();
+  const isLocalMode = mode === "local" && Boolean(desktopBridge?.localTerminal && desktopBridge?.localAgent);
+  const isLocalDocker = isLocalMode && localTarget?.kind === "docker";
   const selectedVMUuid: string | null = null;
   const fetchVMs = async (_ws?: string, _force?: boolean) => {};
   const isLight =
@@ -118,6 +132,8 @@ export default function VmConnectTerminalDialog({
   const fitAddonRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const controlWsRef = useRef<WebSocket | null>(null);
+  const localSessionIdRef = useRef<string | null>(null);
+  const localUnsubRef = useRef<(() => void) | null>(null);
   const activeVmUuidRef = useRef<string | null>(null);
   const outputBufferRef = useRef("");
   const commandDispatchedRef = useRef(false);
@@ -145,8 +161,21 @@ export default function VmConnectTerminalDialog({
   // Text and Enter are sent separately so TUI prompts treat Enter as a keypress, not part of a paste.
   const submitPastedCode = useCallback((): boolean => {
     const code = pasteCode.trim();
+    if (!code) return false;
+    if (isLocalMode) {
+      const sid = localSessionIdRef.current;
+      if (!sid || !desktopBridge?.localTerminal) return false;
+      void desktopBridge.localTerminal.write(sid, code);
+      window.setTimeout(() => {
+        if (localSessionIdRef.current === sid) {
+          void desktopBridge.localTerminal.write(sid, "\r");
+        }
+      }, 150);
+      setPasteCode("");
+      return true;
+    }
     const ws = wsRef.current;
-    if (!code || ws?.readyState !== WebSocket.OPEN) return false;
+    if (ws?.readyState !== WebSocket.OPEN) return false;
     ws.send(JSON.stringify({ type: "input", data: code }));
     window.setTimeout(() => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -155,9 +184,22 @@ export default function VmConnectTerminalDialog({
     }, 150);
     setPasteCode("");
     return true;
-  }, [pasteCode]);
+  }, [desktopBridge, isLocalMode, pasteCode]);
 
   const cleanupConnection = useCallback(() => {
+    if (localUnsubRef.current) {
+      try {
+        localUnsubRef.current();
+      } catch {
+        // Ignore
+      }
+      localUnsubRef.current = null;
+    }
+    if (localSessionIdRef.current && desktopBridge?.localTerminal) {
+      const sid = localSessionIdRef.current;
+      localSessionIdRef.current = null;
+      void desktopBridge.localTerminal.close(sid).catch(() => {});
+    }
     for (const sock of new Set([wsRef.current, controlWsRef.current])) {
       if (!sock) continue;
       sock.onopen = sock.onmessage = sock.onerror = sock.onclose = null;
@@ -178,17 +220,48 @@ export default function VmConnectTerminalDialog({
       termRef.current = null;
     }
     fitAddonRef.current = null;
-  }, []);
+  }, [desktopBridge]);
 
   const syncFromVm = useCallback(
     async (silent: boolean) => {
-      if (!workspaceUuid || !provider || syncedRef.current || syncInFlightRef.current) return;
+      if (!provider || syncedRef.current || syncInFlightRef.current) return;
+      if (!isLocalMode && !workspaceUuid) return;
       syncInFlightRef.current = true;
       if (!silent) {
         setIsSyncing(true);
         setErrorText(null);
       }
       try {
+        if (isLocalMode && desktopBridge?.localAgent) {
+          const caps = await desktopBridge.localAgent.getCapabilities(localTarget);
+          const match = caps.providers.find((p) => p.providerKey === provider);
+          const ready =
+            provider === "opencode_sub"
+              ? Boolean(match?.available)
+              : Boolean(match?.available && match?.authenticated);
+          if (!ready) {
+            if (!silent) {
+              setErrorText(
+                !match?.available
+                  ? t("home.agentSelector.oauth.localCliMissing", {
+                      defaultValue:
+                        "CLI is still installing or not found in PATH yet. Wait for the terminal command above to finish, then try again.",
+                    })
+                  : t("home.agentSelector.oauth.localSyncFailed", {
+                      defaultValue:
+                        "No local credentials detected yet. Complete the sign-in in the terminal above, then click Verify & Connect.",
+                    })
+              );
+            }
+            return;
+          }
+          syncedRef.current = true;
+          cleanupConnection();
+          onOpenChange(false);
+          await onConnected(provider);
+          return;
+        }
+
         await authedAxios.post(`${API_BASE}/sandbox/workspaces/${workspaceUuid}/provider-keys/sync-from-vm/`, {
           provider,
           ...(activeVmUuidRef.current ? { vm_uuid: activeVmUuidRef.current } : {}),
@@ -215,7 +288,7 @@ export default function VmConnectTerminalDialog({
         }
       }
     },
-    [cleanupConnection, onConnected, onOpenChange, provider, t, workspaceUuid]
+    [cleanupConnection, desktopBridge, isLocalMode, localTarget, onConnected, onOpenChange, provider, t, workspaceUuid]
   );
 
   const handleVerifyAndConnect = useCallback(async () => {
@@ -242,7 +315,7 @@ export default function VmConnectTerminalDialog({
   }, [pasteCode, submitPastedCode, syncFromVm]);
 
   useEffect(() => {
-    if (!open || !provider || !workspaceUuid) {
+    if (!open || !provider || (!isLocalMode && !workspaceUuid)) {
       cleanupConnection();
       activeVmUuidRef.current = null;
       setCreateVmOnStart(false);
@@ -299,6 +372,160 @@ export default function VmConnectTerminalDialog({
     };
 
     const startTerminal = async () => {
+      if (isLocalMode && desktopBridge?.localTerminal && desktopBridge?.localAgent) {
+        try {
+          setStatus("connecting");
+          let cmdToRun = localCommand || "";
+          if (!cmdToRun) {
+            const caps = await desktopBridge.localAgent.getCapabilities(localTarget);
+            const match = caps.providers.find((p) => p.providerKey === provider);
+            cmdToRun = (localInstallOnly && match?.installCommand) || match?.loginCommand || "";
+          }
+          if (disposed) return;
+
+          await new Promise((r) => window.setTimeout(r, 40));
+          if (disposed || !terminalHostRef.current) return;
+
+          const term = new Terminal({
+            cursorBlink: true,
+            fontSize: 12.5,
+            lineHeight: 1.3,
+            fontFamily: "'Geist Mono', 'JetBrains Mono', 'Fira Code', monospace",
+            scrollback: 2000,
+            theme: isLight
+              ? { background: "#fafafa", foreground: "#18181b", cursor: "#18181b" }
+              : { background: "#09090d", foreground: "#e4e4e7", cursor: "#ffffff" },
+          });
+          const fitAddon = new FitAddon();
+          term.loadAddon(fitAddon);
+          term.open(terminalHostRef.current);
+          fitAddon.fit();
+          term.focus();
+
+          const sessionId = `local-login-${provider}-${Date.now()}`;
+          localSessionIdRef.current = sessionId;
+
+          resizeObserver = new ResizeObserver(() => {
+            if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+            resizeTimer = window.setTimeout(() => {
+              if (disposed || !terminalHostRef.current || terminalHostRef.current.clientWidth < 40) return;
+              try {
+                fitAddon.fit();
+                if (localSessionIdRef.current === sessionId) {
+                  void desktopBridge.localTerminal.resize(sessionId, term.cols, term.rows);
+                }
+              } catch {
+                // ignore transient resize errors
+              }
+            }, 50);
+          });
+          resizeObserver.observe(terminalHostRef.current);
+
+          term.registerLinkProvider({
+            provideLinks(bufferLineNumber, callback) {
+              const line = term.buffer.active.getLine(bufferLineNumber - 1);
+              if (!line) {
+                callback(undefined);
+                return;
+              }
+              const text = line.translateToString(true);
+              const links: Array<{
+                range: { start: { x: number; y: number }; end: { x: number; y: number } };
+                text: string;
+                activate: () => void;
+              }> = [];
+              const re = /https?:\/\/[^\s"'<>)\]]+/g;
+              let match: RegExpExecArray | null;
+              while ((match = re.exec(text)) !== null) {
+                const url = match[0];
+                links.push({
+                  range: {
+                    start: { x: match.index + 1, y: bufferLineNumber },
+                    end: { x: match.index + url.length, y: bufferLineNumber },
+                  },
+                  text: url,
+                  activate: () => {
+                    if (desktopBridge.openExternal) {
+                      void desktopBridge.openExternal(url);
+                    } else {
+                      window.open(url, "_blank", "noopener,noreferrer");
+                    }
+                  },
+                });
+              }
+              callback(links);
+            },
+          });
+
+          term.attachCustomKeyEventHandler((event) => {
+            if (event.type !== "keydown") return true;
+            if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+              const key = event.key.toLowerCase();
+              if (key === "v") return false;
+              if (key === "c" && term.hasSelection()) {
+                event.preventDefault();
+                void navigator.clipboard?.writeText(term.getSelection());
+                return false;
+              }
+            }
+            return true;
+          });
+
+          term.onData((data) => {
+            if (localSessionIdRef.current === sessionId) {
+              void desktopBridge.localTerminal.write(sessionId, data);
+            }
+          });
+
+          termRef.current = term;
+          fitAddonRef.current = fitAddon;
+
+          localUnsubRef.current = desktopBridge.events.onLocalTerminalEvent((ev) => {
+            if (disposed || ev.sessionId !== sessionId) return;
+            if (ev.type === "data" && ev.data) {
+              term.write(ev.data);
+              scanOutputChunk(ev.data);
+            }
+          });
+
+          const created = await desktopBridge.localTerminal.create({
+            sessionId,
+            cwd: localCwd || undefined,
+            cols: term.cols,
+            rows: term.rows,
+          });
+          if (disposed) return;
+          if (!created.ok) {
+            setStatus("error");
+            setErrorText(created.error || "Could not start local terminal.");
+            return;
+          }
+
+          setStatus("ready");
+          if (cmdToRun && !commandDispatchedRef.current) {
+            commandDispatchedRef.current = true;
+            window.setTimeout(() => {
+              if (!disposed && localSessionIdRef.current === sessionId) {
+                void desktopBridge.localTerminal.write(sessionId, `${cmdToRun}\n`);
+              }
+            }, 250);
+          }
+        } catch (err) {
+          if (!disposed) {
+            setStatus("error");
+            setErrorText(
+              extractErrorMessage(
+                err,
+                tRef.current("home.agentSelector.oauth.localStartFailed", {
+                  defaultValue: "Could not start local terminal sign-in.",
+                })
+              )
+            );
+          }
+        }
+        return;
+      }
+
       try {
         const preferredVmUuid = selectedVMUuid || undefined;
         let prepRes = await authedAxios.post<VmLoginPrepareResponse>(
@@ -361,7 +588,7 @@ export default function VmConnectTerminalDialog({
 
         const { sandbox_uuid: sandboxUuid, vm_uuid: vmUuid, login_command: loginCommand } = prepData;
         activeVmUuidRef.current = vmUuid;
-        void fetchVMsRef.current(workspaceUuid);
+        void fetchVMsRef.current(workspaceUuid || undefined);
 
         // Wait a tick for DialogContent to mount the terminal container.
         await new Promise((r) => window.setTimeout(r, 40));
@@ -685,18 +912,19 @@ export default function VmConnectTerminalDialog({
       resizeObserver?.disconnect();
       cleanupConnection();
     };
-  }, [attemptNonce, cleanupConnection, createVmOnStart, isLight, open, provider, token, workspaceUuid]);
+  }, [attemptNonce, cleanupConnection, createVmOnStart, desktopBridge, isLight, isLocalMode, localCommand, localCwd, localInstallOnly, localTarget, open, provider, token, workspaceUuid]);
 
-  // Poll sync-from-vm while the CLI login terminal is active so completion happens automatically. Not for
-  // OpenCode: it is connected before any sign-in (free models), so polling would close this right away;
-  // the user finishes its login and clicks Done, which syncs the newly available models.
+  // Poll credential status while the CLI login terminal is active so completion happens automatically.
+  // For OpenCode login (adding extra providers), wait until the user clicks Done; for local OpenCode install-only, auto-complete once installed.
   useEffect(() => {
-    if (!open || status !== "ready" || !provider || !workspaceUuid || provider === "opencode_sub") return;
+    if (!open || status !== "ready" || !provider) return;
+    if (!isLocalMode && !workspaceUuid) return;
+    if (provider === "opencode_sub" && !(isLocalMode && localInstallOnly)) return;
     const timer = window.setInterval(() => {
       void syncFromVm(true);
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [open, provider, status, syncFromVm, workspaceUuid]);
+  }, [isLocalMode, localInstallOnly, open, provider, status, syncFromVm, workspaceUuid]);
 
   if (!provider) return null;
   const meta = getProviderMeta(provider, t);
@@ -711,21 +939,56 @@ export default function VmConnectTerminalDialog({
             </span>
             <div className="min-w-0">
               <DialogTitle className="text-base">
-                {t("home.agentSelector.oauth.vmDialogTitle", {
-                  agent: meta.name,
-                  defaultValue: "Connect {{agent}} in your sandbox terminal",
-                })}
+                {isLocalDocker
+                  ? localInstallOnly
+                    ? t("home.agentSelector.oauth.dockerInstallTitle", {
+                        agent: meta.name,
+                        defaultValue: "Install {{agent}} in Docker container",
+                      })
+                    : t("home.agentSelector.oauth.dockerDialogTitle", {
+                        agent: meta.name,
+                        defaultValue: "Connect {{agent}} in Docker container",
+                      })
+                  : isLocalMode
+                    ? localInstallOnly
+                      ? t("home.agentSelector.oauth.localInstallTitle", {
+                          agent: meta.name,
+                          defaultValue: "Install {{agent}} on this computer",
+                        })
+                      : t("home.agentSelector.oauth.localDialogTitle", {
+                          agent: meta.name,
+                          defaultValue: "Connect {{agent}} on this computer",
+                        })
+                    : t("home.agentSelector.oauth.vmDialogTitle", {
+                        agent: meta.name,
+                        defaultValue: "Connect {{agent}} in your sandbox terminal",
+                      })}
               </DialogTitle>
               <DialogDescription className="text-xs">
-                {provider === "opencode_sub"
-                  ? t("home.agentSelector.opencode.dialogSubtitle", {
-                      defaultValue:
-                        "Pick a provider in the terminal and sign in, or paste an API key. Free models work without this. Click Done when you finish.",
-                    })
-                  : t("home.agentSelector.oauth.vmDialogSubtitle", {
-                  defaultValue:
-                    "Sign in directly using the official CLI inside your isolated Cloud sandbox. Click the generated login link to authorize.",
-                })}
+                {isLocalMode
+                  ? localInstallOnly
+                    ? t("home.agentSelector.opencode.localInstallSubtitle", {
+                        defaultValue:
+                          "Installing the OpenCode CLI locally on your computer. Free models work immediately with no sign-in required.",
+                      })
+                    : provider === "opencode_sub"
+                      ? t("home.agentSelector.opencode.localDialogSubtitle", {
+                          defaultValue:
+                            "Pick a provider in your local terminal and sign in, or paste an API key. Click Done when you finish.",
+                        })
+                      : t("home.agentSelector.oauth.localDialogSubtitle", {
+                          defaultValue:
+                            "Sign in directly using the official CLI on your computer. Click the generated login link to authorize.",
+                        })
+                  : provider === "opencode_sub"
+                    ? t("home.agentSelector.opencode.dialogSubtitle", {
+                        defaultValue:
+                          "Pick a provider in the terminal and sign in, or paste an API key. Free models work without this. Click Done when you finish.",
+                      })
+                    : t("home.agentSelector.oauth.vmDialogSubtitle", {
+                        defaultValue:
+                          "Sign in directly using the official CLI inside your isolated Cloud sandbox. Click the generated login link to authorize.",
+                      })}
               </DialogDescription>
             </div>
           </div>
@@ -763,6 +1026,12 @@ export default function VmConnectTerminalDialog({
               href={detectedUrl}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(e) => {
+                if (desktopBridge?.openExternal) {
+                  e.preventDefault();
+                  void desktopBridge.openExternal(detectedUrl);
+                }
+              }}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-500"
             >
               {t("home.agentSelector.oauth.openTab", { defaultValue: "Open Login Link" })}
@@ -775,7 +1044,13 @@ export default function VmConnectTerminalDialog({
           <div className="flex items-center justify-between border-b border-border/60 bg-muted/30 px-3 py-1.5 text-[11px] text-muted-foreground">
             <span className="flex items-center gap-1.5 font-mono">
               <LuTerminal className="h-3.5 w-3.5" />
-              {vmName ? `Cloud sandbox · ${vmName}` : "Cloud Sandbox PTY"}
+              {isLocalDocker
+                ? `Docker · ${localTarget?.label || localTarget?.containerName}`
+                : isLocalMode
+                  ? "This Computer · Local PTY"
+                  : vmName
+                    ? `Cloud sandbox · ${vmName}`
+                    : "Cloud Sandbox PTY"}
             </span>
             <span className="flex items-center gap-1.5">
               {status !== "ready" && status !== "error" && status !== "needs_vm" && <LuLoader className="h-3 w-3 animate-spin" />}
@@ -907,11 +1182,23 @@ export default function VmConnectTerminalDialog({
         <div className="flex items-start gap-2 rounded-lg border border-border/70 bg-muted/30 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
           <LuShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground/80" />
           <p className="min-w-0 flex-1">
-            {t("home.agentSelector.oauth.vmDisclaimer", {
-              agent: meta.name,
-              defaultValue:
-                "Your {{agent}} sign-in is stored encrypted so your Cloud sandboxes stay connected and removed when you disconnect. Neuron Runner is not affiliated with this provider; you are responsible for following their terms.",
-            })}{" "}
+            {isLocalDocker
+              ? t("home.agentSelector.oauth.dockerDisclaimer", {
+                  agent: meta.name,
+                  defaultValue:
+                    "Your {{agent}} sign-in stays locally inside your Docker container and is never uploaded to Neuron Runner servers. Neuron Runner is not affiliated with this provider; you are responsible for following their terms.",
+                })
+              : isLocalMode
+                ? t("home.agentSelector.oauth.localDisclaimer", {
+                    agent: meta.name,
+                    defaultValue:
+                      "Your {{agent}} sign-in stays locally on this computer and is never uploaded to Neuron Runner servers. Neuron Runner is not affiliated with this provider; you are responsible for following their terms.",
+                  })
+                : t("home.agentSelector.oauth.vmDisclaimer", {
+                    agent: meta.name,
+                    defaultValue:
+                      "Your {{agent}} sign-in is stored encrypted so your Cloud sandboxes stay connected and removed when you disconnect. Neuron Runner is not affiliated with this provider; you are responsible for following their terms.",
+                  })}{" "}
             <a
               href="/terms-of-service#byok-mcp"
               target="_blank"

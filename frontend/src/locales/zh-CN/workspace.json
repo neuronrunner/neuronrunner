@@ -512,15 +512,15 @@
   "projects": {
     "selector": {
       "chooseProjectAria": "选择项目：{{name}}",
-      "noProject": "无环境",
-      "backToProjects": "返回项目列表",
+      "noProject": "无项目",
+      "backToProjects": "返回项目",
       "searchPlaceholder": "查找项目…",
       "searchAria": "搜索项目",
       "removeProjectAria": "移除项目 {{name}}",
       "loadingProjects": "正在加载项目…",
       "noMatchingProjects": "没有匹配的项目",
-      "noProjectsYet": "无环境",
-      "newProject": "新建环境",
+      "noProjectsYet": "暂无项目",
+      "newProject": "新建空白项目",
       "cloneFromGithub": "从 GitHub 克隆"
     },
     "create": {
@@ -529,9 +529,9 @@
       "workspaceChangedError": "工作区已更改。请重新打开项目表单。",
       "clonedReloadError": "仓库已克隆。请重新加载项目以打开它。",
       "createFailed": "无法创建项目。请重试。",
-      "toastImported": "仓库已导入",
+      "toastImported": "项目已创建",
       "toastCreated": "项目已创建",
-      "title": "新建环境",
+      "title": "新建项目",
       "description": "选择新文件夹、现有仓库或 GitHub。",
       "backToRepositories": "返回仓库列表",
       "sourceAria": "项目来源",
@@ -575,7 +575,7 @@
     "edit": {
       "updateFailed": "无法更新项目。",
       "toastUpdated": "项目已更新",
-      "title": "环境设置",
+      "title": "项目设置",
       "description": "更新项目名称和描述。",
       "nameLabel": "名称",
       "descriptionLabel": "描述",

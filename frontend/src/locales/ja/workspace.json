@@ -512,15 +512,15 @@
   "projects": {
     "selector": {
       "chooseProjectAria": "プロジェクトを選択: {{name}}",
-      "noProject": "環境なし",
-      "backToProjects": "プロジェクト一覧に戻る",
+      "noProject": "プロジェクトなし",
+      "backToProjects": "プロジェクト一覧へ戻る",
       "searchPlaceholder": "プロジェクトを検索…",
       "searchAria": "プロジェクトを検索",
       "removeProjectAria": "プロジェクト {{name}} を削除",
       "loadingProjects": "プロジェクトを読み込み中…",
       "noMatchingProjects": "一致するプロジェクトがありません",
-      "noProjectsYet": "環境なし",
-      "newProject": "新しい環境",
+      "noProjectsYet": "プロジェクトはまだありません",
+      "newProject": "新しい空のプロジェクト",
       "cloneFromGithub": "GitHub からクローン"
     },
     "create": {
@@ -529,9 +529,9 @@
       "workspaceChangedError": "ワークスペースが変更されました。プロジェクトフォームをもう一度開いてください。",
       "clonedReloadError": "リポジトリはクローンされました。開くにはプロジェクトを再読み込みしてください。",
       "createFailed": "プロジェクトを作成できませんでした。もう一度お試しください。",
-      "toastImported": "リポジトリをインポートしました",
+      "toastImported": "プロジェクトを作成しました",
       "toastCreated": "プロジェクトを作成しました",
-      "title": "新しい環境",
+      "title": "新しいプロジェクト",
       "description": "新しいフォルダ、既存のリポジトリ、または GitHub を選択してください。",
       "backToRepositories": "リポジトリ一覧に戻る",
       "sourceAria": "プロジェクトソース",
@@ -575,7 +575,7 @@
     "edit": {
       "updateFailed": "プロジェクトを更新できませんでした。",
       "toastUpdated": "プロジェクトを更新しました",
-      "title": "環境設定",
+      "title": "プロジェクト設定",
       "description": "プロジェクト名と説明を更新します。",
       "nameLabel": "名前",
       "descriptionLabel": "説明",
