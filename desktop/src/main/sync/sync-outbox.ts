@@ -191,30 +191,60 @@ export class CloudSyncManager {
     }
   }
 
-  async notifyRunStart(payload: {
-    conversation_uuid: string;
-    request_uuid: string;
-    user_message_uuid: string;
-    parent_uuid?: string;
-    sandbox_uuid?: string;
-    cwd?: string;
-    content: string;
-    title?: string;
-    runtime_name?: string;
-    provider?: string;
-  }): Promise<{ ok: boolean; viewers: number; canceled: boolean; error?: string }> {
+  async notifyRunStart(
+    payload: {
+      conversation_uuid: string;
+      request_uuid: string;
+      user_message_uuid: string;
+      parent_uuid?: string;
+      sandbox_uuid?: string;
+      cwd?: string;
+      content: string;
+      title?: string;
+      runtime_name?: string;
+      provider?: string;
+    },
+    timeoutMs = 2500
+  ): Promise<{
+    ok: boolean;
+    viewers: number;
+    canceled: boolean;
+    mcpBridgeToken?: string;
+    savedContext?: string;
+    memoryAllowed?: boolean;
+    mcpInstructions?: string;
+    error?: string;
+  }> {
     if (!this.state.enabled) {
       return { ok: false, viewers: 0, canceled: false, error: "Cloud sync disabled" };
     }
     this.ensureControlLink();
-    const res = await this.postJson("/conversations/sync/start/", payload, 6000);
+    const res = await this.postJson("/conversations/sync/start/", payload, timeoutMs);
     if (!res.ok) {
       return { ok: false, viewers: 0, canceled: false, error: res.error };
     }
+    const mcpBridgeToken =
+      typeof res.data?.mcp_bridge_token === "string" && res.data.mcp_bridge_token.trim()
+        ? res.data.mcp_bridge_token.trim()
+        : undefined;
+    const savedContext =
+      typeof res.data?.saved_context === "string" && res.data.saved_context
+        ? res.data.saved_context
+        : undefined;
+    const mcpInstructions =
+      typeof res.data?.mcp_instructions === "string" && res.data.mcp_instructions.trim()
+        ? res.data.mcp_instructions.trim()
+        : undefined;
+    const memoryAllowed =
+      typeof res.data?.memory_allowed === "boolean" ? res.data.memory_allowed : undefined;
     return {
       ok: true,
       viewers: Number(res.data?.viewers ?? 0),
       canceled: Boolean(res.data?.canceled),
+      mcpBridgeToken,
+      savedContext,
+      memoryAllowed,
+      mcpInstructions,
     };
   }
 

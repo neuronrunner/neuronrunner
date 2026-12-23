@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import crypto from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import type { AddressInfo } from "node:net";
 
 import { ProfileStore } from "../src/main/profiles/profile-store";
@@ -32,11 +32,15 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { CloudSyncManager } from "../src/main/sync/sync-outbox";
 import {
+  LOCAL_MCP_BRIDGE_SCRIPT,
   LocalAgentManager,
   buildDockerLoginCommand,
+  buildProviderCliArgs,
   isLocalProviderAuthenticated,
+  normalizeLocalToolName,
   parseCliStreamLine,
   parseDockerCapabilitiesOutput,
+  resolveBridgeUrlForTarget,
   wrapWithBubblewrap,
 } from "../src/main/local-agent/local-agent-manager";
 import { AppUpdaterManager } from "../src/main/integrations/updater";
@@ -521,6 +525,7 @@ test("LocalDockerRuntime validates inputs and manages local container lifecycle"
     const runCmd = executedCommands.find((a) => a[0] === "run");
     assert.ok(runCmd);
     assert.ok(runCmd.includes("127.0.0.1:3000:3000"));
+    assert.ok(runCmd.includes("--add-host=host.docker.internal:host-gateway"));
     assert.ok(runCmd.includes("--mount"));
     assert.ok(runCmd.includes(`type=bind,source=${projectDir},target=/workspace`));
 
@@ -989,17 +994,40 @@ test("LocalAgentManager streams locally, relays to Cloud ONLY when viewers > 0, 
   const dummySync = new CloudSyncManager({
     userDataDir: tmpDir,
     getCredentials: () => ({ apiUrl: "https://api.example.com", token: "super-secret-jwt" }),
-    fetchImpl: (async () => new Response(JSON.stringify({ ok: true, viewers: 0, canceled: false }), { status: 200 })) as unknown as typeof fetch,
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          viewers: 0,
+          canceled: false,
+          mcp_bridge_token: "signed-hmac-bridge-token",
+          saved_context: "<saved_context>\n[{\"kind\":\"user\",\"content\":\"Uses uv\"}]\n</saved_context>",
+          memory_allowed: true,
+          mcp_instructions: "NeuronRunner workspace tools (via `neuronrunner` MCP server):",
+        }),
+        { status: 200 }
+      )) as unknown as typeof fetch,
   });
   try {
+    const dockerEnvs: NodeJS.ProcessEnv[] = [];
     const dockerManager = new LocalAgentManager({
       userDataDir: tmpDir,
       cloudSync: dummySync,
       getSyncCredentials: () => ({ apiUrl: "https://api.example.com", token: "super-secret-jwt" }),
       onStreamEvent: (ev) => multiTurnEvents.push(ev),
       whichImpl: async () => true,
-      spawnImpl: (_cmd, args) => {
+      prepareDockerMcpImpl: async (_c, reqId) => ({
+        scriptPath: "/tmp/nr-byos-mcp-server.py",
+        tokenConfigPath: `/tmp/nr-mcp-tok-${reqId}.json`,
+        claudeConfigPath: `/tmp/nr-mcp-cfg-${reqId}.json`,
+        runnerCommand: "python3",
+        runnerArgs: ["/tmp/nr-byos-mcp-server.py", "--config", `/tmp/nr-mcp-tok-${reqId}.json`],
+        cleanupPaths: [`/tmp/nr-mcp-tok-${reqId}.json`, `/tmp/nr-mcp-cfg-${reqId}.json`],
+        isDocker: true,
+      }),
+      spawnImpl: (_cmd, args, opts) => {
         dockerSpawnArgs.push(args);
+        if (opts.env) dockerEnvs.push(opts.env);
         return {
           stdout: multiStdout,
           stderr: multiStderr,
@@ -1016,6 +1044,10 @@ test("LocalAgentManager streams locally, relays to Cloud ONLY when viewers > 0, 
     assert.equal(dockerSpawnArgs.length, 1);
     assert.ok(dockerSpawnArgs[0].includes("NR_MCP_BRIDGE_TOKEN"));
     assert.ok(!dockerSpawnArgs[0].some((a) => a.includes("super-secret-jwt")), "JWT must not appear in docker exec args");
+    assert.ok(!dockerSpawnArgs[0].some((a) => a.includes("signed-hmac-bridge-token")), "HMAC token must not appear in docker exec args");
+    assert.equal(dockerEnvs[0].NR_MCP_BRIDGE_TOKEN, "signed-hmac-bridge-token", "Must use HMAC bridge token, never raw JWT");
+    assert.ok(dockerSpawnArgs[0].includes("--mcp-config"), "Claude inside Docker must receive --mcp-config");
+    assert.ok(dockerSpawnArgs[0].some((a) => a.includes("<saved_context>")), "CLI prompt must include <saved_context>");
 
     multiStdout.write(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Turn 1" }] } }) + "\n");
     multiStdout.write(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Turn 2" }] } }) + "\n");
@@ -1222,4 +1254,255 @@ test("DockerInstaller reports actionable manual command when pkexec fails under 
   assert.equal(res.ok, false);
   assert.match(res.error || "", /sudo systemctl enable --now docker/);
   assert.doesNotMatch(res.error || "", /^pkexec must be setuid root$/);
+});
+
+test("Local MCP bridge URL rewriting, tool normalization, host config lifecycle, and stdio script", async () => {
+  // URL rewriting for local Docker vs host vs cloud
+  assert.equal(resolveBridgeUrlForTarget("http://localhost:8000", "docker"), "http://host.docker.internal:8000/tools/byos-mcp/");
+  assert.equal(resolveBridgeUrlForTarget("http://127.0.0.1:8000/", "docker"), "http://host.docker.internal:8000/tools/byos-mcp/");
+  assert.equal(resolveBridgeUrlForTarget("https://api.neuronrunner.com", "docker"), "https://api.neuronrunner.com/tools/byos-mcp/");
+  assert.equal(resolveBridgeUrlForTarget("http://127.0.0.1:8000", "folder"), "http://127.0.0.1:8000/tools/byos-mcp/");
+
+  // Tool name normalization
+  assert.equal(normalizeLocalToolName("mcp__neuronrunner__memory_add"), "memory_add");
+  assert.equal(normalizeLocalToolName("mcp__neuronrunner__mcp__linear__list_issues"), "mcp__linear__list_issues");
+  assert.equal(normalizeLocalToolName("shell_exec"), "shell_exec");
+
+  const parsedAgyTool = parseCliStreamLine(
+    JSON.stringify({
+      event: "step_update",
+      step_update: { step_type: "tool", tool_name: "mcp__neuronrunner__memory_search", state: "DONE", tool_info: { output: "[]" } },
+    }),
+    "antigravity"
+  );
+  assert.equal(parsedAgyTool?.toolCall?.name, "memory_search");
+
+  // Codex MCP args omit secrets
+  const codex = buildProviderCliArgs("codex", "hi", undefined, {
+    scriptPath: "/u/mcp/nr-mcp-bridge.cjs",
+    tokenConfigPath: "/u/mcp/token-1.json",
+    runnerCommand: "node",
+    runnerArgs: ["/u/mcp/nr-mcp-bridge.cjs", "--config", "/u/mcp/token-1.json"],
+    cleanupPaths: [],
+  });
+  assert.ok(codex.args.some((a) => a.includes("mcp_servers.neuronrunner.command=")));
+  assert.ok(codex.args.some((a) => a.includes("token-1.json")));
+  assert.ok(!codex.args.some((a) => a.includes("NR_MCP_BRIDGE_TOKEN")));
+
+  // OpenCode uses --standalone when MCP bridge is active so it inherits per-run env
+  const opencodeWithMcp = buildProviderCliArgs("opencode", "hi", undefined, {
+    scriptPath: "/u/mcp/nr-mcp-bridge.cjs",
+    tokenConfigPath: "/u/mcp/token-1.json",
+    runnerCommand: "node",
+    runnerArgs: ["/u/mcp/nr-mcp-bridge.cjs"],
+    cleanupPaths: [],
+  });
+  assert.ok(opencodeWithMcp.args.includes("--standalone"));
+
+  // Host run writes bwrap-safe config inside userDataDir, never leaks JWT, keeps synced prompt clean, and cleans up files
+  const tmpDir = makeTmpDir();
+  const projectDir = path.join(tmpDir, "proj");
+  fs.mkdirSync(projectDir, { recursive: true });
+  const observedAuths: Array<string | undefined> = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      if (req.url !== "/tools/byos-mcp/") {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      observedAuths.push(req.headers.authorization);
+      const parsed = JSON.parse(body || "{}");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (parsed.action === "list") {
+        res.end(JSON.stringify({ tools: [{ name: "memory_add", description: "Add", inputSchema: { type: "object" } }] }));
+      } else {
+        res.end(JSON.stringify({ result: { status: "ok" } }));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const bridgePort = (server.address() as AddressInfo).port;
+  const syncPayloads: any[] = [];
+  const cloudSync = new CloudSyncManager({
+    userDataDir: tmpDir,
+    getCredentials: () => ({ apiUrl: `http://127.0.0.1:${bridgePort}`, token: "raw-user-jwt" }),
+    webSocketFactory: () => ({ addEventListener: () => {}, removeEventListener: () => {}, send: () => {}, close: () => {} }),
+    fetchImpl: (async (_url: string | URL, init?: RequestInit) => {
+      syncPayloads.push(JSON.parse(String(init?.body || "{}")));
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          viewers: 0,
+          canceled: false,
+          mcp_bridge_token: "signed-hmac-tok",
+          saved_context: "<saved_context>remembered</saved_context>",
+          memory_allowed: true,
+          mcp_instructions: "Use memory_add for durable facts.",
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch,
+  });
+
+  const capturedArgs: string[] = [];
+  const capturedEnvs: NodeJS.ProcessEnv[] = [];
+  const procEmitter = new EventEmitter();
+  const events: any[] = [];
+  const manager = new LocalAgentManager({
+    userDataDir: tmpDir,
+    cloudSync,
+    getSyncCredentials: () => ({ apiUrl: `http://127.0.0.1:${bridgePort}`, token: "raw-user-jwt" }),
+    onStreamEvent: (ev) => events.push(ev),
+    whichImpl: async (cmd) => cmd === "claude",
+    spawnImpl: (_cmd, args, opts) => {
+      capturedArgs.push(...args);
+      if (opts.env) capturedEnvs.push(opts.env);
+      return {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: () => true,
+        on: (ev: string, fn: (...a: any[]) => void) => procEmitter.on(ev, fn),
+      };
+    },
+  });
+
+  try {
+    const started = await manager.startRun({
+      prompt: "Original user prompt",
+      provider: "claude",
+      target: { kind: "folder", folderPath: projectDir },
+    });
+    assert.equal(started.ok, true);
+    assert.equal(capturedEnvs[0].NR_MCP_BRIDGE_TOKEN, "signed-hmac-tok");
+    assert.notEqual(capturedEnvs[0].NR_MCP_BRIDGE_TOKEN, "raw-user-jwt");
+
+    // Verify clean prompt went to Cloud sync while CLI received <saved_context>
+    assert.equal(syncPayloads[0].content, "Original user prompt");
+    const promptArg = capturedArgs[capturedArgs.indexOf("-p") + 1];
+    assert.ok(promptArg.includes("<saved_context>remembered</saved_context>"));
+    assert.ok(promptArg.includes("Use memory_add for durable facts."));
+
+    // Verify MCP config lives inside userDataDir (bwrap-safe, not /tmp)
+    const cfgIdx = capturedArgs.indexOf("--mcp-config");
+    assert.ok(cfgIdx >= 0);
+    const claudeCfgPath = capturedArgs[cfgIdx + 1];
+    assert.ok(claudeCfgPath.startsWith(path.join(tmpDir, "mcp")));
+    assert.ok(fs.existsSync(claudeCfgPath));
+
+    // Verify LOCAL_MCP_BRIDGE_SCRIPT speaks stdio JSON-RPC end-to-end against HTTP bridge.
+    // Use async spawn (not spawnSync) so the in-process HTTP bridge server can respond.
+    const scriptPath = path.join(tmpDir, "mcp", "nr-mcp-bridge.cjs");
+    const cfgJson = JSON.parse(fs.readFileSync(claudeCfgPath, "utf8"));
+    const scriptArgs = cfgJson.mcpServers.neuronrunner.args as string[];
+    const initMsg = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+    const listMsg = JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+    const runResult = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+      const child = spawn(process.execPath, scriptArgs, { stdio: ["pipe", "pipe", "pipe"] });
+      let out = "";
+      let err = "";
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }, 5000);
+      child.stdout.on("data", (c) => (out += c.toString()));
+      child.stderr.on("data", (c) => (err += c.toString()));
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ status: code, stdout: out, stderr: err });
+      });
+      child.stdin.write(`${initMsg}\n${listMsg}\n`);
+      child.stdin.end();
+    });
+    assert.equal(runResult.status, 0, runResult.stderr);
+    const replies = runResult.stdout.trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(replies[0].result.serverInfo.name, "neuronrunner");
+    assert.equal(replies[1].result.tools[0].name, "memory_add");
+    assert.deepEqual(observedAuths, ["Bearer signed-hmac-tok"]);
+    assert.ok(fs.existsSync(scriptPath));
+
+    // Also verify framed LSP/MCP message when Content-Type precedes Content-Length
+    const framedBody = JSON.stringify({ jsonrpc: "2.0", id: 9, method: "initialize", params: {} });
+    const framedPayload =
+      `Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(framedBody, "utf8")}\r\n\r\n${framedBody}`;
+    const framedResult = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+      const child = spawn(process.execPath, scriptArgs, { stdio: ["pipe", "pipe", "pipe"] });
+      let out = "";
+      let err = "";
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }, 5000);
+      child.stdout.on("data", (c) => (out += c.toString()));
+      child.stderr.on("data", (c) => (err += c.toString()));
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ status: code, stdout: out, stderr: err });
+      });
+      child.stdin.write(framedPayload);
+      child.stdin.end();
+    });
+    assert.equal(framedResult.status, 0, framedResult.stderr);
+    const sep = framedResult.stdout.indexOf("\r\n\r\n");
+    assert.ok(sep > 0, "Expected Content-Length framed reply");
+    const framedReply = JSON.parse(framedResult.stdout.slice(sep + 4));
+    assert.equal(framedReply.id, 9);
+    assert.equal(framedReply.result.serverInfo.name, "neuronrunner");
+
+    // Finalize run -> per-run secret & claude config files are deleted
+    procEmitter.emit("close", 0);
+    for (let i = 0; i < 40 && !events.some((e) => e.type === "terminal"); i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(fs.existsSync(claudeCfgPath), false);
+    assert.equal(fs.existsSync(scriptArgs[2]), false);
+    assert.ok(LOCAL_MCP_BRIDGE_SCRIPT.includes("NR_MCP_BRIDGE_TOKEN"));
+
+    // Verify missing mcp_bridge_token never falls back to raw JWT
+    const noTokSync = new CloudSyncManager({
+      userDataDir: tmpDir,
+      getCredentials: () => ({ apiUrl: `http://127.0.0.1:${bridgePort}`, token: "raw-user-jwt" }),
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ ok: true, viewers: 0, canceled: false }), { status: 200 })) as unknown as typeof fetch,
+    });
+    const noTokEnvs: NodeJS.ProcessEnv[] = [];
+    const noTokEmitter = new EventEmitter();
+    const noTokManager = new LocalAgentManager({
+      userDataDir: tmpDir,
+      cloudSync: noTokSync,
+      getSyncCredentials: () => ({ apiUrl: `http://127.0.0.1:${bridgePort}`, token: "raw-user-jwt" }),
+      onStreamEvent: () => {},
+      whichImpl: async (cmd) => cmd === "claude",
+      spawnImpl: (_cmd, _args, opts) => {
+        if (opts.env) noTokEnvs.push(opts.env);
+        return {
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: () => true,
+          on: (ev: string, fn: (...a: any[]) => void) => noTokEmitter.on(ev, fn),
+        };
+      },
+    });
+    try {
+      await noTokManager.startRun({
+        prompt: "No bridge token",
+        provider: "claude",
+        target: { kind: "folder", folderPath: projectDir },
+      });
+      assert.equal(noTokEnvs[0].NR_MCP_BRIDGE_TOKEN, undefined);
+      noTokEmitter.emit("close", 0);
+      await new Promise((r) => setTimeout(r, 25));
+    } finally {
+      noTokSync.dispose();
+    }
+  } finally {
+    cloudSync.dispose();
+    server.closeAllConnections?.();
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -178,32 +178,38 @@ def embedding_model_name() -> str:
     return getattr(settings, "MEMORY_EMBEDDING_MODEL", "") or ""
 
 
-def get_vector(content: str) -> list:
+def _embedding_credentials(provider: str, *, workspace=None) -> tuple[str, str | None]:
+    """Return (api_key, base_url) preferring the workspace's BYOK key over server settings."""
+    if workspace is not None and provider in ("openrouter", "openai"):
+        try:
+            from sandbox.services.provider_keys import PROVIDER_URLS, decrypt_workspace_provider_secret
+            ws_pk = getattr(workspace, "pk", workspace)
+            secret = decrypt_workspace_provider_secret(ws_pk, provider)
+            if secret:
+                return secret, PROVIDER_URLS.get(provider)
+        except Exception:
+            logger.debug("Workspace %s embedding key lookup failed; checking server fallback", provider, exc_info=True)
+    if provider == "openrouter":
+        return (getattr(settings, "OPENROUTER_API_KEY", None) or ""), (getattr(settings, "OPENROUTER_BASE_URL", None) or None)
+    if provider == "openai":
+        return (getattr(settings, "OPENAI_API_KEY", None) or ""), (getattr(settings, "OPENAI_BASE_URL", None) or None)
+    return "", None
+
+
+def get_vector(content: str, *, workspace=None) -> list:
     """Generate an embedding without silently switching embedding spaces."""
     configured = embedding_model_name()
     if not configured or ":" not in configured:
         return []
     try:
         provider, model_name = configured.split(":", 1)
-        if provider == "openrouter":
-            if not getattr(settings, "OPENROUTER_API_KEY", None):
+        if provider in ("openrouter", "openai"):
+            api_key, base_url = _embedding_credentials(provider, workspace=workspace)
+            if not api_key:
                 return []
             openai_client = OpenAI(
-                api_key=settings.OPENROUTER_API_KEY,
-                base_url=settings.OPENROUTER_BASE_URL or None,
-                timeout=15, max_retries=0,
-            )
-            response = openai_client.embeddings.create(
-                model=model_name,
-                input=content,
-            )
-            return response.data[0].embedding
-        if provider == "openai":
-            if not getattr(settings, "OPENAI_API_KEY", None):
-                return []
-            openai_client = OpenAI(
-                api_key=settings.OPENAI_API_KEY,
-                base_url=getattr(settings, "OPENAI_BASE_URL", None) or None,
+                api_key=api_key,
+                base_url=base_url,
                 timeout=15, max_retries=0,
             )
             response = openai_client.embeddings.create(
@@ -220,7 +226,7 @@ def get_vector(content: str) -> list:
 EMBEDDING_CACHE_TTL = 300
 
 
-def get_vector_cached(content: str, user_id: str) -> list:
+def get_vector_cached(content: str, user_id: str, *, workspace=None) -> list:
     """Get vector embedding with cache to avoid redundant API calls."""
     if not content:
         return []
@@ -236,7 +242,7 @@ def get_vector_cached(content: str, user_id: str) -> list:
     except Exception:
         pass
 
-    vector = get_vector(content)
+    vector = get_vector(content) if workspace is None else get_vector(content, workspace=workspace)
     if vector:
         try:
             from utils.cache import set_cache as cache_set

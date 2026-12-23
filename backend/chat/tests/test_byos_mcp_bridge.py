@@ -105,3 +105,82 @@ class ByosMcpBridgeTests(TestCase):
         self.assertEqual(_parse_byos_tool_result('{"status":"ok","url":"https://example.com"}'), {"status": "ok", "url": "https://example.com"})
         self.assertEqual(_parse_byos_tool_result("plain text", is_error=True), {"output": "plain text", "is_error": True})
         compile(BYOS_MCP_SERVER_SCRIPT, "byos_mcp_server.py", "exec")
+
+    def test_list_hides_memory_tools_when_disabled_or_in_team_workspace(self):
+        self.user.memory_enabled = False
+        self.user.save(update_fields=["memory_enabled"])
+        token = issue_byos_mcp_token(user=self.user, conversation=self.conversation, workspace=self.workspace)
+        resp = self.client.post(
+            self.url,
+            data=json.dumps({"action": "list"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        self.assertEqual(resp.status_code, 200)
+        names = {tool["name"] for tool in resp.json()["tools"]}
+        for mem_tool in ("memory_add", "memory_replace", "memory_remove", "memory_list", "memory_search"):
+            self.assertNotIn(mem_tool, names)
+        for kept in ("note_add", "note_search", "session_search"):
+            self.assertIn(kept, names)
+
+        # Re-enable personal memory, add a second member to turn it into a team workspace
+        self.user.memory_enabled = True
+        self.user.save(update_fields=["memory_enabled"])
+        teammate = User.objects.create_user(username="byos-teammate", email="tm@example.com", password="pw")
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=teammate, role="member")
+        resp_team = self.client.post(
+            self.url,
+            data=json.dumps({"action": "list"}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        self.assertEqual(resp_team.status_code, 200)
+        team_names = {tool["name"] for tool in resp_team.json()["tools"]}
+        for mem_tool in ("memory_add", "memory_replace", "memory_remove", "memory_list", "memory_search"):
+            self.assertNotIn(mem_tool, team_names)
+        self.assertIn("note_add", team_names)
+
+    def test_call_executes_external_mcp_connector_without_chat_service_crash(self):
+        from unittest.mock import patch
+
+        server = MCPServer.objects.create(
+            user=self.user,
+            name="linear",
+            transport="http",
+            url="https://mcp.linear.app/sse",
+            enabled=True,
+        )
+        MCPServerTool.objects.create(
+            server=server,
+            name="list_issues",
+            description="List Linear issues",
+            input_schema={"type": "object", "properties": {}},
+        )
+        token = issue_byos_mcp_token(user=self.user, conversation=self.conversation, workspace=self.workspace)
+        with patch("mcp.services.execute_tool", return_value=({"issues": ["NR-1"]}, 12)) as mock_exec:
+            resp = self.client.post(
+                self.url,
+                data=json.dumps({
+                    "action": "call",
+                    "name": "mcp__linear__list_issues",
+                    "arguments": {"state": "open"},
+                }),
+                content_type="application/json",
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["result"], {"result": {"issues": ["NR-1"]}})
+        mock_exec.assert_called_once()
+
+    def test_build_byos_prompt_omits_memory_instructions_when_unavailable(self):
+        from chat.services.byos_runner import build_byos_prompt
+
+        msgs = [{"role": "user", "content": "Check repo status"}]
+        with_mem = build_byos_prompt(msgs, has_desktop_mcp=True, memory_allowed=True)
+        without_mem = build_byos_prompt(msgs, has_desktop_mcp=True, memory_allowed=False)
+        self.assertIn("memory_add", with_mem)
+        self.assertIn("note_add", with_mem)
+        self.assertNotIn("memory_add", without_mem)
+        self.assertNotIn("memory_search", without_mem)
+        self.assertIn("note_add", without_mem)
+        self.assertIn("<saved_context>", without_mem)

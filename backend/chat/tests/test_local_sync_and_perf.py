@@ -360,3 +360,134 @@ class BackendPerfAndLocalSyncTests(TestCase):
         wt_resp = self.client.get(f"/sandbox/sandboxes/{env_uuid}/git/worktrees/")
         self.assertEqual(wt_resp.status_code, 400)
 
+    def test_local_run_start_issues_mcp_token_recall_and_respects_opt_out(self):
+        from chat.models import Memory
+        from chat.services.byos_mcp_bridge import verify_byos_mcp_token
+
+        Memory.objects.create(user=self.user, content="User prefers PostgreSQL 16 and concise Turkish responses")
+        conv_uuid = str(uuid.uuid4())
+        req_uuid = str(uuid.uuid4())
+        try:
+            start_resp = self.client.post(
+                "/conversations/sync/start/",
+                {
+                    "conversation_uuid": conv_uuid,
+                    "request_uuid": req_uuid,
+                    "content": "PostgreSQL concise Turkish",
+                },
+                format="json",
+            )
+            self.assertEqual(start_resp.status_code, 200)
+            token = start_resp.data.get("mcp_bridge_token")
+            self.assertTrue(token)
+            claims = verify_byos_mcp_token(token)
+            self.assertIsNotNone(claims)
+            self.assertEqual(claims["c"], conv_uuid)
+            self.assertTrue(start_resp.data["memory_allowed"])
+            self.assertIn("memory_add", start_resp.data["mcp_instructions"])
+            self.assertIn("<saved_context>", start_resp.data["saved_context"])
+            self.assertIn("PostgreSQL 16", start_resp.data["saved_context"])
+
+            # Token must be accepted by /tools/byos-mcp/
+            bridge_resp = self.client.post(
+                "/tools/byos-mcp/",
+                {"action": "list"},
+                format="json",
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            )
+            self.assertEqual(bridge_resp.status_code, 200)
+            tool_names = {t["name"] for t in bridge_resp.json()["tools"]}
+            self.assertIn("memory_add", tool_names)
+
+            # Opt-out hides personal memories from start response
+            self.user.memory_enabled = False
+            self.user.save(update_fields=["memory_enabled"])
+            opt_out_resp = self.client.post(
+                "/conversations/sync/start/",
+                {
+                    "conversation_uuid": conv_uuid,
+                    "request_uuid": str(uuid.uuid4()),
+                    "content": "PostgreSQL 16 query tuning",
+                },
+                format="json",
+            )
+            self.assertEqual(opt_out_resp.status_code, 200)
+            self.assertFalse(opt_out_resp.data["memory_allowed"])
+            self.assertNotIn("memory_add", opt_out_resp.data["mcp_instructions"])
+            self.assertNotIn("PostgreSQL 16", opt_out_resp.data["saved_context"])
+        finally:
+            clear_request_events(req_uuid)
+
+    def test_local_sync_triggers_memory_extraction_once_per_completed_turn(self):
+        from decimal import Decimal
+        from model.models import Model
+        from sandbox.models import Workspace, WorkspaceMembership
+        from sandbox.tests.byok_helpers import add_workspace_key
+
+        ws = Workspace.objects.create(owner=self.user, name="Personal WS", slug="personal-mem-ws")
+        WorkspaceMembership.objects.create(workspace=ws, user=self.user, role="owner")
+        add_workspace_key(ws, "openrouter", "sk-or-local-sync-key", user=self.user)
+        Model.objects.create(
+            name="cheap-or-local-sync",
+            display_name="Cheap OR",
+            model_type="text",
+            source=Model.SOURCE_EXTERNAL,
+            status=Model.STATUS_ACTIVE,
+            is_external=True,
+            is_public=True,
+            provider_name="openrouter",
+            external_url="https://openrouter.ai/api/v1",
+            external_model_id="openai/gpt-4o-mini",
+            input_price=Decimal("0.15"),
+            output_price=Decimal("0.60"),
+            author=self.user,
+        )
+
+        conv_uuid = str(uuid.uuid4())
+        req_uuid = str(uuid.uuid4())
+        user_msg_uuid = str(uuid.uuid4())
+        try:
+            with patch("chat.views.local_sync._schedule_local_memory_extraction") as mock_extract:
+                self.client.post(
+                    "/conversations/sync/start/",
+                    {
+                        "conversation_uuid": conv_uuid,
+                        "request_uuid": req_uuid,
+                        "user_message_uuid": user_msg_uuid,
+                        "content": "Remember I use uv for Python",
+                    },
+                    format="json",
+                    HTTP_X_WORKSPACE_ID=str(ws.pk),
+                )
+                self.assertEqual(mock_extract.call_count, 0)
+                # First finish triggers extraction
+                finish1 = self.client.post(
+                    "/conversations/sync/finish/",
+                    {"request_uuid": req_uuid, "status": "completed", "content": "Noted."},
+                    format="json",
+                )
+                self.assertEqual(finish1.status_code, 200)
+                self.assertEqual(mock_extract.call_count, 1)
+                # Retried idempotent finish does NOT double-extract
+                finish2 = self.client.post(
+                    "/conversations/sync/finish/",
+                    {"request_uuid": req_uuid, "status": "completed", "content": "Noted."},
+                    format="json",
+                )
+                self.assertEqual(finish2.status_code, 200)
+                self.assertEqual(mock_extract.call_count, 1)
+
+                # Offline sync creates new user msg -> triggers once; duplicate retry does NOT
+                offline_conv = str(uuid.uuid4())
+                offline_msg = str(uuid.uuid4())
+                payload = {
+                    "conversation_uuid": offline_conv,
+                    "messages": [{"uuid": offline_msg, "role": "user", "content": "I prefer ruff over flake8"}],
+                }
+                self.client.post("/conversations/sync/", payload, format="json", HTTP_X_WORKSPACE_ID=str(ws.pk))
+                self.assertEqual(mock_extract.call_count, 2)
+                self.client.post("/conversations/sync/", payload, format="json", HTTP_X_WORKSPACE_ID=str(ws.pk))
+                self.assertEqual(mock_extract.call_count, 2)
+        finally:
+            clear_request_events(req_uuid)
+

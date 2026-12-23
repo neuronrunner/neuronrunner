@@ -124,14 +124,45 @@ def auxiliary_target(workspace, chat_model=None):
     """Credentials for side calls (titles, summaries, memory, suggestions).
 
     Uses the workspace's auxiliary model, else the chat model, and always the
-    workspace's own key. Returns ``{'api_key', 'base_url', 'model'}`` or None when
-    no key of the workspace can pay for the call.
+    workspace's own key. When running a BYOS CLI (or a Local Agent with no
+    ``chat_model``), falls back to the cheapest active external model covered
+    by one of the workspace's own API keys. Returns ``{'api_key', 'base_url',
+    'model'}`` or None when no key of the workspace can pay for the call.
     """
     for model in (getattr(workspace, 'auxiliary_model', None), chat_model):
         credentials = workspace_model_credentials(model, workspace)
         if credentials:
             api_key, base_url, model_id = credentials
             return {'api_key': api_key, 'base_url': base_url, 'model': model_id}
+
+    if workspace is not None and (
+        chat_model is None
+        or provider_for_model(chat_model, workspace_id=workspace.pk) in BYOS_PROVIDERS
+    ):
+        api_providers = configured_providers(workspace) - set(BYOS_PROVIDERS)
+        if api_providers:
+            from django.db.models import Q
+            from model.models import Model
+
+            provider_filter = Q(provider_name__in=api_providers) | Q(provider_key__workspace=workspace)
+            if 'custom' in api_providers:
+                provider_filter |= Q(workspace=workspace, provider_name='custom')
+            candidates = (
+                Model.objects.filter(
+                    is_external=True,
+                    status=Model.STATUS_ACTIVE,
+                    model_type='text',
+                )
+                .filter(Q(is_public=True) | Q(workspace=workspace))
+                .filter(provider_filter)
+                .select_related('provider_key')
+                .order_by('input_price', 'pk')
+            )
+            for candidate in candidates:
+                credentials = workspace_model_credentials(candidate, workspace)
+                if credentials:
+                    api_key, base_url, model_id = credentials
+                    return {'api_key': api_key, 'base_url': base_url, 'model': model_id}
     return None
 
 

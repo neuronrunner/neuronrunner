@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import logging
+import threading
 import uuid as uuid_lib
 from typing import Any
 
-from django.db import connection, transaction
+from django.db import close_old_connections, connection, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
@@ -112,6 +113,40 @@ def _upsert_provider_session(
     )
 
 
+def _schedule_local_memory_extraction(user, user_msg: Message | None, conversation: Conversation, workspace) -> None:
+    """Run grounded background memory extraction for synced local turns when a workspace BYOK key exists."""
+    if not user_msg or user_msg.role != "user" or not (user_msg.content or "").strip():
+        return
+    try:
+        from chat.services.memory_service import memory_available
+        from sandbox.services.provider_keys import auxiliary_target
+
+        if not memory_available(user, conversation):
+            return
+        target = auxiliary_target(workspace, chat_model=None)
+        if target is None:
+            return
+
+        def _worker():
+            close_old_connections()
+            try:
+                from chat.services.memory_extraction import extract_memories
+
+                extract_memories(user, user_msg, conversation, **target)
+            except Exception:
+                logger.warning("Background memory extraction failed for local conversation %s", conversation.uuid)
+            finally:
+                close_old_connections()
+
+        threading.Thread(
+            target=_worker,
+            name=f"local-memory-{str(user_msg.uuid)[:8]}",
+            daemon=True,
+        ).start()
+    except Exception:
+        logger.debug("Skipping local memory extraction scheduling", exc_info=True)
+
+
 def _link_conversation_to_sandbox(
     user,
     workspace,
@@ -119,13 +154,13 @@ def _link_conversation_to_sandbox(
     *,
     sandbox_uuid: Any = None,
     cwd: Any = None,
-) -> None:
-    """Attach a synced local conversation to its Local Environment (if provided or matched by cwd)."""
+):
+    """Attach a synced local conversation to its Local Environment and return the linked project (if any)."""
     try:
         from sandbox.models import Sandbox
         from sandbox.views import _accessible_projects
     except Exception:
-        return
+        return None
 
     project = None
     parsed_sandbox = _parse_uuid(sandbox_uuid)
@@ -145,7 +180,7 @@ def _link_conversation_to_sandbox(
         )
 
     if project is None:
-        return
+        return None
 
     # Keep single-project-per-conversation semantics
     for other in conversation.workspaces.exclude(pk=project.pk):
@@ -160,6 +195,7 @@ def _link_conversation_to_sandbox(
         project.save(update_fields=["conversation", "updated_at"])
     else:
         project.save(update_fields=["updated_at"])
+    return project
 
 
 def _upsert_message(
@@ -266,13 +302,16 @@ def sync_local_conversation(request):
 
             synced_ids: list[str] = []
             saved_pks: list[int] = []
+            new_user_msgs: list[Message] = []
             last_assistant: Message | None = None
             for item in raw_messages:
                 if not isinstance(item, dict):
                     continue
-                msg, _ = _upsert_message(conv, item)
+                msg, msg_created = _upsert_message(conv, item)
                 synced_ids.append(str(msg.uuid))
                 saved_pks.append(msg.pk)
+                if msg_created and msg.role == "user":
+                    new_user_msgs.append(msg)
                 if msg.role == "assistant":
                     last_assistant = msg
 
@@ -293,6 +332,8 @@ def sync_local_conversation(request):
         return Response({"error": str(exc)}, status=403)
 
     _update_search_vector_for_messages(saved_pks)
+    for user_msg in new_user_msgs:
+        _schedule_local_memory_extraction(request.user, user_msg, conv, workspace)
     return Response({
         "ok": True,
         "conversation_uuid": str(conv.uuid),
@@ -333,7 +374,7 @@ def sync_local_run_start(request):
             if conv is None:
                 return Response({"error": "Conversation belongs to another user"}, status=status_code)
 
-            _link_conversation_to_sandbox(
+            project = _link_conversation_to_sandbox(
                 request.user,
                 workspace,
                 conv,
@@ -376,6 +417,35 @@ def sync_local_run_start(request):
     serialized = serialize_request(req_obj)
     emit_request_event(str(req_obj.uuid), "snapshot", {"request": serialized})
     viewers = get_request_viewer_count(str(req_obj.uuid))
+
+    from chat.services.byos_mcp_bridge import issue_byos_mcp_token
+    from chat.services.byos_runner import build_workspace_mcp_instructions
+    from chat.services.memory_service import build_saved_context, memory_available
+
+    memory_allowed = memory_available(request.user, conv)
+    mcp_bridge_token = issue_byos_mcp_token(
+        user=request.user,
+        conversation=conv,
+        project=project,
+        workspace=workspace,
+        cwd=str(data.get("cwd") or "/workspace"),
+    )
+    prev_user_texts = list(
+        Message.objects.filter(conversation=conv, role="user")
+        .exclude(pk=user_msg.pk)
+        .order_by("-created_at")
+        .values_list("content", flat=True)[:1]
+    )
+    saved_context = build_saved_context(
+        request.user,
+        conv,
+        prompt,
+        previous_user_messages=prev_user_texts,
+    )
+    mcp_instructions = build_workspace_mcp_instructions(
+        memory_allowed=memory_allowed,
+        local_agent=True,
+    )
     return Response({
         "ok": True,
         "conversation_uuid": str(conv.uuid),
@@ -383,6 +453,10 @@ def sync_local_run_start(request):
         "user_message_uuid": str(user_msg.uuid),
         "viewers": viewers,
         "canceled": req_obj.status == "canceled" or is_request_cancelled(str(req_obj.uuid)),
+        "mcp_bridge_token": mcp_bridge_token,
+        "memory_allowed": memory_allowed,
+        "saved_context": saved_context,
+        "mcp_instructions": mcp_instructions,
     })
 
 
@@ -472,19 +546,6 @@ def sync_local_run_finish(request):
     if not req_uuid:
         return Response({"error": "request_uuid is required"}, status=400)
 
-    req_obj = get_object_or_404(
-        RequestModel.objects.select_related("conversation", "parent"),
-        uuid=req_uuid,
-        user=request.user,
-    )
-    status_val = str(data.get("status") or "completed").strip().lower()
-    if status_val not in ("completed", "failed", "canceled"):
-        status_val = "completed"
-    # Preserve remote cancellation so a finishing local process cannot overwrite
-    # a user's cancel action from mobile/web due to a race condition.
-    if req_obj.status == "canceled" or is_request_cancelled(str(req_obj.uuid)):
-        status_val = "canceled"
-
     content = str(data.get("content") or "")
     thinking = data.get("thinking")
     phases = data.get("phases")
@@ -496,6 +557,24 @@ def sync_local_run_finish(request):
 
     saved_msg: Message | None = None
     with transaction.atomic():
+        req_obj = (
+            RequestModel.objects.select_for_update()
+            .select_related("conversation", "parent")
+            .filter(uuid=req_uuid, user=request.user)
+            .first()
+        )
+        if req_obj is None:
+            return Response({"error": "Not found"}, status=404)
+
+        was_already_completed = req_obj.status == "completed"
+        status_val = str(data.get("status") or "completed").strip().lower()
+        if status_val not in ("completed", "failed", "canceled"):
+            status_val = "completed"
+        # Preserve remote cancellation so a finishing local process cannot overwrite
+        # a user's cancel action from mobile/web due to a race condition.
+        if req_obj.status == "canceled" or is_request_cancelled(str(req_obj.uuid)):
+            status_val = "canceled"
+
         if req_obj.conversation and (content or thinking or tool_calls or phases or status_val == "completed"):
             saved_msg, _ = _upsert_message(
                 req_obj.conversation,
@@ -552,6 +631,14 @@ def sync_local_run_finish(request):
 
     if saved_msg is not None:
         _update_search_vector_for_messages([saved_msg.pk])
+
+    if status_val == "completed" and not was_already_completed and req_obj.conversation and req_obj.parent:
+        _schedule_local_memory_extraction(
+            request.user,
+            req_obj.parent,
+            req_obj.conversation,
+            req_obj.workspace or req_obj.conversation.workspace,
+        )
 
     serialized = serialize_request(req_obj)
     emit_request_event(str(req_obj.uuid), "snapshot", {"request": serialized})

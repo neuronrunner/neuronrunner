@@ -171,6 +171,27 @@ class BYOKOnlyTests(TestCase):
         byos = self._model('byos-claude', provider='anthropic_sub', url='', workspace=self.workspace)
         self.assertIsNone(auxiliary_target(self.workspace, chat_model=byos))
 
+    def test_byos_and_local_fall_back_to_cheapest_workspace_byok_model(self):
+        add_workspace_key(self.workspace, 'anthropic_sub', '', user=self.owner)
+        self._add_key('openrouter', 'sk-or-user-key-fallback')
+        # A cheaper non-text model must be skipped in favor of the cheapest text model.
+        cheaper_image = self._model('cheap-image', workspace=self.workspace)
+        cheaper_image.model_type = 'image'
+        cheaper_image.input_price = Decimal('0.00')
+        cheaper_image.save(update_fields=['model_type', 'input_price'])
+
+        cheap = self._model('cheap-fallback', workspace=self.workspace)
+        cheap.input_price = Decimal('0.10')
+        cheap.save(update_fields=['input_price'])
+        byos = self._model('byos-claude', provider='anthropic_sub', url='', workspace=self.workspace)
+        expected = {
+            'api_key': 'sk-or-user-key-fallback',
+            'base_url': 'https://openrouter.ai/api/v1',
+            'model': 'vendor/cheap-fallback',
+        }
+        self.assertEqual(auxiliary_target(self.workspace, chat_model=byos), expected)
+        self.assertEqual(auxiliary_target(self.workspace, chat_model=None), expected)
+
     # --- side calls in a chat -----------------------------------------------
 
     def test_chat_service_side_calls_use_workspace_credentials(self):

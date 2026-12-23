@@ -599,3 +599,55 @@ class EmbeddingCacheTests(TestCase):
         with override_settings(MEMORY_EMBEDDING_MODEL='openrouter:second'):
             self.assertEqual(get_vector_cached('Cache model test', 'review'), [0, 1])
         self.assertEqual(vector.call_count, 2)
+
+    @patch('chat.services.utils.OpenAI')
+    def test_get_vector_uses_workspace_byok_key_before_server_fallback(self, mock_openai):
+        from chat.services.utils import get_vector
+        from sandbox.models import Workspace, WorkspaceMembership
+        from sandbox.tests.byok_helpers import add_workspace_key
+
+        user = get_user_model().objects.create_user(username='embed-byok', email='embed-byok@example.com', password='pw')
+        ws = Workspace.objects.create(owner=user, name='Embed WS', slug='embed-ws')
+        WorkspaceMembership.objects.create(workspace=ws, user=user, role='owner')
+        add_workspace_key(ws, 'openrouter', 'sk-or-ws-embed-key', user=user)
+
+        mock_openai.return_value.embeddings.create.return_value.data = [
+            type('Emb', (), {'embedding': [0.25, 0.75]})()
+        ]
+        with override_settings(MEMORY_EMBEDDING_MODEL='openrouter:openai/text-embedding-3-small', OPENROUTER_API_KEY=''):
+            vec = get_vector('hello world', workspace=ws)
+        self.assertEqual(vec, [0.25, 0.75])
+        self.assertEqual(mock_openai.call_args.kwargs['api_key'], 'sk-or-ws-embed-key')
+        self.assertEqual(mock_openai.call_args.kwargs['base_url'], 'https://openrouter.ai/api/v1')
+
+        # Fallback to global server key when workspace has no key for the embedding provider
+        empty_ws = Workspace.objects.create(owner=user, name='Empty Embed WS', slug='empty-embed-ws')
+        with override_settings(MEMORY_EMBEDDING_MODEL='openrouter:openai/text-embedding-3-small', OPENROUTER_API_KEY='sk-or-global'):
+            vec_fallback = get_vector('hello world', workspace=empty_ws)
+        self.assertEqual(vec_fallback, [0.25, 0.75])
+        self.assertEqual(mock_openai.call_args.kwargs['api_key'], 'sk-or-global')
+
+    def test_resolve_embedding_workspace_skips_team_workspace(self):
+        from chat.services.memory_service import _resolve_embedding_workspace
+        from sandbox.models import Workspace, WorkspaceMembership
+
+        user = get_user_model().objects.create_user(username='embed-team-owner', email='eto@example.com', password='pw')
+        teammate = get_user_model().objects.create_user(username='embed-teammate', email='etm@example.com', password='pw')
+        team_ws = Workspace.objects.create(owner=user, name='Team WS', slug='embed-team-ws')
+        WorkspaceMembership.objects.create(workspace=team_ws, user=user, role='owner')
+        WorkspaceMembership.objects.create(workspace=team_ws, user=teammate, role='member')
+
+        # Auto-created personal workspace is returned, never the team workspace
+        resolved = _resolve_embedding_workspace(user)
+        self.assertIsNotNone(resolved)
+        self.assertNotEqual(resolved, team_ws)
+        self.assertFalse(resolved.memberships.exclude(user=user).exists())
+
+        # If only a team workspace exists, returns None (never picks the team workspace)
+        Workspace.objects.filter(owner=user).exclude(pk=team_ws.pk).delete()
+        self.assertIsNone(_resolve_embedding_workspace(user))
+
+        # With a personal workspace, picks it even though the team workspace is older
+        personal_ws = Workspace.objects.create(owner=user, name='Personal WS', slug='embed-personal-ws')
+        WorkspaceMembership.objects.create(workspace=personal_ws, user=user, role='owner')
+        self.assertEqual(_resolve_embedding_workspace(user), personal_ws)
