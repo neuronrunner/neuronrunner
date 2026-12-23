@@ -10,7 +10,7 @@ import { RepositoryPicker } from "@/components/git/repository-picker";
 import { FileDiff } from "@/components/git/file-diff";
 import { RepositoryLoading, RepositoryTimestamp } from "@/components/git/repository-ui";
 import { useWorkspaceRepositories } from "@/hooks/use-workspace-repositories";
-import { repositoryError, repositoryUnavailable, repositoryMutation, repositoryRequest, type RepositoryChange, type RepositoryHistory, type RepositoryStatus } from "@/lib/repository-api";
+import { LOCAL_REPOSITORY_UUID, repositoryError, repositoryUnavailable, repositoryMutation, repositoryRequest, type RepositoryChange, type RepositoryHistory, type RepositoryStatus } from "@/lib/repository-api";
 import useSandboxProjectsStore from "@/stores/sandbox-projects";
 import useWorkspaceTabsStore from "@/stores/workspace-tabs";
 import { useRepositoryChanges } from "@/hooks/use-repository-status";
@@ -143,7 +143,19 @@ export function GitTabView() {
       if (currentContext.current !== key) return;
       setResult(previous => updatedStatus(previous, key, status));
       if (operation === "commit") { setMessage(""); setOpenFile(null); setNotice(t("gitView.notices.committed", { hash: status.head_commit.slice(0, 7) })); }
-      else if (operation === "switch") { setOpenFile(null); setBranchesOpen(false); setBranchQuery(""); setNotice(t("gitView.notices.switchedTo", { branch: status.branch })); void useSandboxProjectsStore.getState().fetchFiles(browser.uuid); }
+      else if (operation === "switch") {
+        setOpenFile(null);
+        setBranchesOpen(false);
+        setBranchQuery("");
+        setNotice(t("gitView.notices.switchedTo", { branch: status.branch }));
+        if (browser.uuid === LOCAL_REPOSITORY_UUID) {
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("nr-desktop:local-files-refresh"));
+          }
+        } else {
+          void useSandboxProjectsStore.getState().fetchFiles(browser.uuid);
+        }
+      }
       else setNotice(operation === "stage" ? t("gitView.notices.staged") : t("gitView.notices.unstaged"));
     } catch (cause) {
       if (currentContext.current !== key) return;
@@ -189,7 +201,7 @@ export function GitTabView() {
               <span className="min-w-0 flex-1" title={file.previous_path ? `${file.previous_path} → ${file.path}` : file.path}><span className="block truncate text-[11px] font-medium">{file.path.split("/").pop()}</span><span className="mt-0.5 block truncate font-mono text-[9px] text-muted-foreground">{file.previous_path ? `${file.previous_path} → ${file.path}` : file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : t("gitView.repositoryRoot")}</span></span>
               <span aria-label={localizedStatus} title={localizedStatus} className={cn("flex h-5 w-5 shrink-0 items-center justify-center rounded font-mono text-[10px] font-medium", statusStyles[status])}>{statusCode[status]}</span>
             </button>
-            {status !== "deleted" && file.worktree_status !== "D" && <button type="button" aria-label={t("gitView.openInEditorAria", { path: file.path })} title={t("gitView.openInEditor")} onClick={() => useWorkspaceTabsStore.getState().openFileTab({ uuid: `${path}/${file.path}`, path: `${path}/${file.path}` })} className={cn(iconButton, "h-6 w-6")}><LuExternalLink className="h-3 w-3" /></button>}
+            {status !== "deleted" && file.worktree_status !== "D" && <button type="button" aria-label={t("gitView.openInEditorAria", { path: file.path })} title={t("gitView.openInEditor")} onClick={() => { const full = `${path}/${file.path}`; useWorkspaceTabsStore.getState().openFileTab({ uuid: browser.uuid === LOCAL_REPOSITORY_UUID ? `local:${full}` : full, path: full }); }} className={cn(iconButton, "h-6 w-6")}><LuExternalLink className="h-3 w-3" /></button>}
             <button type="button" disabled={!!busy || refreshing} aria-label={staged ? t("gitView.unstageFileAria", { path: file.path }) : t("gitView.stageFileAria", { path: file.path })} title={staged ? t("gitView.unstageFile") : t("gitView.stageFile")} onClick={() => void mutate(staged ? "unstage" : "stage", { files: [file.path] })} className={cn(iconButton, "h-6 w-6", staged ? "hover:bg-amber-500/10 hover:text-amber-600 dark:hover:text-amber-400" : "hover:bg-emerald-500/10 hover:text-emerald-600 dark:hover:text-emerald-400")}>{staged ? <LuMinus className="h-3.5 w-3.5" /> : <LuPlus className="h-3.5 w-3.5" />}</button>
           </div>
           <div id={`${id}-${mode}-diff-${index}`} hidden={openFile !== key}>{openFile === key && browser.uuid && <FileDiff uuid={browser.uuid} path={path!} file={file.path} mode={mode} revision={revision + repositoryRevision} onRepositoryUnavailable={removeRepository} />}</div>

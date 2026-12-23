@@ -1,5 +1,6 @@
 """Stdlib-only VM filesystem operations with project and symlink confinement."""
 import base64
+import io
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import zipfile
 
 WORKSPACE_ROOT = Path('/workspace')
 
@@ -63,6 +65,60 @@ def operate(request):
         if path.stat().st_size > 100 * 1024 * 1024:
             raise ValueError('This file is too large to read through the workspace API')
         return {'data': base64.b64encode(path.read_bytes()).decode()}
+    if action == 'download':
+        max_bytes = 100 * 1024 * 1024
+        max_files = 15000
+        if not path.exists():
+            raise ValueError('File or folder not found')
+        if path.is_file():
+            if path.stat().st_size > max_bytes:
+                raise ValueError('This file is too large to download (100 MB limit)')
+            return {
+                'kind': 'file',
+                'filename': path.name or 'download',
+                'data': base64.b64encode(path.read_bytes()).decode(),
+            }
+        if path.is_dir():
+            skip_dirs = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', '.next', '.cache'}
+            buf = io.BytesIO()
+            total_uncompressed = 0
+            file_count = 0
+            base_name = path.name or 'workspace'
+            with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                for current, dirs, files in os.walk(path, followlinks=False):
+                    cur_path = Path(current)
+                    dirs[:] = sorted(
+                        d for d in dirs
+                        if d not in skip_dirs and not (cur_path / d).is_symlink()
+                    )
+                    rel_dir = cur_path.relative_to(path)
+                    if not dirs and not files and rel_dir != Path('.'):
+                        zf.writestr(f'{rel_dir.as_posix()}/', b'')
+                    for fname in sorted(files):
+                        item = cur_path / fname
+                        if item.is_symlink():
+                            continue
+                        try:
+                            resolved_item = item.resolve()
+                            if not resolved_item.is_relative_to(root):
+                                continue
+                            st = item.stat()
+                        except OSError:
+                            continue
+                        file_count += 1
+                        total_uncompressed += st.st_size
+                        if file_count > max_files or total_uncompressed > max_bytes * 2:
+                            raise ValueError('This folder is too large to download as a ZIP archive')
+                        arcname = item.relative_to(path).as_posix()
+                        zf.write(item, arcname)
+                        if buf.tell() > max_bytes:
+                            raise ValueError('Archive exceeds the 100 MB download limit')
+            return {
+                'kind': 'zip',
+                'filename': f'{base_name}.zip',
+                'data': base64.b64encode(buf.getvalue()).decode(),
+            }
+        raise ValueError('Unsupported file type')
     if action == 'write':
         if request.get('exclusive') and (path.exists() or path.is_symlink()):
             raise ValueError('A file or folder with this name already exists')

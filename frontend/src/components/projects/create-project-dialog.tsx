@@ -182,7 +182,7 @@ export default function CreateProjectDialog({
           });
         } catch (secretErr: any) {
           toaster.create({
-            title: t("projects.create.secretsPartialError", "Environment created, but some secrets could not be saved"),
+            title: t("projects.create.secretsPartialError", "Project created, but some secrets could not be saved"),
             description: secretErr?.response?.data?.error || secretErr?.message,
             type: "warning",
           });
@@ -432,7 +432,7 @@ export default function CreateProjectDialog({
                       onChange={event => setSetupScript(event.target.value)}
                     />
                     <p className="text-[11px] text-muted-foreground">
-                      {t("projects.create.setupScriptHelp", "Runs once when the environment boots fresh or lockfiles change.")}
+                      {t("projects.create.setupScriptHelp", "Runs once when the project boots fresh or lockfiles change.")}
                     </p>
                   </div>
 
@@ -452,7 +452,7 @@ export default function CreateProjectDialog({
                   <div className="space-y-1.5">
                     <label htmlFor="env-secrets-bulk" className="flex items-center gap-1.5 text-xs font-medium">
                       <LuKeyRound className="h-3.5 w-3.5 text-muted-foreground" />
-                      {t("projects.create.secretsLabel", "Environment secrets (.env)")}
+                      {t("projects.create.secretsLabel", "Project secrets (.env)")}
                     </label>
                     <Textarea
                       id="env-secrets-bulk"
@@ -464,7 +464,7 @@ export default function CreateProjectDialog({
                       onChange={event => setSecretsText(event.target.value)}
                     />
                     <p className="text-[11px] text-muted-foreground">
-                      {t("projects.create.secretsHelp", "Encrypted at rest and injected into agent runs for this environment only.")}
+                      {t("projects.create.secretsHelp", "Encrypted at rest and injected into agent runs for this project only.")}
                     </p>
                   </div>
 

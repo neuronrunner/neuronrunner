@@ -52,13 +52,24 @@ export function ImagePreviewTabView({ tab }: { tab: IWorkspaceTab }) {
     setZoom("fit");
     const load = async () => {
       try {
-        if (!workspaceUuid || !tab.fileUuid) throw new Error(t("imageView.selectWorkspace"));
-        const data = await fetchContent(workspaceUuid, tab.fileUuid);
+        const isLocal = Boolean(tab.fileUuid?.startsWith("local:"));
+        const effectiveUuid = isLocal ? workspaceUuid || "__local__" : workspaceUuid;
+        if (!effectiveUuid || !tab.fileUuid) throw new Error(t("imageView.selectWorkspace"));
+        const data = await fetchContent(effectiveUuid, tab.fileUuid);
         if (cancelled) return;
         if (!data) throw new Error(useSandboxProjectsStore.getState().errorMessage || t("imageView.loadFailed"));
         if (!data.isBinary || !data.content) throw new Error(t("imageView.invalidImage"));
         const bytes = Uint8Array.from(atob(data.content), character => character.charCodeAt(0));
-        const mime = (tab.filePath || tab.title).toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+        const lower = (tab.filePath || tab.title).toLowerCase();
+        const mime = lower.endsWith(".png")
+          ? "image/png"
+          : lower.endsWith(".webp")
+            ? "image/webp"
+            : lower.endsWith(".gif")
+              ? "image/gif"
+              : lower.endsWith(".svg")
+                ? "image/svg+xml"
+                : "image/jpeg";
         objectUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
         setContentLoaded(tab.id, data.content, true);
         setSource(objectUrl);

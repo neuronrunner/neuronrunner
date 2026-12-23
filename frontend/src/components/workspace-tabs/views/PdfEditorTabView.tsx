@@ -40,11 +40,12 @@ export const PdfEditorTabView: React.FC<Props> = ({ tab }) => {
   const prevBlobUrlRef = useRef<string | null>(null);
 
   const loadData = async () => {
-    if (!currentSandbox?.uuid || !tab.fileUuid) return;
+    const effectiveUuid = tab.fileUuid?.startsWith("local:") ? currentSandbox?.uuid || "__local__" : currentSandbox?.uuid;
+    if (!effectiveUuid || !tab.fileUuid) return;
     setIsLoading(true);
     setLoadError(null);
     try {
-      const res = await fetchFileFullContent(currentSandbox.uuid, tab.fileUuid);
+      const res = await fetchFileFullContent(effectiveUuid, tab.fileUuid);
       if (res) {
         setTabContentLoaded(tab.id, res.content, res.isBinary);
         if (prevBlobUrlRef.current) {

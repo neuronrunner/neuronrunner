@@ -256,3 +256,61 @@ class WorkspaceFilesTests(TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(self.create_project_at(path).status_code, 400)
             git.assert_not_called()
+
+    def test_download_single_file_and_folder_as_zip(self):
+        import zipfile
+
+        folder = get_local_workspace_root(self.website)
+        (folder / "nested").mkdir()
+        (folder / "nested" / "app.py").write_text("print('ok')\n")
+        (folder / "empty_dir").mkdir()
+        (folder / ".git").mkdir()
+        (folder / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+        (folder / "node_modules").mkdir()
+        (folder / "node_modules" / "pkg.js").write_text("module.exports = {}\n")
+
+        file_resp = self.client.get(
+            f"/sandbox/sandboxes/{self.root.uuid}/files/download/",
+            {"path": "/workspace/website/README.md"},
+        )
+        self.assertEqual(file_resp.status_code, 200)
+        self.assertEqual(file_resp.content, b"website")
+        self.assertIn('filename="README.md"', file_resp["Content-Disposition"])
+
+        zip_resp = self.client.get(
+            f"/sandbox/sandboxes/{self.root.uuid}/files/download/",
+            {"path": "/workspace/website"},
+        )
+        self.assertEqual(zip_resp.status_code, 200)
+        self.assertEqual(zip_resp["Content-Type"], "application/zip")
+        self.assertIn('filename="website.zip"', zip_resp["Content-Disposition"])
+        with zipfile.ZipFile(BytesIO(zip_resp.content)) as archive:
+            names = set(archive.namelist())
+            self.assertIn("README.md", names)
+            self.assertIn("nested/app.py", names)
+            self.assertIn("empty_dir/", names)
+            self.assertFalse(any(".git" in name for name in names))
+            self.assertFalse(any("node_modules" in name for name in names))
+            self.assertEqual(archive.read("nested/app.py"), b"print('ok')\n")
+
+        missing_resp = self.client.get(
+            f"/sandbox/sandboxes/{self.root.uuid}/files/download/",
+            {"path": "/workspace/website/does-not-exist.txt"},
+        )
+        self.assertEqual(missing_resp.status_code, 404)
+
+        local_proj = Sandbox.objects.create(
+            user=self.user,
+            workspace=self.workspace,
+            slug="local-download-test",
+            display_name="Local Download Test",
+            filesystem_path="/home/user/local-download-test",
+            runtime_kind=Sandbox.RUNTIME_KIND_LOCAL,
+            local_machine_id="machine-1",
+        )
+        local_resp = self.client.get(
+            f"/sandbox/sandboxes/{local_proj.uuid}/files/download/",
+            {"path": "/home/user/local-download-test/README.md"},
+        )
+        self.assertEqual(local_resp.status_code, 400)
+        self.assertEqual(local_resp.json().get("code"), "local_project_runtime")

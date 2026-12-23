@@ -8,6 +8,9 @@ import { SSHManager } from "./ssh/ssh-manager";
 import { PortForwardManager } from "./tunnel/port-forwarder";
 import { LocalDockerRuntime } from "./local-runtime/docker-runtime";
 import { LocalAgentManager } from "./local-agent/local-agent-manager";
+import { LocalWorkspaceFs } from "./local-workspace/local-fs";
+import { LocalWorkspaceGit } from "./local-workspace/local-git";
+import { LocalTerminalManager } from "./local-workspace/local-terminal";
 import { CloudSyncManager } from "./sync/sync-outbox";
 import { NotificationManager } from "./integrations/notifications";
 import { AppUpdaterManager } from "./integrations/updater";
@@ -45,6 +48,7 @@ let windowManager: WindowManager | null = null;
 let oauthManager: OAuthFlowManager | null = null;
 let cloudSyncManager: CloudSyncManager | null = null;
 let localAgentManager: LocalAgentManager | null = null;
+let localTerminalManager: LocalTerminalManager | null = null;
 let appUpdaterManager: AppUpdaterManager | null = null;
 
 function buildAppMenu(windows: WindowManager): void {
@@ -240,6 +244,12 @@ app.whenReady().then(async () => {
     },
   });
 
+  const localFs = new LocalWorkspaceFs();
+  const localGit = new LocalWorkspaceGit();
+  localTerminalManager = new LocalTerminalManager((ev) => {
+    windowManager?.sendToAll("nr:event:localTerminalEvent", ev);
+  });
+
   registerIpcHandlers({
     profileStore,
     keychain,
@@ -248,6 +258,9 @@ app.whenReady().then(async () => {
     ssh,
     localRuntime,
     localAgent: localAgentManager,
+    localFs,
+    localGit,
+    localTerminal: localTerminalManager,
     cloudSync: cloudSyncManager,
     notifications,
     updater: appUpdaterManager,
@@ -277,6 +290,7 @@ app.on("before-quit", (event) => {
   oauthManager?.cancelPending();
   cloudSyncManager?.dispose();
   appUpdaterManager?.dispose();
+  localTerminalManager?.closeAll();
   void Promise.allSettled([
     localAgentManager ? localAgentManager.stopAll() : Promise.resolve(),
     portForwards ? portForwards.stopAll() : Promise.resolve(),

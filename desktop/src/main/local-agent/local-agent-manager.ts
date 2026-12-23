@@ -50,6 +50,8 @@ interface ActiveRun {
   userMessageId: string;
   assistantMessageId: string;
   parentMessageId?: string;
+  sandboxUuid?: string;
+  cwd?: string;
   prompt: string;
   title: string;
   provider: string;
@@ -84,7 +86,7 @@ interface ParsedCliLine {
 
 const PROVIDER_DEFS: Array<{
   id: Exclude<LocalAgentProvider, "auto">;
-  providerKey: string;
+  providerKey: "anthropic_sub" | "openai_sub" | "opencode_sub" | "antigravity_sub";
   name: string;
   command: string;
 }> = [
@@ -94,10 +96,182 @@ const PROVIDER_DEFS: Array<{
   { id: "antigravity", providerKey: "antigravity_sub", name: "Antigravity CLI", command: "agy" },
 ];
 
+export function buildEnrichedPath(basePath = process.env.PATH || "", homeDir = os.homedir()): string {
+  const sep = process.platform === "win32" ? ";" : ":";
+  const extra =
+    process.platform === "win32"
+      ? []
+      : [
+          path.join(homeDir, ".local", "bin"),
+          path.join(homeDir, ".npm-global", "bin"),
+          path.join(homeDir, ".opencode", "bin"),
+          path.join(homeDir, ".gemini", "bin"),
+          "/opt/homebrew/bin",
+          "/home/linuxbrew/.linuxbrew/bin",
+          "/usr/local/bin",
+        ];
+  const parts = [...extra, ...basePath.split(sep).filter(Boolean)];
+  const seen = new Set<string>();
+  return parts
+    .filter((p) => {
+      if (seen.has(p)) return false;
+      seen.add(p);
+      return true;
+    })
+    .join(sep);
+}
+
+function hasNonEmptyFile(filePath: string): boolean {
+  try {
+    const stat = fs.statSync(filePath);
+    return stat.isFile() && stat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function isLocalProviderAuthenticated(
+  providerId: Exclude<LocalAgentProvider, "auto">,
+  available: boolean,
+  homeDir = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (!available) return false;
+  switch (providerId) {
+    case "claude": {
+      if (env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN) {
+        return true;
+      }
+      if (
+        hasNonEmptyFile(path.join(homeDir, ".claude", ".credentials.json")) ||
+        hasNonEmptyFile(path.join(homeDir, ".claude", "credentials.json"))
+      ) {
+        return true;
+      }
+      // macOS Claude Code stores OAuth tokens in Keychain and records oauthAccount in ~/.claude.json
+      const claudeJsonPath = path.join(homeDir, ".claude.json");
+      if (hasNonEmptyFile(claudeJsonPath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(claudeJsonPath, "utf8")) as Record<string, unknown>;
+          if (parsed && typeof parsed.oauthAccount === "object" && parsed.oauthAccount !== null) {
+            return true;
+          }
+        } catch {
+          // ignore invalid json
+        }
+      }
+      return false;
+    }
+    case "codex": {
+      if (env.OPENAI_API_KEY) return true;
+      return hasNonEmptyFile(path.join(homeDir, ".codex", "auth.json"));
+    }
+    case "antigravity": {
+      if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY) return true;
+      return (
+        hasNonEmptyFile(path.join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token")) ||
+        hasNonEmptyFile(path.join(homeDir, ".gemini", "oauth_creds.json"))
+      );
+    }
+    case "opencode": {
+      // OpenCode's free models work with no sign-in once the CLI is installed.
+      return true;
+    }
+  }
+}
+
+export function buildLocalLoginCommand(providerId: Exclude<LocalAgentProvider, "auto">): string {
+  const pathExport =
+    'export PATH="$HOME/.opencode/bin:$HOME/.gemini/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:$PATH"';
+  switch (providerId) {
+    case "claude":
+      return `${pathExport}; (command -v claude >/dev/null 2>&1 || npm install -g @anthropic-ai/claude-code) && (claude auth login || claude login)`;
+    case "codex":
+      return `${pathExport}; (command -v codex >/dev/null 2>&1 || npm install -g @openai/codex) && codex login --device-auth`;
+    case "antigravity":
+      return `${pathExport}; (command -v agy >/dev/null 2>&1 || curl -fsSL https://antigravity.google/cli/install.sh | bash) && agy -p "Say OK" --output-format text`;
+    case "opencode":
+      return `${pathExport}; (command -v opencode >/dev/null 2>&1 || npm install -g @opencode/cli) && opencode auth login --standalone`;
+  }
+}
+
+export function buildLocalInstallCommand(providerId: Exclude<LocalAgentProvider, "auto">): string | undefined {
+  if (providerId !== "opencode") return undefined;
+  const pathExport =
+    'export PATH="$HOME/.opencode/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:$PATH"';
+  return `${pathExport}; (command -v opencode >/dev/null 2>&1 || npm install -g @opencode/cli) && echo "OpenCode is ready."`;
+}
+
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\"'\"'`)}'`;
+}
+
+export function buildDockerLoginCommand(containerName: string, innerCommand: string): string {
+  if (!isManagedContainerName(containerName)) {
+    throw new Error("Invalid managed Docker container name.");
+  }
+  return `docker exec -it ${containerName} sh -lc ${shellSingleQuote(innerCommand)}`;
+}
+
+export function parseDockerCapabilitiesOutput(
+  stdout: string
+): Map<Exclude<LocalAgentProvider, "auto">, { available: boolean; authenticated: boolean }> {
+  const result = new Map<Exclude<LocalAgentProvider, "auto">, { available: boolean; authenticated: boolean }>();
+  for (const rawLine of (stdout || "").split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const [id, availStr, authStr] = line.split(":");
+    if (id === "claude" || id === "codex" || id === "opencode" || id === "antigravity") {
+      result.set(id, {
+        available: availStr === "1",
+        authenticated: authStr === "1",
+      });
+    }
+  }
+  return result;
+}
+
+const DOCKER_CAPABILITIES_PROBE_SCRIPT = [
+  'export PATH="$HOME/.opencode/bin:$HOME/.gemini/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"',
+  'has_file() { [ -f "$1" ] && [ -s "$1" ]; }',
+  'c_avail=0; c_auth=0; if command -v claude >/dev/null 2>&1; then c_avail=1; if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || [ -n "$ANTHROPIC_API_KEY" ] || [ -n "$ANTHROPIC_AUTH_TOKEN" ] || has_file "$HOME/.claude/.credentials.json" || has_file "$HOME/.claude/credentials.json" || has_file "/root/.claude/.credentials.json"; then c_auth=1; fi; fi; echo "claude:$c_avail:$c_auth"',
+  'x_avail=0; x_auth=0; if command -v codex >/dev/null 2>&1; then x_avail=1; if [ -n "$OPENAI_API_KEY" ] || has_file "$HOME/.codex/auth.json" || has_file "/root/.codex/auth.json"; then x_auth=1; fi; fi; echo "codex:$x_avail:$x_auth"',
+  'o_avail=0; if command -v opencode >/dev/null 2>&1; then o_avail=1; fi; echo "opencode:$o_avail:$o_avail"',
+  'a_avail=0; a_auth=0; if command -v agy >/dev/null 2>&1; then a_avail=1; if [ -n "$GEMINI_API_KEY" ] || [ -n "$GOOGLE_API_KEY" ] || has_file "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" || has_file "$HOME/.gemini/oauth_creds.json" || has_file "/root/.gemini/antigravity-cli/antigravity-oauth-token" || has_file "/root/.gemini/oauth_creds.json"; then a_auth=1; fi; fi; echo "antigravity:$a_avail:$a_auth"',
+].join("\n");
+
+function inspectDockerContainerCapabilities(
+  containerName: string
+): Promise<Map<Exclude<LocalAgentProvider, "auto">, { available: boolean; authenticated: boolean }>> {
+  return new Promise((resolve) => {
+    if (!isManagedContainerName(containerName)) {
+      resolve(new Map());
+      return;
+    }
+    execFile(
+      "docker",
+      ["exec", containerName, "sh", "-lc", DOCKER_CAPABILITIES_PROBE_SCRIPT],
+      { timeout: 5000, encoding: "utf8" },
+      (err, stdout) => {
+        if (err) {
+          resolve(new Map());
+          return;
+        }
+        resolve(parseDockerCapabilitiesOutput(stdout || ""));
+      }
+    );
+  });
+}
+
 function defaultWhich(cmd: string): Promise<boolean> {
   return new Promise((resolve) => {
     const checker = process.platform === "win32" ? "where" : "which";
-    execFile(checker, [cmd], { timeout: 3000 }, (err) => resolve(!err));
+    execFile(
+      checker,
+      [cmd],
+      { timeout: 3000, env: { ...process.env, PATH: buildEnrichedPath() } },
+      (err) => resolve(!err)
+    );
   });
 }
 
@@ -308,7 +482,7 @@ async function captureGitDiffSummary(target: LocalAgentTarget): Promise<Record<s
       );
       return;
     }
-    if (target.kind === "folder" && target.folderPath) {
+    if ((target.kind === "local" || target.kind === "folder") && target.folderPath) {
       execFile(
         "git",
         ["status", "--short"],
@@ -341,18 +515,51 @@ export class LocalAgentManager {
     this.liveDeltaIntervalMs = options.liveDeltaIntervalMs ?? 350;
   }
 
-  async getCapabilities(): Promise<LocalAgentCapabilities> {
+  async getCapabilities(target?: LocalAgentTarget | null): Promise<LocalAgentCapabilities> {
+    if (target?.kind === "docker" && target.containerName && isManagedContainerName(target.containerName)) {
+      const containerName = target.containerName;
+      const probed = await inspectDockerContainerCapabilities(containerName);
+      const providers: LocalAgentProviderStatus[] = PROVIDER_DEFS.map((p) => {
+        const st = probed.get(p.id);
+        const available = Boolean(st?.available);
+        const authenticated = Boolean(st?.authenticated);
+        const installInner = buildLocalInstallCommand(p.id);
+        return {
+          id: p.id,
+          providerKey: p.providerKey,
+          name: p.name,
+          command: p.command,
+          available,
+          authenticated,
+          loginCommand: buildDockerLoginCommand(containerName, buildLocalLoginCommand(p.id)),
+          installCommand: installInner ? buildDockerLoginCommand(containerName, installInner) : undefined,
+        };
+      });
+      return {
+        bwrapAvailable: false,
+        providers,
+        activeRunIds: Array.from(this.activeRuns.keys()),
+      };
+    }
+
     const [bwrapAvailable, ...providerChecks] = await Promise.all([
       process.platform === "linux" ? this.whichImpl("bwrap") : Promise.resolve(false),
       ...PROVIDER_DEFS.map((p) => this.whichImpl(p.command)),
     ]);
 
-    const providers: LocalAgentProviderStatus[] = PROVIDER_DEFS.map((p, idx) => ({
-      id: p.id,
-      name: p.name,
-      command: p.command,
-      available: Boolean(providerChecks[idx]),
-    }));
+    const providers: LocalAgentProviderStatus[] = PROVIDER_DEFS.map((p, idx) => {
+      const available = Boolean(providerChecks[idx]);
+      return {
+        id: p.id,
+        providerKey: p.providerKey,
+        name: p.name,
+        command: p.command,
+        available,
+        authenticated: isLocalProviderAuthenticated(p.id, available),
+        loginCommand: buildLocalLoginCommand(p.id),
+        installCommand: buildLocalInstallCommand(p.id),
+      };
+    });
 
     return {
       bwrapAvailable,
@@ -420,16 +627,16 @@ export class LocalAgentManager {
 
     // Validate execution target
     const target = input.target;
-    if (!target || (target.kind !== "docker" && target.kind !== "folder")) {
-      return { ok: false, error: "A valid local Docker container or local folder target is required." };
+    if (!target || (target.kind !== "docker" && target.kind !== "local" && target.kind !== "folder")) {
+      return { ok: false, error: "A valid local computer or local Docker container target is required." };
     }
 
     if (target.kind === "docker") {
       if (!target.containerName || !isManagedContainerName(target.containerName)) {
         return { ok: false, error: "Invalid managed Docker container name." };
       }
-    } else {
-      const validation = validateWorkspaceMountPath(target.folderPath || "");
+    } else if (target.folderPath) {
+      const validation = validateWorkspaceMountPath(target.folderPath);
       if (!validation.ok) {
         return { ok: false, error: validation.error || "Invalid workspace folder path." };
       }
@@ -437,18 +644,28 @@ export class LocalAgentManager {
         return { ok: false, error: "Invalid workspace folder path." };
       }
       target.folderPath = validation.resolved;
+    } else {
+      target.folderPath = os.homedir();
     }
 
     // Pick provider
-    const caps = await this.getCapabilities();
+    const caps = target.kind === "docker" ? await this.getCapabilities(target) : await this.getCapabilities();
     let chosen: Exclude<LocalAgentProvider, "auto">;
     if (input.provider && input.provider !== "auto") {
       chosen = input.provider;
     } else {
+      const firstAuthed = caps.providers.find((p) => p.available && p.authenticated);
       const firstAvail = caps.providers.find((p) => p.available);
-      chosen = firstAvail ? firstAvail.id : "claude";
+      chosen = firstAuthed ? firstAuthed.id : firstAvail ? firstAvail.id : "claude";
     }
     const providerMeta = PROVIDER_DEFS.find((p) => p.id === chosen) ?? PROVIDER_DEFS[0];
+    const providerStatus = caps.providers.find((p) => p.id === chosen);
+    if (target.kind !== "docker" && providerStatus && !providerStatus.available) {
+      return {
+        ok: false,
+        error: `${providerMeta.name} (${providerMeta.command}) is not installed on this computer. Open the Local Agent menu to install and sign in.`,
+      };
+    }
 
     const conversationId = input.conversationId || crypto.randomUUID();
     const requestId = input.requestId || crypto.randomUUID();
@@ -463,7 +680,7 @@ export class LocalAgentManager {
     // Build spawn command & environment
     const cli = buildProviderCliArgs(chosen, prompt, input.resumeSessionId);
     const creds = this.getSyncCredentials();
-    const childEnv: NodeJS.ProcessEnv = { ...process.env };
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, PATH: buildEnrichedPath() };
     if (this.cloudSync.isEnabled() && creds?.apiUrl && creds?.token) {
       childEnv.NR_MCP_BRIDGE_URL = `${creds.apiUrl.replace(/\/+$/, "")}/tools/byos-mcp/`;
       childEnv.NR_MCP_BRIDGE_TOKEN = creds.token;
@@ -471,7 +688,10 @@ export class LocalAgentManager {
 
     let spawnCmd = cli.command;
     let spawnArgs = cli.args;
-    let spawnCwd: string | undefined = target.kind === "folder" ? target.folderPath : undefined;
+    let spawnCwd: string | undefined =
+      target.kind === "local" || target.kind === "folder"
+        ? target.folderPath || os.homedir()
+        : undefined;
 
     if (target.kind === "docker") {
       const dockerArgs = ["exec", "-i", "-w", target.workdir || "/workspace"];
@@ -485,7 +705,7 @@ export class LocalAgentManager {
       spawnCmd = "docker";
       spawnArgs = dockerArgs;
       spawnCwd = undefined;
-    } else if (target.useBwrap && caps.bwrapAvailable && target.folderPath) {
+    } else if (target.useBwrap === true && caps.bwrapAvailable && target.folderPath) {
       const wrapped = wrapWithBubblewrap(target.folderPath, cli.command, cli.args, chosen);
       spawnCmd = wrapped.command;
       spawnArgs = wrapped.args;
@@ -504,6 +724,8 @@ export class LocalAgentManager {
       userMessageId,
       assistantMessageId,
       parentMessageId: input.parentMessageId,
+      sandboxUuid: input.sandboxUuid,
+      cwd: spawnCwd,
       prompt,
       title,
       provider: chosen,
@@ -549,6 +771,8 @@ export class LocalAgentManager {
         request_uuid: requestId,
         user_message_uuid: userMessageId,
         parent_uuid: input.parentMessageId,
+        sandbox_uuid: input.sandboxUuid,
+        cwd: spawnCwd,
         content: prompt,
         title,
         runtime_name: runtimeName,
@@ -743,7 +967,7 @@ export class LocalAgentManager {
       ? {
           provider: run.providerKey,
           external_session_id: run.externalSessionId,
-          cwd: run.target.kind === "folder" ? run.target.folderPath || "" : run.target.workdir || "/workspace",
+          cwd: run.target.kind === "local" || run.target.kind === "folder" ? run.target.folderPath || "" : run.target.workdir || "/workspace",
           cli_binary: run.provider,
         }
       : undefined;
@@ -816,6 +1040,8 @@ export class LocalAgentManager {
           conversation_uuid: run.conversationId,
           title: run.title,
           runtime_name: run.runtimeName,
+          sandbox_uuid: run.sandboxUuid,
+          cwd: run.cwd,
           messages,
           provider_session: providerSession,
         },

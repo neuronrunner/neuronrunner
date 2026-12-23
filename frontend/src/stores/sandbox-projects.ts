@@ -16,6 +16,8 @@ export interface IProject {
   workspace_uuid?: string | null;
   vm_uuid?: string | null;
   vm_name?: string | null;
+  runtime_kind?: "cloud" | "local";
+  local_machine_id?: string;
   filesystem_path: string;
   repo_full_name?: string;
   repo_url?: string;
@@ -167,6 +169,8 @@ interface SandboxState {
     description?: string;
     workspace_uuid?: string;
     vm_uuid?: string;
+    runtime_kind?: "cloud" | "local";
+    local_machine_id?: string;
     filesystem_path: string;
     repo_full_name?: string;
     repo_url?: string;
@@ -178,6 +182,10 @@ interface SandboxState {
     lazy?: boolean;
     source?: "new" | "existing" | "github" | "gitlab";
   }) => Promise<IProject | null>;
+  createLocalEnvironment: (
+    folderPath: string,
+    workspaceUuid?: string | null,
+  ) => Promise<{ project: IProject | null; path: string; name: string }>;
   updateSandbox: (
     sandboxUuid: string,
     payload: Partial<{
@@ -214,6 +222,7 @@ interface SandboxState {
   saveFileContent: (sandboxUuid: string, fileUuid: string, content: string, isBase64?: boolean) => Promise<boolean>;
   deleteFile: (sandboxUuid: string, filePath: string) => Promise<boolean>;
   uploadFile: (sandboxUuid: string, file: File, filename?: string, options?: FileMutationOptions) => Promise<IProjectFile | boolean | null>;
+  downloadFileOrFolder: (sandboxUuid: string, targetPath: string) => Promise<boolean>;
   renameFile: (sandboxUuid: string, filePath: string, newPath: string) => Promise<boolean>;
   createFileOrFolder: (sandboxUuid: string, path: string, isDirectory: boolean, options?: FileMutationOptions) => Promise<boolean>;
   cloneRepository: (sandboxUuid: string, repoUrl: string, onProgress?: (text: string) => void, destinationPath?: string, vmUuid?: string) => Promise<boolean>;
@@ -413,7 +422,7 @@ const useSandboxProjectsStore = create<SandboxState>()(
           },
         }));
       }
-      if (data?.uuid) {
+      if (data?.uuid && data.runtime_kind !== "local") {
         await get().fetchFiles(data.uuid);
       }
       return data;
@@ -459,15 +468,15 @@ const useSandboxProjectsStore = create<SandboxState>()(
         vm_uuid: payload.vm_uuid,
       });
       set((state) => ({
-        sandboxes: [data, ...state.sandboxes],
+        sandboxes: [data, ...state.sandboxes.filter((s) => s.uuid !== data.uuid)],
         currentSandbox: data,
         sandboxConversations: {
           ...state.sandboxConversations,
-          [data.uuid]: data.conversation_ids || [],
+          [data.uuid]: data.conversation_ids || state.sandboxConversations[data.uuid] || [],
         },
         isLoading: false,
       }));
-      if (data?.uuid && !payload.lazy && !payload.repo_url && !payload.repo_full_name) {
+      if (data?.uuid && data.runtime_kind !== "local" && !payload.lazy && !payload.repo_url && !payload.repo_full_name) {
         await get().fetchFiles(data.uuid);
       }
       return data;
@@ -478,6 +487,61 @@ const useSandboxProjectsStore = create<SandboxState>()(
       });
       return null;
     }
+  },
+
+  createLocalEnvironment: async (folderPath, workspaceUuid) => {
+    const { addLocalComputerProject, setActiveLocalAgentTarget } = await import(
+      "@/lib/request-stream"
+    );
+    const cleaned = folderPath.trim().replace(/\\/g, "/").replace(/\/+$/, "") || folderPath.trim();
+    const name = cleaned.split("/").filter(Boolean).pop() || cleaned;
+    const activeWorkspaceUuid =
+      workspaceUuid ||
+      useWorkspacesStore.getState().currentWorkspace?.uuid ||
+      useWorkspacesStore.getState().currentWorkspaceUuid ||
+      undefined;
+
+    const existing = get().sandboxes.find(
+      (s) =>
+        s.runtime_kind === "local" &&
+        (!activeWorkspaceUuid || s.workspace_uuid === activeWorkspaceUuid) &&
+        s.filesystem_path === cleaned,
+    );
+    if (existing) {
+      set({ currentSandbox: existing });
+      setActiveLocalAgentTarget({
+        kind: "local",
+        label: "This Computer",
+        folderPath: existing.filesystem_path,
+      });
+      return { project: existing, path: existing.filesystem_path, name: existing.display_name || name };
+    }
+
+    const created = await get().createSandbox({
+      runtime_kind: "local",
+      filesystem_path: cleaned,
+      display_name: name,
+      workspace_uuid: activeWorkspaceUuid,
+      lazy: true,
+    });
+    if (created) {
+      setActiveLocalAgentTarget({
+        kind: "local",
+        label: "This Computer",
+        folderPath: created.filesystem_path,
+      });
+      return { project: created, path: created.filesystem_path, name: created.display_name || name };
+    }
+
+    // Graceful fallback when connected to an older backend that hasn't deployed runtime_kind="local" yet
+    set({ currentSandbox: null, errorMessage: null });
+    const fallback = addLocalComputerProject(cleaned);
+    setActiveLocalAgentTarget({
+      kind: "local",
+      label: "This Computer",
+      folderPath: fallback.path,
+    });
+    return { project: null, path: fallback.path, name: fallback.name };
   },
 
   linkConversationToSandbox: (sandboxUuid, conversationId) => {
@@ -667,6 +731,26 @@ const useSandboxProjectsStore = create<SandboxState>()(
   fetchFileFullContent: async (sandboxUuid, fileUuid) => {
     set({ isContentLoading: true, errorMessage: null });
     try {
+      if (
+        fileUuid.startsWith("local:") &&
+        typeof window !== "undefined" &&
+        (window as any).nrDesktop?.localFs?.readBase64
+      ) {
+        const localPath = fileUuid.slice("local:".length);
+        const res = await (window as any).nrDesktop.localFs.readBase64(localPath);
+        if (!res?.ok) {
+          set({
+            errorMessage: res?.error || i18n.t("workspace:stores.sandboxProjects.loadFileContentFailed"),
+            isContentLoading: false,
+          });
+          return null;
+        }
+        set({ isContentLoading: false });
+        return {
+          content: res.base64 || "",
+          isBinary: true,
+        };
+      }
       const encodedId = btoa(String.fromCharCode(...new TextEncoder().encode(fileUuid)))
         .replace(/\+/g, "-").replace(/\//g, "_");
       const { data } = await authedAxios.get(
@@ -796,6 +880,66 @@ const useSandboxProjectsStore = create<SandboxState>()(
         isUploading: false,
       });
       return null;
+    }
+  },
+
+  downloadFileOrFolder: async (sandboxUuid, targetPath) => {
+    sandboxUuid = get().workspaceSandbox?.uuid || sandboxUuid;
+    set({ errorMessage: null });
+    try {
+      const response = await authedAxios.get(
+        `${API_BASE}/sandbox/sandboxes/${sandboxUuid}/files/download/`,
+        {
+          params: { path: targetPath },
+          responseType: "blob",
+        }
+      );
+      const disposition = String(response.headers?.["content-disposition"] || "");
+      const contentType = String(response.headers?.["content-type"] || "");
+      const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+      const asciiMatch = disposition.match(/filename="([^"]+)"/i);
+      const baseName = targetPath.replace(/\/+$/, "").split("/").pop() || "workspace";
+      const fallbackName = contentType.includes("application/zip") ? `${baseName}.zip` : baseName;
+      let filename = fallbackName;
+      if (utf8Match?.[1]) {
+        try {
+          filename = decodeURIComponent(utf8Match[1]);
+        } catch {
+          filename = utf8Match[1];
+        }
+      } else if (asciiMatch?.[1]) {
+        filename = asciiMatch[1];
+      }
+
+      const blob = response.data instanceof Blob ? response.data : new Blob([response.data]);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      return true;
+    } catch (err: any) {
+      let message =
+        err?.response?.data?.error ||
+        err?.response?.data?.detail ||
+        err?.message ||
+        "Unable to download file or folder.";
+      if (typeof Blob !== "undefined" && err?.response?.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text();
+          const parsed = JSON.parse(text);
+          if (parsed?.error || parsed?.detail) {
+            message = parsed.error || parsed.detail;
+          }
+        } catch {
+          // keep fallback error message
+        }
+      }
+      set({ errorMessage: message });
+      return false;
     }
   },
 

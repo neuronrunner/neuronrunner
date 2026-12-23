@@ -99,7 +99,6 @@ function loadTs(relPath) {
     if (id === "@/components/ui/button") return { Button: (p) => React.createElement("button", p) };
     if (id === "@/components/neuron-logo") return { __esModule: true, default: stubComponent("NeuronLogo"), NeuronLogo: stubComponent("NeuronLogo") };
     if (id === "@/components/language-switcher") return { LanguageSwitcher: stubComponent("LanguageSwitcher") };
-    if (id === "@/components/vm/vm-header-control") return { __esModule: true, default: stubComponent("VMHeaderControl") };
     if (id === "@/components/conversation-title-input") return { __esModule: true, default: stubComponent("ConversationTitleInput") };
     if (id === "@/components/fading-text") return { __esModule: true, default: ({ text }) => React.createElement("span", null, text) };
     if (id === "@/components/workspace-header-toolbar") return { __esModule: true, default: () => React.createElement("div", { "data-testid": "workspace-header-toolbar" }, "WorkspaceHeaderToolbar") };

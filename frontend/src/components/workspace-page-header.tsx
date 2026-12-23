@@ -11,7 +11,7 @@ export function WorkspacePageHeader({
   ...props
 }: ComponentProps<"header"> & { actions?: ReactNode }) {
   return (
-    <header className={cn("flex h-11 shrink-0 items-center justify-between gap-2.5 border-b border-border/40 bg-background/75 px-3 backdrop-blur-xl sm:px-4", className)} {...props}>
+    <header className={cn("desktop-drag-region flex h-11 shrink-0 items-center justify-between gap-2.5 border-b border-border/40 bg-background/75 px-3 backdrop-blur-xl sm:px-4", className)} {...props}>
       {children}
       {actions}
     </header>

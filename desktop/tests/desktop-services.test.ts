@@ -33,7 +33,10 @@ import { PassThrough } from "node:stream";
 import { CloudSyncManager } from "../src/main/sync/sync-outbox";
 import {
   LocalAgentManager,
+  buildDockerLoginCommand,
+  isLocalProviderAuthenticated,
   parseCliStreamLine,
+  parseDockerCapabilitiesOutput,
   wrapWithBubblewrap,
 } from "../src/main/local-agent/local-agent-manager";
 import { AppUpdaterManager } from "../src/main/integrations/updater";
@@ -946,6 +949,29 @@ test("LocalAgentManager streams locally, relays to Cloud ONLY when viewers > 0, 
   assert.equal(wrapped.command, "bwrap");
   assert.ok(wrapped.args.includes("--bind"));
   assert.ok(wrapped.args.includes(projectDir));
+
+  // Verify local provider credential detection
+  const fakeHome = path.join(tmpDir, "fake-home");
+  fs.mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
+  fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+  assert.equal(isLocalProviderAuthenticated("claude", true, fakeHome, {}), false);
+  assert.equal(isLocalProviderAuthenticated("codex", true, fakeHome, {}), false);
+  assert.equal(isLocalProviderAuthenticated("opencode", true, fakeHome, {}), true);
+  assert.equal(isLocalProviderAuthenticated("opencode", false, fakeHome, {}), false);
+  fs.writeFileSync(path.join(fakeHome, ".claude", ".credentials.json"), '{"token":"ok"}');
+  fs.writeFileSync(path.join(fakeHome, ".codex", "auth.json"), '{"token":"ok"}');
+  assert.equal(isLocalProviderAuthenticated("claude", true, fakeHome, {}), true);
+  assert.equal(isLocalProviderAuthenticated("codex", true, fakeHome, {}), true);
+
+  // Verify Docker container login command & capabilities parser
+  const dockerCmd = buildDockerLoginCommand("nr-local-dev", "codex login --device-auth");
+  assert.equal(dockerCmd, "docker exec -it nr-local-dev sh -lc 'codex login --device-auth'");
+  assert.throws(() => buildDockerLoginCommand("bad;name", "echo hi"), /Invalid managed Docker container name/);
+  const parsedCaps = parseDockerCapabilitiesOutput("claude:1:1\ncodex:1:0\nopencode:0:0\nantigravity:1:1\n");
+  assert.deepEqual(parsedCaps.get("claude"), { available: true, authenticated: true });
+  assert.deepEqual(parsedCaps.get("codex"), { available: true, authenticated: false });
+  assert.deepEqual(parsedCaps.get("opencode"), { available: false, authenticated: false });
+  assert.deepEqual(parsedCaps.get("antigravity"), { available: true, authenticated: true });
 
   // Verify multi-turn Claude output is NOT overwritten by final `result`, and
   // Docker exec passes secret env var names without exposing values in cmdline args.

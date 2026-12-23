@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   LuFolderCode,
@@ -18,9 +18,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import useWorkspaceTabsStore from "@/stores/workspace-tabs";
 import { cn } from "@/lib/utils";
-import { isDesktopApp } from "@/lib/desktop-bridge";
-import { DesktopMachineSelector } from "@/components/desktop/desktop-machine-selector";
 import frontendExtension from "@cloud";
+import {
+  LOCAL_AGENT_TARGET_CHANGED_EVENT,
+  getActiveLocalAgentTarget,
+} from "@/lib/request-stream";
+import type { LocalAgentTarget } from "@/lib/desktop-bridge-types";
 
 interface WorkspaceHeaderToolbarProps {
   className?: string;
@@ -46,6 +49,19 @@ export function WorkspaceHeaderToolbar({
   } = useWorkspaceTabsStore();
 
   const lastTerminalId = useRef<string | null>(null);
+  const [activeLocalTarget, setLocalTargetState] = useState<LocalAgentTarget | null>(() =>
+    typeof getActiveLocalAgentTarget === "function" ? getActiveLocalAgentTarget() : null,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTargetChanged = () =>
+      setLocalTargetState(
+        typeof getActiveLocalAgentTarget === "function" ? getActiveLocalAgentTarget() : null,
+      );
+    window.addEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+    return () => window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+  }, []);
+  const isLocalTarget = Boolean(activeLocalTarget);
   const rightPanelTab = splitTabs.find((item) => item.id === activeSplitTabId) || splitTabs[0];
   const showPanel = Boolean(isSplit && rightPanelTab && rightPanelTab.type !== "chat");
 
@@ -100,14 +116,16 @@ export function WorkspaceHeaderToolbar({
       iconColor: "text-sky-500",
       action: () => openBrowserTab(),
     },
-    ...frontendExtension.getWorkspaceToolbarActions({ openDesktopTab }).map((item) => ({
-      label: t(item.labelKey as any) as string,
-      title: t(item.labelKey as any) as string,
-      Icon: item.icon,
-      iconColor: item.iconColor,
-      action: item.onClick,
-      badge: undefined as number | undefined,
-    })),
+    ...(!isLocalTarget
+      ? frontendExtension.getWorkspaceToolbarActions({ openDesktopTab }).map((item) => ({
+          label: t(item.labelKey as any) as string,
+          title: t(item.labelKey as any) as string,
+          Icon: item.icon,
+          iconColor: item.iconColor,
+          action: item.onClick,
+          badge: undefined as number | undefined,
+        }))
+      : []),
     {
       label: t("common.terminal"),
       title: t("common.terminal"),
@@ -119,7 +137,6 @@ export function WorkspaceHeaderToolbar({
   ];
 
   const ToolbarLeadingSlot = frontendExtension.WorkspaceToolbarLeading;
-  const showCoreDesktopMachines = frontendExtension.edition !== "cloud" && isDesktopApp();
 
   return (
     <div
@@ -131,7 +148,6 @@ export function WorkspaceHeaderToolbar({
       style={{ animationDelay: "100ms" }}
     >
       <ToolbarLeadingSlot />
-      {showCoreDesktopMachines && <DesktopMachineSelector />}
       {!showPanel && (
         <>
 

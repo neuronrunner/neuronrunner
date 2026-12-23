@@ -512,15 +512,15 @@
   "projects": {
     "selector": {
       "chooseProjectAria": "Elegir proyecto: {{name}}",
-      "noProject": "Sin entorno",
+      "noProject": "Sin proyecto",
       "backToProjects": "Volver a proyectos",
-      "searchPlaceholder": "Buscar un proyecto…",
+      "searchPlaceholder": "Buscar proyecto…",
       "searchAria": "Buscar proyectos",
-      "removeProjectAria": "Quitar proyecto {{name}}",
+      "removeProjectAria": "Eliminar proyecto {{name}}",
       "loadingProjects": "Cargando proyectos…",
       "noMatchingProjects": "No hay proyectos coincidentes",
-      "noProjectsYet": "Sin entorno",
-      "newProject": "Nuevo entorno",
+      "noProjectsYet": "Aún no hay proyectos",
+      "newProject": "Nuevo proyecto vacío",
       "cloneFromGithub": "Clonar desde GitHub"
     },
     "create": {
@@ -529,9 +529,9 @@
       "workspaceChangedError": "El espacio de trabajo cambió. Abre de nuevo el formulario del proyecto.",
       "clonedReloadError": "El repositorio fue clonado. Recarga los proyectos para abrirlo.",
       "createFailed": "No se pudo crear el proyecto. Inténtalo de nuevo.",
-      "toastImported": "Repositorio importado",
+      "toastImported": "Proyecto creado",
       "toastCreated": "Proyecto creado",
-      "title": "Nuevo entorno",
+      "title": "Nuevo proyecto",
       "description": "Elige una carpeta nueva, un repositorio existente o GitHub.",
       "backToRepositories": "Volver a repositorios",
       "sourceAria": "Origen del proyecto",
@@ -575,7 +575,7 @@
     "edit": {
       "updateFailed": "No se pudo actualizar el proyecto.",
       "toastUpdated": "Proyecto actualizado",
-      "title": "Configuración del entorno",
+      "title": "Configuración del proyecto",
       "description": "Actualiza el nombre y la descripción del proyecto.",
       "nameLabel": "Nombre",
       "descriptionLabel": "Descripción",
@@ -615,7 +615,7 @@
       "toastRemoved": "Proyecto eliminado",
       "title": "¿Quitar {{name}}?",
       "description": "El proyecto se quitará de este espacio de trabajo. Se conservarán los archivos en <path>{{path}}</path>.",
-      "removeButton": "Quitar proyecto"
+      "removeButton": "Eliminar proyecto"
     },
     "branchPicker": {
       "startVmFailedTitle": "Error al iniciar la máquina",

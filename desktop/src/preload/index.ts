@@ -9,6 +9,8 @@ import type {
   DesktopUpdateStatus,
   DockerInstallProgress,
   LocalAgentStreamEvent,
+  LocalAgentTarget,
+  LocalTerminalEvent,
   SSHServerProfile,
   ServerProfile,
   StartLocalAgentRunInput,
@@ -95,13 +97,41 @@ const desktopBridge: DesktopBridgeAPI = {
   },
 
   localAgent: {
-    getCapabilities: () => ipcRenderer.invoke("nr:localAgent:getCapabilities"),
+    getCapabilities: (target?: LocalAgentTarget | null) =>
+      ipcRenderer.invoke("nr:localAgent:getCapabilities", target),
     startRun: (input: StartLocalAgentRunInput) => ipcRenderer.invoke("nr:localAgent:startRun", input),
     cancelRun: (requestId: string) => ipcRenderer.invoke("nr:localAgent:cancelRun", requestId),
     listActiveRuns: () => ipcRenderer.invoke("nr:localAgent:listActiveRuns"),
     getSyncStatus: () => ipcRenderer.invoke("nr:localAgent:getSyncStatus"),
     setSyncEnabled: (enabled: boolean) => ipcRenderer.invoke("nr:localAgent:setSyncEnabled", enabled),
     flushSync: () => ipcRenderer.invoke("nr:localAgent:flushSync"),
+  },
+
+  localFs: {
+    list: (rootPath?: string | null) => ipcRenderer.invoke("nr:localFs:list", rootPath),
+    read: (filePath: string) => ipcRenderer.invoke("nr:localFs:read", filePath),
+    readBase64: (filePath: string) => ipcRenderer.invoke("nr:localFs:readBase64", filePath),
+    write: (filePath: string, content: string) => ipcRenderer.invoke("nr:localFs:write", filePath, content),
+    writeBase64: (filePath: string, base64: string) => ipcRenderer.invoke("nr:localFs:writeBase64", filePath, base64),
+    create: (targetPath: string, isDirectory: boolean) =>
+      ipcRenderer.invoke("nr:localFs:create", targetPath, isDirectory),
+    rename: (oldPath: string, newPath: string) => ipcRenderer.invoke("nr:localFs:rename", oldPath, newPath),
+    remove: (targetPath: string) => ipcRenderer.invoke("nr:localFs:remove", targetPath),
+    reveal: (targetPath: string) => ipcRenderer.invoke("nr:localFs:reveal", targetPath),
+  },
+
+  localGit: {
+    call: (endpoint: string, params?: Record<string, unknown>) =>
+      ipcRenderer.invoke("nr:localGit:call", endpoint, params || {}),
+  },
+
+  localTerminal: {
+    create: (input: { sessionId: string; cwd?: string | null; cols?: number; rows?: number }) =>
+      ipcRenderer.invoke("nr:localTerm:create", input),
+    write: (sessionId: string, data: string) => ipcRenderer.invoke("nr:localTerm:write", sessionId, data),
+    resize: (sessionId: string, cols: number, rows: number) =>
+      ipcRenderer.invoke("nr:localTerm:resize", sessionId, cols, rows),
+    close: (sessionId: string) => ipcRenderer.invoke("nr:localTerm:close", sessionId),
   },
 
   updater: {
@@ -146,6 +176,11 @@ const desktopBridge: DesktopBridgeAPI = {
       const listener = (_event: Electron.IpcRendererEvent, ev: LocalAgentStreamEvent) => cb(ev);
       ipcRenderer.on("nr:event:localAgentStream", listener);
       return () => ipcRenderer.removeListener("nr:event:localAgentStream", listener);
+    },
+    onLocalTerminalEvent: (cb: (event: LocalTerminalEvent) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, ev: LocalTerminalEvent) => cb(ev);
+      ipcRenderer.on("nr:event:localTerminalEvent", listener);
+      return () => ipcRenderer.removeListener("nr:event:localTerminalEvent", listener);
     },
     onCloudSyncStatusChanged: (cb: (status: CloudSyncStatus) => void) => {
       const listener = (_event: Electron.IpcRendererEvent, status: CloudSyncStatus) => cb(status);

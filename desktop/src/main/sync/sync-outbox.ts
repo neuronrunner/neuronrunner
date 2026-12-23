@@ -196,6 +196,8 @@ export class CloudSyncManager {
     request_uuid: string;
     user_message_uuid: string;
     parent_uuid?: string;
+    sandbox_uuid?: string;
+    cwd?: string;
     content: string;
     title?: string;
     runtime_name?: string;

@@ -2,6 +2,29 @@ import { env } from "@/lib/env";
 import { authedAxios } from "@/lib/axios";
 
 const API_BASE = env.API_URL || "";
+export const LOCAL_REPOSITORY_UUID = "__local__";
+
+async function callLocalGit<T>(endpoint: string, params: Record<string, unknown> = {}): Promise<T> {
+  const bridge =
+    typeof window !== "undefined" && (window as any).nrDesktop?.localGit
+      ? (window as any).nrDesktop.localGit
+      : null;
+  if (!bridge) {
+    throw { response: { data: { error: "Local Git bridge is unavailable.", code: "repository_unavailable" } } };
+  }
+  const res = await bridge.call(endpoint, params);
+  if (!res?.ok) {
+    throw {
+      response: {
+        data: {
+          error: res?.error || "Local Git operation failed.",
+          code: res?.code,
+        },
+      },
+    };
+  }
+  return res.data as T;
+}
 export interface WorkspaceRepository {
   path: string;
   name: string;
@@ -16,9 +39,13 @@ export interface RepositoryChange {
   index_status: string;
   worktree_status: string;
 }
+export interface RepositoryBranch {
+  name: string;
+  remote: boolean;
+}
 export interface RepositoryStatus extends WorkspaceRepository {
   branch: string;
-  branches: { name: string; remote: boolean }[];
+  branches: RepositoryBranch[];
   head_commit: string;
   upstream?: string | null;
   ahead?: number;
@@ -223,6 +250,9 @@ export interface IssueMilestone {
   due_on?: string | null;
 }
 export async function repositoryRequest<T>(uuid: string, endpoint: string, params: Record<string, string | number> = {}, signal?: AbortSignal): Promise<T> {
+  if (uuid === LOCAL_REPOSITORY_UUID) {
+    return callLocalGit<T>(endpoint, params);
+  }
   const { data } = await authedAxios.get<T>(`${API_BASE}/sandbox/sandboxes/${uuid}/${endpoint}/`, { params, signal });
   return data;
 }
@@ -246,6 +276,9 @@ export function isNoActiveVM(error: unknown): boolean {
   );
 }
 export async function repositoryMutation<T>(uuid: string, endpoint: string, data: Record<string, unknown>): Promise<T> {
+  if (uuid === LOCAL_REPOSITORY_UUID) {
+    return callLocalGit<T>(endpoint, data);
+  }
   const response = await authedAxios.post<T>(`${API_BASE}/sandbox/sandboxes/${uuid}/${endpoint}/`, data);
   return response.data;
 }
@@ -420,10 +453,31 @@ export function rerunPullRequestCheck(
   return repositoryMutation(uuid, `github/pull-requests/${pullNumber}/checks/${checkId}`, { path: repoPath });
 }
 
-/** The checkout one chat works in: its private branch worktree, or the project folder until it picks a branch. */
+/** The checkout one chat works in: its worktree, or the project folder. */
 export interface ChatCheckout extends RepositoryStatus {
   worktree_path: string;
 }
+
+export interface ProjectWorktree {
+  path: string;
+  name: string;
+  branch: string;
+  head: string;
+  is_main: boolean;
+  dirty_count: number;
+  locked?: boolean;
+  prunable?: boolean;
+  conversation_count?: number;
+}
+
+export interface ProjectWorktreesResponse {
+  worktrees: ProjectWorktree[];
+  branches: RepositoryBranch[];
+  repository_path: string;
+  offline?: boolean;
+  created?: ProjectWorktree | null;
+}
+
 export async function chatCheckoutRequest(uuid: string, conversationId: string, path: string, signal?: AbortSignal): Promise<ChatCheckout> {
   const { data } = await authedAxios.get<ChatCheckout>(`${API_BASE}/sandbox/sandboxes/${uuid}/git/worktree/`, {
     params: { conversation_id: conversationId, path },
@@ -433,4 +487,54 @@ export async function chatCheckoutRequest(uuid: string, conversationId: string, 
 }
 export function chatCheckoutSwitch(uuid: string, conversationId: string, path: string, branch: string, create = false): Promise<ChatCheckout> {
   return repositoryMutation<ChatCheckout>(uuid, "git/worktree", { conversation_id: conversationId, path, branch, create });
+}
+export function selectChatWorktree(uuid: string, conversationId: string, path: string, worktreePath: string): Promise<ChatCheckout> {
+  return repositoryMutation<ChatCheckout>(uuid, "git/worktree", {
+    conversation_id: conversationId,
+    path,
+    worktree_path: worktreePath,
+  });
+}
+
+export async function listProjectWorktrees(
+  uuid: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<ProjectWorktreesResponse> {
+  const { data } = await authedAxios.get<ProjectWorktreesResponse>(
+    `${API_BASE}/sandbox/sandboxes/${uuid}/git/worktrees/`,
+    { params: { path }, signal },
+  );
+  return data;
+}
+
+export async function createProjectWorktree(
+  uuid: string,
+  input: {
+    path: string;
+    branch: string;
+    base_branch?: string;
+    name?: string;
+    create_branch?: boolean;
+    conversation_id?: string | null;
+  },
+): Promise<ProjectWorktreesResponse> {
+  const { data } = await authedAxios.post<ProjectWorktreesResponse>(
+    `${API_BASE}/sandbox/sandboxes/${uuid}/git/worktrees/`,
+    input,
+  );
+  return data;
+}
+
+export async function removeProjectWorktree(
+  uuid: string,
+  path: string,
+  worktreePath: string,
+  force = false,
+): Promise<ProjectWorktreesResponse> {
+  const { data } = await authedAxios.delete<ProjectWorktreesResponse>(
+    `${API_BASE}/sandbox/sandboxes/${uuid}/git/worktrees/`,
+    { data: { path, worktree_path: worktreePath, force } },
+  );
+  return data;
 }

@@ -24,7 +24,10 @@
         "dialogSubtitle": "Pick a provider in the terminal and sign in, or paste an API key. Free models work without this. Click Done when you finish.",
         "doneButton": "Done",
         "setupTimeout": "OpenCode setup is taking too long. Try again.",
-        "setupFailed": "Could not set up OpenCode"
+        "setupFailed": "Could not set up OpenCode",
+        "installLocal": "Install locally",
+        "localInstallSubtitle": "Installing the OpenCode CLI locally on your computer. Free models work immediately with no sign-in required.",
+        "localDialogSubtitle": "Pick a provider in your local terminal and sign in, or paste an API key. Click Done when you finish."
       },
       "ariaLabel": "Select cloud agent",
       "title": "Cloud Agent",
@@ -99,8 +102,24 @@
         "wsTimeout": "Terminal connection timed out. Click Retry to reconnect.",
         "retryButton": "Retry",
         "vmDisclaimer": "Your {{agent}} sign-in is stored encrypted so your Cloud sandboxes stay connected and removed when you disconnect. Neuron Runner is not affiliated with this provider; you are responsible for following their terms.",
-        "vmDisclaimerTerms": "Terms of Service"
-      }
+        "vmDisclaimerTerms": "Terms of Service",
+        "localDialogTitle": "Connect {{agent}} on this computer",
+        "localInstallTitle": "Install {{agent}} on this computer",
+        "dockerDialogTitle": "Connect {{agent}} in Docker container",
+        "dockerInstallTitle": "Install {{agent}} in Docker container",
+        "dockerDisclaimer": "Your {{agent}} sign-in stays locally inside your Docker container and is never uploaded to Neuron Runner servers. Neuron Runner is not affiliated with this provider; you are responsible for following their terms.",
+        "localDialogSubtitle": "Sign in directly using the official CLI on your computer. Click the generated login link to authorize.",
+        "localDisclaimer": "Your {{agent}} sign-in stays locally on this computer and is never uploaded to Neuron Runner servers. Neuron Runner is not affiliated with this provider; you are responsible for following their terms.",
+        "localSyncFailed": "No local credentials detected yet. Complete the sign-in in the terminal above, then click Verify & Connect.",
+        "localCliMissing": "CLI is still installing or not found in PATH yet. Wait for the terminal command above to finish, then try again.",
+        "localStartFailed": "Could not start local terminal sign-in.",
+        "connectedLocalToast": "{{agent}} connected on this computer"
+      },
+      "localTitle": "Local Agent",
+      "localSubtitle": "Runs directly on this computer",
+      "signInLocalBadge": "Sign in locally",
+      "installSignInLocalBadge": "Install & Sign in",
+      "reconnectLocal": "Sign in / switch account locally"
     }
   },
   "seo": {

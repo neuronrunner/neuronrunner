@@ -15,7 +15,11 @@ import PromptInput from "@/components/prompt-input";
 import { ChatLoadingDots } from "@/components/loading-dots";
 import ChatMessage from "@/components/chat/chat-message";
 import { applyRequestStreamDelta, mergeRequestUpdateMessage } from "@/components/chat/normalize-tool-calls";
-import { subscribeToRequest } from "@/lib/request-stream";
+import {
+  LOCAL_AGENT_TARGET_CHANGED_EVENT,
+  getActiveLocalAgentTarget,
+  subscribeToRequest,
+} from "@/lib/request-stream";
 import { workspaceHeaders } from "@/lib/axios";
 import {
   animatePromptPosition,
@@ -34,7 +38,6 @@ import useNewChatSendStore from "@/stores/new-chat-send";
 import ChatProjectSelector from "@/components/projects/chat-project-selector";
 import CloudAgentSelector from "@/components/chat/cloud-agent-selector";
 import AmbientGlow from "@/components/chat/ambient-glow";
-import { HomeSuggestions } from "@/components/home-welcome";
 import { SEO } from "@/components/seo";
 import frontendExtension from "@cloud";
 
@@ -48,6 +51,17 @@ const ChatWorkspace = () => {
   const { t } = useTranslation("chat");
   const { t: tLanding } = useTranslation("landing");
   const { items: cloudRuntimes, selectedUuid: selectedCloudRuntimeUuid } = frontendExtension.runtimeBridge.useRuntimeList();
+  const [hasLocalDesktopTarget, setHasLocalDesktopTarget] = useState(() =>
+    typeof getActiveLocalAgentTarget === "function" ? Boolean(getActiveLocalAgentTarget()) : false,
+  );
+  useEffect(() => {
+    const onTargetChanged = () =>
+      setHasLocalDesktopTarget(
+        typeof getActiveLocalAgentTarget === "function" ? Boolean(getActiveLocalAgentTarget()) : false,
+      );
+    window.addEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+    return () => window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+  }, []);
   const activeCloudRuntime = useMemo(() => {
     if (frontendExtension.edition !== "cloud") return null;
     return (
@@ -690,11 +704,26 @@ const ChatWorkspace = () => {
 
   const currentMessageUuid = currentMessage?.uuid;
 
+  const hasCurrentMessageContent = Boolean(
+    currentMessage &&
+      (currentMessage.content ||
+        currentMessage.thinking ||
+        currentMessage.tool_calls?.length ||
+        currentMessage.phases?.length ||
+        currentMessage.images?.length ||
+        currentMessage.content_blocks?.length),
+  );
+
   // Cold start: the environment's machine is being reserved/booted, or its setup script is running.
   const isRuntimeStarting =
     frontendExtension.edition === "cloud" &&
-    Boolean(activeCloudRuntime) &&
-    ["pending", "provisioning", "starting"].includes(activeCloudRuntime?.status || "");
+    !hasLocalDesktopTarget &&
+    ((Boolean(activeCloudRuntime) &&
+      ["pending", "provisioning", "starting"].includes(activeCloudRuntime?.status || "")) ||
+      (isStreaming &&
+        !hasCurrentMessageContent &&
+        (chatMode === "code" || Boolean(currentSandbox)) &&
+        (!activeCloudRuntime || activeCloudRuntime.status === "stopped")));
   const isEnvSettingUp = currentSandbox?.setup_status === "running";
   const isEnvCreating = isEnvSettingUp || isRuntimeStarting;
 
@@ -915,7 +944,6 @@ const ChatWorkspace = () => {
             willChange: "scroll-position",
             WebkitOverflowScrolling: "touch",
             overflowAnchor: "none",
-            scrollbarGutter: "stable both-edges",
           }}
         >
           <div
@@ -1006,7 +1034,7 @@ const ChatWorkspace = () => {
       <div
         className={cn(
           isLandingMode
-            ? "relative z-10 flex-1 flex flex-col items-center justify-center w-full max-w-4xl mx-auto min-h-0 gap-3.5 translate-y-8 sm:translate-y-14"
+            ? "relative z-10 flex-1 flex flex-col items-center justify-center w-full max-w-4xl mx-auto min-h-0 gap-3.5"
             : "contents"
         )}
       >
@@ -1105,8 +1133,6 @@ const ChatWorkspace = () => {
             defaultReasoningEffort={selectedModelDefaultReasoningEffort}
           />
         </div>
-
-        {isLandingMode && <HomeSuggestions mode={chatMode} onSelect={setDraftPrompt} />}
       </div>
     </div>
   );

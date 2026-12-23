@@ -38,6 +38,7 @@ import {
   LuPin,
   LuLoader as LuLoader2,
   LuServer,
+  LuFolderOpen,
 } from "react-icons/lu";
 import { useRouter, usePathname } from "@/lib/navigation";
 import { useTheme } from "next-themes";
@@ -62,6 +63,15 @@ import useWorkspacesStore from "@/stores/workspaces";
 import frontendExtension from "@cloud";
 import useSigninStore from "@/stores/signin";
 import AnimatedCollapse from "@/components/chat/animated-collapse";
+import {
+  LOCAL_AGENT_TARGET_CHANGED_EVENT,
+  LOCAL_PROJECTS_CHANGED_EVENT,
+  getActiveLocalAgentTarget,
+  getLocalComputerProjects,
+  removeLocalComputerProject,
+  setActiveLocalAgentTarget,
+} from "@/lib/request-stream";
+import { getDesktopBridge, type LocalAgentTarget, type LocalComputerProject } from "@/lib/desktop-bridge";
 
 interface SidebarProps {
   hideOverlay?: boolean;
@@ -338,8 +348,29 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
     setCreateProjectDialogOpen,
   } = useSandboxProjectsStore();
   const isSandboxesLoading = useSandboxProjectsStore((state) => state.isLoading);
-  // Subscribe to the runtime list so machine labels update once VMs load.
-  frontendExtension.runtimeBridge.useRuntimeList();
+  // Subscribe to the runtime list so machine filtering and labels stay synced once VMs load.
+  const { items: runtimes, selectedUuid: selectedRuntimeUuid } = frontendExtension.runtimeBridge.useRuntimeList();
+  const [showAllMachines, setShowAllMachines] = useState(false);
+  const [activeLocalTarget, setActiveLocalTarget] = useState<LocalAgentTarget | null>(() =>
+    getActiveLocalAgentTarget(),
+  );
+  const [localProjects, setLocalProjects] = useState<LocalComputerProject[]>(() =>
+    getLocalComputerProjects(),
+  );
+  useEffect(() => {
+    const onTargetChanged = () => {
+      setActiveLocalTarget(getActiveLocalAgentTarget());
+    };
+    const onLocalProjectsChanged = () => {
+      setLocalProjects(getLocalComputerProjects());
+    };
+    window.addEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+    window.addEventListener(LOCAL_PROJECTS_CHANGED_EVENT, onLocalProjectsChanged);
+    return () => {
+      window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+      window.removeEventListener(LOCAL_PROJECTS_CHANGED_EVENT, onLocalProjectsChanged);
+    };
+  }, []);
   const sandboxesLoadedFor = useSandboxProjectsStore((state) => state.sandboxesLoadedFor);
   const { currentWorkspace, fetchWorkspaces } = useWorkspacesStore();
   const isWorkspacesLoading = useWorkspacesStore((state) => state.isLoading);
@@ -391,6 +422,76 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
   const workspaceProjects = useMemo(() => {
     return (sandboxes || []).filter((project) => project.workspace_uuid === currentWorkspace?.uuid);
   }, [sandboxes, currentWorkspace?.uuid]);
+
+  const localEnvProjects = useMemo(
+    () => workspaceProjects.filter((project) => project.runtime_kind === "local"),
+    [workspaceProjects],
+  );
+
+  const cloudWorkspaceProjects = useMemo(
+    () => workspaceProjects.filter((project) => project.runtime_kind !== "local"),
+    [workspaceProjects],
+  );
+
+  const fallbackLocalFolders = useMemo(() => {
+    const envPaths = new Set(localEnvProjects.map((p) => p.filesystem_path));
+    return localProjects.filter((lp) => !envPaths.has(lp.path));
+  }, [localProjects, localEnvProjects]);
+
+  const isLocalComputerActive =
+    activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder";
+
+  const nonTerminatedRuntimes = useMemo(
+    () => (runtimes || []).filter((r) => r.status !== "terminated"),
+    [runtimes],
+  );
+
+  const activeRuntimeUuid = useMemo(() => {
+    if (frontendExtension.edition !== "cloud") return null;
+    if (selectedRuntimeUuid && nonTerminatedRuntimes.some((r) => r.uuid === selectedRuntimeUuid)) {
+      return selectedRuntimeUuid;
+    }
+    return (
+      nonTerminatedRuntimes.find((r) => r.status === "running")?.uuid ||
+      nonTerminatedRuntimes[0]?.uuid ||
+      null
+    );
+  }, [nonTerminatedRuntimes, selectedRuntimeUuid]);
+
+  const defaultOwnerRuntimeUuid = nonTerminatedRuntimes[0]?.uuid || activeRuntimeUuid;
+
+  const projectCountsByMachine = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const project of cloudWorkspaceProjects) {
+      const ownerUuid = project.vm_uuid || defaultOwnerRuntimeUuid;
+      if (ownerUuid) {
+        counts[ownerUuid] = (counts[ownerUuid] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [cloudWorkspaceProjects, defaultOwnerRuntimeUuid]);
+
+  const visibleProjects = useMemo(() => {
+    if (isLocalComputerActive) return localEnvProjects;
+    if (activeLocalTarget) return [];
+    if (frontendExtension.edition !== "cloud") return cloudWorkspaceProjects;
+    if (showAllMachines || !activeRuntimeUuid) return cloudWorkspaceProjects;
+    return cloudWorkspaceProjects.filter((project) => {
+      if (project.vm_uuid) return project.vm_uuid === activeRuntimeUuid;
+      return activeRuntimeUuid === defaultOwnerRuntimeUuid || nonTerminatedRuntimes.length <= 1;
+    });
+  }, [
+    isLocalComputerActive,
+    localEnvProjects,
+    activeLocalTarget,
+    cloudWorkspaceProjects,
+    showAllMachines,
+    activeRuntimeUuid,
+    defaultOwnerRuntimeUuid,
+    nonTerminatedRuntimes.length,
+  ]);
+
+  const SidebarMachineSwitcherSlot = frontendExtension.SidebarMachineSwitcher;
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const isHomeRoute = pathname === "/new" || pathname === "/";
@@ -537,9 +638,21 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
   }, [workspaceProjects, expandedProjects, fetchConversations]);
 
   const handleProjectHeaderClick = useCallback(async (project: IProject) => {
+    if (project.runtime_kind === "local") {
+      useSandboxProjectsStore.setState({ currentSandbox: project });
+      setActiveLocalAgentTarget({
+        kind: "local",
+        label: "This Computer",
+        folderPath: project.filesystem_path,
+      });
+      void fetchConversations(false, project.uuid);
+      router.push(`/projects/${project.slug}`);
+      closeSidebarOnMobile();
+      return;
+    }
     await pickSandbox(project.uuid);
     await fetchConversations(false, project.uuid);
-    router.push(`/environments/${project.slug}`);
+    router.push(`/projects/${project.slug}`);
     closeSidebarOnMobile();
   }, [pickSandbox, fetchConversations, router, closeSidebarOnMobile]);
 
@@ -652,13 +765,13 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
         )}
       >
         {/* Brand Header */}
-        <div className="flex h-12 shrink-0 items-center justify-between border-b border-border/50 px-3.5">
+        <div className="desktop-drag-region desktop-header-left-inset flex h-11 shrink-0 items-center justify-between border-b border-border/40 px-3.5">
           <Link
             to="/new"
             onClick={closeSidebarOnMobile}
             className="flex items-center gap-2.5 font-mono text-base tracking-[-0.02em] text-foreground transition-opacity hover:opacity-90"
           >
-            <NeuronLogo size={28} className="text-foreground shrink-0" />
+            <NeuronLogo size={24} className="text-foreground shrink-0" />
             <span className="flex items-baseline">
               <span className="font-bold">neuron</span>
               <span className="font-light text-muted-foreground">_runner</span>
@@ -748,32 +861,66 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
             onScroll={onScroll}
             className="flex-1 overflow-y-auto overflow-x-hidden px-2 py-2 text-sm select-none"
           >
-            {/* Projects Section */}
+            {/* Machines & Environments Section */}
             <div className="mb-2">
-              <div className="flex justify-between items-center px-2 py-1.5">
-                <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                  {t("sidebar.projects")} {workspaceProjects.length > 0 ? `(${workspaceProjects.length})` : ""}
-                </span>
-                <button
-                  type="button"
-                  aria-label={t("sidebar.newProject")}
-                  title={t("sidebar.createProject")}
-                  onClick={() => {
-                    setCreateProjectDialogOpen(true);
-                  }}
-                  className="h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-                >
-                  <LuPlus className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              {SidebarMachineSwitcherSlot ? (
+                <SidebarMachineSwitcherSlot
+                  showAllMachines={showAllMachines}
+                  onShowAllMachinesChange={setShowAllMachines}
+                  projectCountsByMachine={projectCountsByMachine}
+                  totalProjectsCount={workspaceProjects.length}
+                  onCreateProject={() => setCreateProjectDialogOpen(true)}
+                />
+              ) : (
+                <div className="flex justify-between items-center px-2 py-1.5">
+                  <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                    {t("sidebar.projects")} {workspaceProjects.length > 0 ? `(${workspaceProjects.length})` : ""}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={t("sidebar.newProject")}
+                    title={t("sidebar.createProject")}
+                    onClick={() => {
+                      setCreateProjectDialogOpen(true);
+                    }}
+                    className="h-6 w-6 inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                  >
+                    <LuPlus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
 
-              {isProjectsLoading && workspaceProjects.length === 0 ? (
+              {activeLocalTarget && !isLocalComputerActive ? (
+                <div className="mt-1 px-1">
+                  <div className="rounded-lg border border-sky-500/30 bg-sky-500/8 px-2.5 py-2 text-xs">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <LuBox className="h-3.5 w-3.5 shrink-0 text-sky-500" />
+                      <span className="truncate font-medium text-foreground">
+                        {activeLocalTarget.label || activeLocalTarget.containerName}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+                      {activeLocalTarget.workdir || "/workspace"}
+                    </p>
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                      <span>Local Docker</span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveLocalAgentTarget(null)}
+                        className="font-medium text-foreground/80 hover:text-foreground underline-offset-2 hover:underline"
+                      >
+                        Disconnect
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : isProjectsLoading && visibleProjects.length === 0 && (!isLocalComputerActive || fallbackLocalFolders.length === 0) ? (
                 <div className="flex justify-center items-center h-12">
                   <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
                 </div>
-              ) : workspaceProjects.length > 0 ? (
+              ) : visibleProjects.length > 0 || (isLocalComputerActive && fallbackLocalFolders.length > 0) ? (
                 <div className="flex flex-col gap-1 mt-1">
-                  {workspaceProjects.map((p) => {
+                  {visibleProjects.map((p) => {
                     const isExpanded = expandedProjects[p.uuid] !== false;
                     const convIds = projectConversationMap[p.uuid] || [];
                     const projectConvs = (cachedProjectConversations[p.uuid] || conversations).filter((c) => convIds.includes(c.uuid));
@@ -788,8 +935,21 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                       !isFileActive &&
                       isChatRoute &&
                       Boolean(conversationId && convIds.includes(conversationId));
-                    const isProjectActive = isDirectProjectRoute || (!isExpanded && hasActiveChildConversation);
-                    const vmName = p.vm_name || frontendExtension.runtimeBridge.resolveProjectRuntimeLabel(p);
+                    const isActiveLocalFolder =
+                      p.runtime_kind === "local" &&
+                      isLocalComputerActive &&
+                      activeLocalTarget?.folderPath === p.filesystem_path;
+                    const isProjectActive =
+                      isDirectProjectRoute ||
+                      (!isExpanded && hasActiveChildConversation) ||
+                      isActiveLocalFolder;
+                    const showMachineBadge =
+                      !isLocalComputerActive &&
+                      showAllMachines &&
+                      nonTerminatedRuntimes.length > 1;
+                    const vmName = showMachineBadge
+                      ? p.vm_name || frontendExtension.runtimeBridge.resolveProjectRuntimeLabel(p)
+                      : null;
                     return (
                       <div key={p.uuid} className="rounded-lg overflow-hidden">
                         <div
@@ -813,7 +973,16 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                               )}
                             />
                           </button>
-                          <LuFolderCode className={cn("h-4 w-4 shrink-0", isProjectActive ? "text-primary" : "text-muted-foreground")} />
+                          <LuFolderCode
+                            className={cn(
+                              "h-4 w-4 shrink-0",
+                              isActiveLocalFolder
+                                ? "text-emerald-500"
+                                : isProjectActive
+                                  ? "text-primary"
+                                  : "text-muted-foreground",
+                            )}
+                          />
                           <div className="flex min-w-0 flex-1 items-center gap-1.5">
                             {/* The name keeps its full width and only gives way once the machine badge has shrunk to its minimum. */}
                             <span
@@ -822,7 +991,7 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                             >
                               {p.display_name}
                             </span>
-                            {setupStatusDotClass(p.setup_status) && (
+                            {p.runtime_kind !== "local" && setupStatusDotClass(p.setup_status) && (
                               <span
                                 title={p.setup_status}
                                 className={cn("h-1.5 w-1.5 shrink-0 rounded-full", setupStatusDotClass(p.setup_status))}
@@ -893,6 +1062,75 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                       </div>
                     );
                   })}
+                  {isLocalComputerActive &&
+                    fallbackLocalFolders.map((lp) => {
+                      const isSelected = activeLocalTarget?.folderPath === lp.path;
+                      return (
+                        <div
+                          key={lp.id}
+                          onClick={() => {
+                            useSandboxProjectsStore.setState({ currentSandbox: null });
+                            setActiveLocalAgentTarget({
+                              kind: "local",
+                              label: "This Computer",
+                              folderPath: lp.path,
+                            });
+                          }}
+                          title={lp.path}
+                          className={cn(
+                            "group/lp flex items-center h-8.5 sm:h-9 px-2 rounded-lg cursor-pointer transition-colors text-sm gap-2",
+                            isSelected
+                              ? "bg-accent text-accent-foreground font-semibold"
+                              : "hover:bg-muted/60 text-foreground",
+                          )}
+                        >
+                          <LuFolderCode
+                            className={cn(
+                              "h-4 w-4 shrink-0",
+                              isSelected ? "text-emerald-500" : "text-muted-foreground",
+                            )}
+                          />
+                          <span className="min-w-0 flex-1 truncate font-medium">
+                            {lp.name}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${lp.name}`}
+                            title="Remove folder from list"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              removeLocalComputerProject(lp.path);
+                            }}
+                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground group-hover/lp:opacity-100"
+                          >
+                            <LuX className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                </div>
+              ) : isLocalComputerActive ? (
+                <div className="px-2 py-2 text-center space-y-1.5">
+                  <p className="text-xs text-muted-foreground">
+                    No local projects added yet
+                  </p>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const bridge = getDesktopBridge();
+                      if (!bridge) return;
+                      const picked = await bridge.localRuntime.pickFolder();
+                      if (picked.ok && picked.path) {
+                        await useSandboxProjectsStore
+                          .getState()
+                          .createLocalEnvironment(picked.path, currentWorkspace?.uuid);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted transition-colors"
+                  >
+                    <LuFolderOpen className="h-3.5 w-3.5 text-emerald-500" />
+                    <span>Add Folder</span>
+                  </button>
                 </div>
               ) : (
                 <div className="px-2 py-2 text-center text-muted-foreground">

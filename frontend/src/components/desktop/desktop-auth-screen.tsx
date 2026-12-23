@@ -265,7 +265,7 @@ export default function DesktopAuthScreen() {
 
   return (
     <div
-      className="relative flex min-h-[calc(100dvh-var(--desktop-titlebar-height,36px)-var(--desktop-statusbar-height,28px))] w-full items-center justify-center overflow-hidden bg-background px-4 py-6"
+      className="relative flex min-h-[calc(100dvh-var(--desktop-titlebar-height,0px)-var(--desktop-statusbar-height,0px))] w-full items-center justify-center overflow-hidden bg-background px-4 py-6"
       data-testid="desktop-auth-screen"
     >
       {/* Atmospheric Desktop Backdrop */}

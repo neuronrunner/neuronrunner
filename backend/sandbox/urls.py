@@ -36,6 +36,7 @@ from .repository_views import (
     RepositorySwitchView,
     RepositoryUnstageView,
     RepositoryWorktreeView,
+    RepositoryWorktreesView,
     RepositoryWriteView,
 )
 from .views import (
@@ -48,6 +49,7 @@ from .views import (
     SandboxEventsView,
     SandboxFileContentView,
     SandboxFileDetailView,
+    SandboxFileDownloadView,
     SandboxFileListCreateView,
     SandboxFileUploadView,
     SandboxGitCloneCommandView,
@@ -118,6 +120,7 @@ urlpatterns = [
     # Sandbox files & Git / GitHub Studio
     path("sandboxes/<uuid:sandbox_uuid>/files/", SandboxFileListCreateView.as_view(), name="sandbox-sandbox-files"),
     path("sandboxes/<uuid:sandbox_uuid>/files/upload/", SandboxFileUploadView.as_view(), name="sandbox-sandbox-file-upload"),
+    path("sandboxes/<uuid:sandbox_uuid>/files/download/", SandboxFileDownloadView.as_view(), name="sandbox-sandbox-file-download"),
     path("sandboxes/<uuid:sandbox_uuid>/files/<str:file_id>/", SandboxFileDetailView.as_view(), name="sandbox-sandbox-file-detail"),
     path("sandboxes/<uuid:sandbox_uuid>/git-clone/", SandboxGitCloneView.as_view(), name="sandbox-git-clone"),
     path("sandboxes/<uuid:sandbox_uuid>/git-clone-command/", SandboxGitCloneCommandView.as_view(), name="sandbox-git-clone-command"),
@@ -128,6 +131,7 @@ urlpatterns = [
     path("sandboxes/<uuid:sandbox_uuid>/git/commit/", RepositoryWriteView.as_view(), name="workspace-git-commit"),
     path("sandboxes/<uuid:sandbox_uuid>/git/switch/", RepositorySwitchView.as_view(), name="workspace-git-switch"),
     path("sandboxes/<uuid:sandbox_uuid>/git/worktree/", RepositoryWorktreeView.as_view(), name="workspace-git-worktree"),
+    path("sandboxes/<uuid:sandbox_uuid>/git/worktrees/", RepositoryWorktreesView.as_view(), name="workspace-git-worktrees"),
     path("sandboxes/<uuid:sandbox_uuid>/git/push/", RepositoryPushView.as_view(), name="workspace-git-push"),
     path("sandboxes/<uuid:sandbox_uuid>/git/stage/", RepositoryStageView.as_view(), name="workspace-git-stage"),
     path("sandboxes/<uuid:sandbox_uuid>/git/unstage/", RepositoryUnstageView.as_view(), name="workspace-git-unstage"),

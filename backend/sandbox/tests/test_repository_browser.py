@@ -814,3 +814,100 @@ class RepositoryBrowserTests(TestCase):
         self.assertEqual(wrong.status_code, 400)
         chat.refresh_from_db()
         self.assertEqual(chat.worktree_path, "")
+
+    def test_project_worktrees_create_select_share_and_remove(self):
+        original = self._start_project_with_commit()
+        url = f"/sandbox/sandboxes/{self.project.uuid}/git/worktrees/"
+
+        listed = self.client.get(url, {"path": self.project.filesystem_path})
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(len(listed.data["worktrees"]), 1)
+        self.assertTrue(listed.data["worktrees"][0]["is_main"])
+        self.assertEqual(listed.data["worktrees"][0]["branch"], original)
+
+        chat_a = self._chat()
+        chat_b = self._chat()
+        created = self.client.post(
+            url,
+            {
+                "path": self.project.filesystem_path,
+                "branch": "feat/worktree-ui",
+                "base_branch": original,
+                "conversation_id": str(chat_a.uuid),
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        wt = created.data["created"]
+        self.assertIsNotNone(wt)
+        self.assertEqual(wt["branch"], "feat/worktree-ui")
+        self.assertFalse(wt["is_main"])
+        chat_a.refresh_from_db()
+        self.assertEqual(chat_a.worktree_path, wt["path"])
+
+        # A second chat can select and share the same named worktree
+        selected = self.client.post(
+            f"/sandbox/sandboxes/{self.project.uuid}/git/worktree/",
+            {
+                "conversation_id": str(chat_b.uuid),
+                "path": self.project.filesystem_path,
+                "worktree_path": wt["path"],
+            },
+            format="json",
+        )
+        self.assertEqual(selected.status_code, 200, selected.data)
+        chat_b.refresh_from_db()
+        self.assertEqual(chat_b.worktree_path, wt["path"])
+
+        # Dirty check refuses non-force remove, then force removes and resets conversations
+        wt_folder = self.root / wt["path"].removeprefix("/workspace/")
+        (wt_folder / "draft.txt").write_text("wip\n", encoding="utf-8")
+
+        listed_after = self.client.get(url, {"path": self.project.filesystem_path})
+        linked = [item for item in listed_after.data["worktrees"] if not item["is_main"]]
+        self.assertEqual(len(linked), 1)
+        self.assertEqual(linked[0]["dirty_count"], 1)
+        self.assertEqual(linked[0]["conversation_count"], 2)
+
+        refused = self.client.delete(
+            url,
+            {"path": self.project.filesystem_path, "worktree_path": wt["path"], "force": False},
+            format="json",
+        )
+        self.assertEqual(refused.status_code, 400)
+
+        # Reject deleting a worktree path owned by another project namespace
+        foreign = self.client.delete(
+            url,
+            {
+                "path": self.project.filesystem_path,
+                "worktree_path": "/workspace/.worktrees/other-project-deadbeef/feat",
+                "force": True,
+            },
+            format="json",
+        )
+        self.assertEqual(foreign.status_code, 400)
+
+        # Reject invalid base_branch flags
+        bad_base = self.client.post(
+            url,
+            {
+                "path": self.project.filesystem_path,
+                "branch": "feat/bad-base",
+                "base_branch": "--orphan",
+            },
+            format="json",
+        )
+        self.assertEqual(bad_base.status_code, 400)
+
+        removed = self.client.delete(
+            url,
+            {"path": self.project.filesystem_path, "worktree_path": wt["path"], "force": True},
+            format="json",
+        )
+        self.assertEqual(removed.status_code, 200, removed.data)
+        self.assertEqual(len(removed.data["worktrees"]), 1)
+        chat_a.refresh_from_db()
+        chat_b.refresh_from_db()
+        self.assertEqual(chat_a.worktree_path, "")
+        self.assertEqual(chat_b.worktree_path, "")

@@ -512,15 +512,15 @@
   "projects": {
     "selector": {
       "chooseProjectAria": "Projekt wählen: {{name}}",
-      "noProject": "Kein Umgebung",
+      "noProject": "Kein Projekt",
       "backToProjects": "Zurück zu Projekten",
-      "searchPlaceholder": "Projekt finden…",
-      "searchAria": "Projekte durchsuchen",
+      "searchPlaceholder": "Projekt suchen…",
+      "searchAria": "Projekte suchen",
       "removeProjectAria": "Projekt {{name}} entfernen",
       "loadingProjects": "Projekte werden geladen…",
       "noMatchingProjects": "Keine passenden Projekte",
-      "noProjectsYet": "Kein Umgebung",
-      "newProject": "Neue Umgebung",
+      "noProjectsYet": "Noch keine Projekte",
+      "newProject": "Neues leeres Projekt",
       "cloneFromGithub": "Von GitHub klonen"
     },
     "create": {
@@ -529,9 +529,9 @@
       "workspaceChangedError": "Der Workspace hat sich geändert. Öffne das Projektformular erneut.",
       "clonedReloadError": "Das Repository wurde geklont. Lade die Projekte neu, um es zu öffnen.",
       "createFailed": "Projekt konnte nicht erstellt werden. Bitte erneut versuchen.",
-      "toastImported": "Repository importiert",
+      "toastImported": "Projekt erstellt",
       "toastCreated": "Projekt erstellt",
-      "title": "Neue Umgebung",
+      "title": "Neues Projekt",
       "description": "Wähle einen neuen Ordner, ein vorhandenes Repository oder GitHub.",
       "backToRepositories": "Zurück zu Repositories",
       "sourceAria": "Projektquelle",
@@ -575,7 +575,7 @@
     "edit": {
       "updateFailed": "Projekt konnte nicht aktualisiert werden.",
       "toastUpdated": "Projekt aktualisiert",
-      "title": "Umgebungseinstellungen",
+      "title": "Projekteinstellungen",
       "description": "Projektnamen und Beschreibung aktualisieren.",
       "nameLabel": "Name",
       "descriptionLabel": "Beschreibung",

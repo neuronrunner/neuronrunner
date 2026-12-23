@@ -191,8 +191,35 @@ class WorkspaceInvitation(models.Model):
         return f"{self.email} invited to {self.workspace} ({self.status})"
 
 
+def normalize_local_project_path(value: str) -> str:
+    """Return a clean, non-root absolute path for a local computer project."""
+    import re
+    from pathlib import PurePosixPath
+
+    raw = (value or "").strip()
+    if not raw or len(raw) > 512 or "\x00" in raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError("filesystem_path must be a valid local directory path.")
+    if re.match(r"^[A-Za-z]:[\\/]", raw):
+        normalized = raw.replace("\\", "/").rstrip("/")
+        parts = [part for part in normalized.split("/") if part]
+        if len(parts) < 2 or ".." in parts:
+            raise ValueError("filesystem_path must be a non-root local directory.")
+        return normalized
+    path = PurePosixPath(raw)
+    if not raw.startswith("/") or len(path.parts) < 2 or ".." in path.parts:
+        raise ValueError("filesystem_path must be a non-root absolute path.")
+    return "/" + "/".join(part for part in path.parts if part != "/")
+
+
 class Sandbox(models.Model):
     """A repo-backed Environment (project) inside a workspace."""
+
+    RUNTIME_KIND_CLOUD = "cloud"
+    RUNTIME_KIND_LOCAL = "local"
+    RUNTIME_KIND_CHOICES = (
+        (RUNTIME_KIND_CLOUD, "Cloud"),
+        (RUNTIME_KIND_LOCAL, "Local Computer"),
+    )
 
     SETUP_STATUS_IDLE = "idle"
     SETUP_STATUS_RUNNING = "running"
@@ -227,7 +254,20 @@ class Sandbox(models.Model):
         max_length=512,
         blank=True,
         default="",
-        help_text="Absolute project directory inside the shared /workspace filesystem.",
+        help_text="Absolute project directory inside the shared /workspace filesystem or on a local computer.",
+    )
+    runtime_kind = models.CharField(
+        max_length=16,
+        choices=RUNTIME_KIND_CHOICES,
+        default=RUNTIME_KIND_CLOUD,
+        db_index=True,
+        help_text="Whether this environment lives in a cloud/container workspace or on the user's local computer.",
+    )
+    local_machine_id = models.CharField(
+        max_length=120,
+        blank=True,
+        default="",
+        help_text="Optional host identifier when runtime_kind is 'local'.",
     )
 
     conversation = models.ForeignKey(

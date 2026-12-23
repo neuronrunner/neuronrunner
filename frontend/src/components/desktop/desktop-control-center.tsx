@@ -610,7 +610,7 @@ export default function DesktopControlCenter({
                   <div>
                     <h3 className="text-sm font-semibold">Local Runtime (BYOS / BYOK)</h3>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      Run isolated agents directly on your computer with zero cloud compute cost.
+                      Run isolated agents directly on your computer.
                     </p>
                   </div>
                   <Button
@@ -679,7 +679,7 @@ export default function DesktopControlCenter({
                               <span>Local Agent Cloud Sync</span>
                             </div>
                             <p className="text-[11px] text-muted-foreground mt-0.5">
-                              Runs agents directly on your machine with zero cloud compute cost and syncs live to your other devices.
+                              Runs agents directly on your machine and syncs live to your other devices.
                             </p>
                           </div>
                           <div className="flex items-center gap-1.5">

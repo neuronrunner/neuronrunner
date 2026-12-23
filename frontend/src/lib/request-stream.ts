@@ -3,10 +3,67 @@ import type {
   LocalAgentProvider,
   LocalAgentStreamEvent,
   LocalAgentTarget,
+  LocalComputerProject,
 } from "./desktop-bridge-types";
 
 export const LOCAL_AGENT_TARGET_STORAGE_KEY = "nr_desktop_local_target";
 export const LOCAL_AGENT_TARGET_CHANGED_EVENT = "nr-desktop:local-target-changed";
+export const LOCAL_PROJECTS_STORAGE_KEY = "nr_desktop_local_projects";
+export const LOCAL_PROJECTS_CHANGED_EVENT = "nr-desktop:local-projects-changed";
+
+export function getLocalComputerProjects(): LocalComputerProject[] {
+  if (typeof window === "undefined" || !window.nrDesktop?.isDesktop) return [];
+  try {
+    const raw = window.localStorage?.getItem(LOCAL_PROJECTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is LocalComputerProject =>
+        Boolean(item && typeof item.path === "string" && item.path.trim()),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function addLocalComputerProject(folderPath: string): LocalComputerProject {
+  const cleaned = folderPath.trim();
+  const name = cleaned.split(/[\\/]/).filter(Boolean).pop() || cleaned;
+  const existing = getLocalComputerProjects();
+  const found = existing.find((item) => item.path === cleaned);
+  if (found) return found;
+  const created: LocalComputerProject = { id: cleaned, name, path: cleaned };
+  try {
+    window.localStorage?.setItem(
+      LOCAL_PROJECTS_STORAGE_KEY,
+      JSON.stringify([created, ...existing]),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+  window.dispatchEvent(new CustomEvent(LOCAL_PROJECTS_CHANGED_EVENT));
+  return created;
+}
+
+export function removeLocalComputerProject(folderPath: string): void {
+  const existing = getLocalComputerProjects();
+  const next = existing.filter((item) => item.path !== folderPath);
+  try {
+    window.localStorage?.setItem(LOCAL_PROJECTS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+  const active = getActiveLocalAgentTarget();
+  if (active && (active.kind === "local" || active.kind === "folder") && active.folderPath === folderPath) {
+    setActiveLocalAgentTarget({
+      kind: "local",
+      label: "This Computer",
+      folderPath: next[0]?.path,
+    });
+  }
+  window.dispatchEvent(new CustomEvent(LOCAL_PROJECTS_CHANGED_EVENT));
+}
 
 export function getActiveLocalAgentTarget(): LocalAgentTarget | null {
   if (typeof window === "undefined" || !window.nrDesktop?.isDesktop) return null;
@@ -22,12 +79,11 @@ export function getActiveLocalAgentTarget(): LocalAgentTarget | null {
         workdir: parsed.workdir || "/workspace",
       };
     }
-    if (parsed.kind === "folder" && parsed.folderPath) {
+    if (parsed.kind === "local" || (parsed.kind === "folder" && parsed.folderPath)) {
       return {
-        kind: "folder",
-        folderPath: parsed.folderPath,
-        label: parsed.label || parsed.folderPath.split(/[\\/]/).filter(Boolean).pop() || parsed.folderPath,
-        useBwrap: parsed.useBwrap !== false,
+        kind: "local",
+        folderPath: parsed.folderPath || undefined,
+        label: parsed.label || "This Computer",
       };
     }
   } catch {
@@ -48,6 +104,36 @@ export function setActiveLocalAgentTarget(target: LocalAgentTarget | null): void
     // Ignore storage errors
   }
   window.dispatchEvent(new CustomEvent(LOCAL_AGENT_TARGET_CHANGED_EVENT, { detail: target }));
+}
+
+const LOCAL_AGENT_PROVIDER_STORAGE_KEY = "nr_desktop_local_agent_provider";
+export const LOCAL_AGENT_PROVIDER_CHANGED_EVENT = "nr-desktop:local-agent-provider-changed";
+
+export function getActiveLocalAgentProvider(): Exclude<LocalAgentProvider, "auto"> | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage?.getItem(LOCAL_AGENT_PROVIDER_STORAGE_KEY);
+    if (raw === "claude" || raw === "codex" || raw === "opencode" || raw === "antigravity") {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export function setActiveLocalAgentProvider(provider: Exclude<LocalAgentProvider, "auto"> | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!provider) {
+      window.localStorage?.removeItem(LOCAL_AGENT_PROVIDER_STORAGE_KEY);
+    } else {
+      window.localStorage?.setItem(LOCAL_AGENT_PROVIDER_STORAGE_KEY, provider);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  window.dispatchEvent(new CustomEvent(LOCAL_AGENT_PROVIDER_CHANGED_EVENT, { detail: provider }));
 }
 
 export function inferLocalAgentProviderFromModel(modelName?: string | null): LocalAgentProvider {

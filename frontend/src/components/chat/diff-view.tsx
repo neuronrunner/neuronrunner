@@ -229,7 +229,7 @@ export const DiffView = memo(function DiffView({
         </div>
         {files.map((file) => {
           const isExpanded = Boolean(expandedFiles[file.path]);
-          const fileDiff = file.diff || diff.raw_diff || "";
+          const fileDiff = file.diff || (files.length === 1 ? diff.raw_diff : "") || "";
           return (
             <div key={file.path} className="overflow-hidden rounded-lg border border-border/60 bg-card/40">
               <button
@@ -252,8 +252,16 @@ export const DiffView = memo(function DiffView({
                   {file.deletions > 0 && <span className="text-rose-600 dark:text-rose-400">-{file.deletions}</span>}
                 </span>
               </button>
-              {isExpanded && fileDiff && (
-                <div className="px-2 pb-2"><DiffContentBlock rawDiff={fileDiff} /></div>
+              {isExpanded && (
+                <div className="px-2 pb-2">
+                  {fileDiff ? (
+                    <DiffContentBlock rawDiff={fileDiff} />
+                  ) : (
+                    <div className="rounded-lg border border-border/50 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+                      {t("diff.noPreviewAvailable", { defaultValue: "Diff preview unavailable for this file." })}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           );
@@ -340,7 +348,7 @@ export const DiffView = memo(function DiffView({
         <div className="divide-y divide-border/30">
           {files.map((file) => {
             const isExpanded = Boolean(expandedFiles[file.path]);
-            const fileDiff = file.diff || diff.raw_diff || "";
+            const fileDiff = file.diff || (files.length === 1 ? diff.raw_diff : "") || "";
 
             return (
               <div key={file.path} className="px-3.5 py-2 hover:bg-muted/20 transition-colors">
@@ -375,8 +383,14 @@ export const DiffView = memo(function DiffView({
                   </div>
                 </div>
 
-                {isExpanded && fileDiff && (
-                  <DiffContentBlock rawDiff={fileDiff} />
+                {isExpanded && (
+                  fileDiff ? (
+                    <DiffContentBlock rawDiff={fileDiff} />
+                  ) : (
+                    <div className="mt-2 rounded-lg border border-border/50 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+                      {t("diff.noPreviewAvailable", { defaultValue: "Diff preview unavailable for this file." })}
+                    </div>
+                  )
                 )}
               </div>
             );

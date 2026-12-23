@@ -10,6 +10,7 @@ import { LuTerminal, LuRefreshCw, LuEraser, LuPlus, LuX, LuChevronDown, LuEllips
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import useWorkspaceTabsStore, { IWorkspaceTab } from "@/stores/workspace-tabs";
 import useSandboxProjectsStore from "@/stores/sandbox-projects";
+import { useChatBranchStore } from "@/stores/chat-branch";
 import useAuthStore from "@/stores/auth";
 import { cn } from "@/lib/utils";
 import { authedAxios } from "@/lib/axios";
@@ -84,6 +85,21 @@ const getTermTheme = (isLight: boolean) =>
 
 const EMPTY_TABS: IWorkspaceTab[] = [];
 
+function readLocalTerminalTarget(): { kind: string; folderPath?: string } | null {
+  if (typeof window === "undefined" || !(window as any).nrDesktop?.localTerminal) return null;
+  try {
+    const raw = window.localStorage?.getItem("nr_desktop_local_target");
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && (parsed.kind === "local" || parsed.kind === "folder")) {
+      return { kind: "local", folderPath: typeof parsed.folderPath === "string" ? parsed.folderPath : undefined };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab, pane = "right", isActive = true, vmUuid = null, vmConnected = true, emptyState }) {
   const { t } = useTranslation("workspace");
   const { theme, resolvedTheme } = useTheme();
@@ -91,7 +107,11 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
     resolvedTheme === "light" ||
     (resolvedTheme !== "dark" && (theme === "light" || (typeof document !== "undefined" && document.documentElement.classList.contains("light"))));
   const token = useAuthStore((state) => state.token);
+  const currentSandboxUuid = useSandboxProjectsStore((state) => state.currentSandbox?.uuid);
   const sandboxUuid = useSandboxProjectsStore((state) => state.currentSandbox?.uuid || state.workspaceSandbox?.uuid);
+  const activeWorktreePath = useChatBranchStore((state) =>
+    currentSandboxUuid ? state.activeByProject[currentSandboxUuid]?.path || null : null,
+  );
   const terminalTabs = useWorkspaceTabsStore((state) => isActive ? (pane === "right" ? state.splitTabs : state.tabs) : EMPTY_TABS).filter((t) => t.type === "terminal");
   const setActiveSplitTab = useWorkspaceTabsStore((state) => state.setActiveSplitTab);
   const setActiveTab = useWorkspaceTabsStore((state) => state.setActiveTab);
@@ -104,6 +124,16 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
 
 
   const terminalRef = useRef<HTMLDivElement>(null);
+  const activeWorktreePathRef = useRef<string | null>(activeWorktreePath);
+  activeWorktreePathRef.current = activeWorktreePath;
+  const localSessionRef = useRef<{ sessionId: string; off: () => void } | null>(null);
+  const [localTarget, setLocalTarget] = useState<{ kind: string; folderPath?: string } | null>(readLocalTerminalTarget());
+  const isLocalComputer = Boolean(
+    typeof window !== "undefined" &&
+      (window as any).nrDesktop?.localTerminal &&
+      (localTarget?.kind === "local" || localTarget?.kind === "folder"),
+  );
+  const localFolderPath = isLocalComputer ? localTarget?.folderPath || "" : "";
   const termInstanceRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -140,10 +170,23 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
     }
   }, [isLight]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTargetChanged = () => setLocalTarget(readLocalTerminalTarget());
+    window.addEventListener("nr-desktop:local-target-changed", onTargetChanged);
+    return () => window.removeEventListener("nr-desktop:local-target-changed", onTargetChanged);
+  }, []);
+
   const disconnectSocket = useCallback(() => {
     if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
     reconnectTimerRef.current = null;
     connectionAttemptRef.current += 1;
+    if (localSessionRef.current) {
+      const prev = localSessionRef.current;
+      localSessionRef.current = null;
+      try { prev.off(); } catch {}
+      try { void (window as any).nrDesktop?.localTerminal?.close(prev.sessionId); } catch {}
+    }
     const sockets = new Set([wsRef.current, controlSocketRef.current]);
     wsRef.current = null;
     controlSocketRef.current = null;
@@ -165,7 +208,7 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
     if (!terminalRef.current) return;
     if (!automatic) automaticRetriesRef.current = 0;
     disconnectSocket();
-    if (!vmConnected) {
+    if (!isLocalComputer && !vmConnected) {
       updateStatus("disconnected");
       return;
     }
@@ -197,10 +240,15 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
         term.options.theme = getTermTheme(themeRef.current);
       }
 
-      // Register once; input always goes to the current socket.
+      // Register once; input always goes to the current local PTY or WebSocket.
       term.onData((data) => {
+        if (connectionStatusRef.current !== "connected") return;
+        if (localSessionRef.current) {
+          void (window as any).nrDesktop?.localTerminal?.write(localSessionRef.current.sessionId, data);
+          return;
+        }
         const socket = wsRef.current;
-        if (connectionStatusRef.current === "connected" && socket?.readyState === WebSocket.OPEN) {
+        if (socket?.readyState === WebSocket.OPEN) {
           socket.send(JSON.stringify({ type: "input", data }));
         }
       });
@@ -242,6 +290,45 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
     }
     requestAnimationFrame(fitAndFocus);
 
+    if (isLocalComputer) {
+      const bridge = (window as any).nrDesktop;
+      const sessionId = tab.id;
+      const off = bridge.events.onLocalTerminalEvent((ev: { sessionId: string; type: "data" | "exit"; data?: string; exitCode?: number }) => {
+        if (ev.sessionId !== sessionId || connectionAttemptRef.current !== connectionAttempt) return;
+        if (ev.type === "data" && ev.data) {
+          term.write(ev.data);
+        } else if (ev.type === "exit") {
+          updateStatus("disconnected");
+          showReconnectPrompt();
+        }
+      });
+      localSessionRef.current = { sessionId, off };
+      try {
+        const res = await bridge.localTerminal.create({
+          sessionId,
+          cwd: localFolderPath || undefined,
+          cols: term.cols,
+          rows: term.rows,
+        });
+        if (termInstanceRef.current !== term || connectionAttemptRef.current !== connectionAttempt) return;
+        if (!res?.ok) {
+          term.writeln(`\r\n\x1b[31m${t("terminalView.errorTag")} ${res?.error || "Failed to start local shell."}\x1b[0m`);
+          updateStatus("error");
+          showReconnectPrompt();
+          return;
+        }
+        automaticRetriesRef.current = 0;
+        updateStatus("connected");
+        if (activeRef.current) fitAndFocus();
+      } catch (err: any) {
+        if (termInstanceRef.current !== term || connectionAttemptRef.current !== connectionAttempt) return;
+        term.writeln(`\r\n\x1b[31m${t("terminalView.errorTag")} ${err?.message || "Failed to start local shell."}\x1b[0m`);
+        updateStatus("error");
+        showReconnectPrompt();
+      }
+      return;
+    }
+
     const authToken = token || (typeof window !== "undefined" ? localStorage.getItem("token") : null);
 
     if (!sandboxUuid) {
@@ -255,7 +342,8 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
 
     const apiUrl = env.API_URL || "http://localhost:8000";
     const wsBase = apiUrl.replace(/^http/, "ws");
-    const wsUrl = `${wsBase}/ws/sandbox/terminal/${sandboxUuid}/?tab_id=${encodeURIComponent(tab.id)}&cols=${term.cols}&rows=${term.rows}${vmUuid ? `&vm_uuid=${encodeURIComponent(vmUuid)}` : ""}${automatic ? "&resume=0" : ""}`;
+    const cwdParam = activeWorktreePathRef.current ? `&cwd=${encodeURIComponent(activeWorktreePathRef.current)}` : "";
+    const wsUrl = `${wsBase}/ws/sandbox/terminal/${sandboxUuid}/?tab_id=${encodeURIComponent(tab.id)}&cols=${term.cols}&rows=${term.rows}${vmUuid ? `&vm_uuid=${encodeURIComponent(vmUuid)}` : ""}${cwdParam}${automatic ? "&resume=0" : ""}`;
 
     try {
       const { data } = await authedAxios.post(`${apiUrl}/sandbox/sandboxes/${sandboxUuid}/terminal-ticket/`, {}, {
@@ -388,7 +476,7 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
       term.writeln(`\r\n\x1b[31m${t("terminalView.errorTag")} ${err?.message || t("terminalView.startConnectionFailed")}\x1b[0m`);
       showReconnectPrompt();
     }
-  }, [sandboxUuid, token, tab.id, vmUuid, vmConnected, disconnectSocket, updateStatus, t]);
+  }, [isLocalComputer, localFolderPath, sandboxUuid, token, tab.id, vmUuid, vmConnected, disconnectSocket, updateStatus, t]);
 
   useEffect(() => {
     if (activeRef.current) connectTerminal();
@@ -406,14 +494,22 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
           try {
             fitAddonRef.current.fit();
             if (!document.activeElement?.closest('[role="menu"]')) termInstanceRef.current.focus();
-            if (connectionStatusRef.current === "connected" && wsRef.current?.readyState === WebSocket.OPEN) {
-              wsRef.current.send(
-                JSON.stringify({
-                  type: "resize",
-                  cols: termInstanceRef.current.cols,
-                  rows: termInstanceRef.current.rows,
-                })
-              );
+            if (connectionStatusRef.current === "connected") {
+              if (localSessionRef.current) {
+                void (window as any).nrDesktop?.localTerminal?.resize(
+                  localSessionRef.current.sessionId,
+                  termInstanceRef.current.cols,
+                  termInstanceRef.current.rows,
+                );
+              } else if (wsRef.current?.readyState === WebSocket.OPEN) {
+                wsRef.current.send(
+                  JSON.stringify({
+                    type: "resize",
+                    cols: termInstanceRef.current.cols,
+                    rows: termInstanceRef.current.rows,
+                  })
+                );
+              }
             }
           } catch {
             // ignore
@@ -439,14 +535,22 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
         if (fitAddonRef.current && termInstanceRef.current) {
           try {
             fitAddonRef.current.fit();
-            if (connectionStatusRef.current === "connected" && wsRef.current?.readyState === WebSocket.OPEN) {
-              wsRef.current.send(
-                JSON.stringify({
-                  type: "resize",
-                  cols: termInstanceRef.current.cols,
-                  rows: termInstanceRef.current.rows,
-                })
-              );
+            if (connectionStatusRef.current === "connected") {
+              if (localSessionRef.current) {
+                void (window as any).nrDesktop?.localTerminal?.resize(
+                  localSessionRef.current.sessionId,
+                  termInstanceRef.current.cols,
+                  termInstanceRef.current.rows,
+                );
+              } else if (wsRef.current?.readyState === WebSocket.OPEN) {
+                wsRef.current.send(
+                  JSON.stringify({
+                    type: "resize",
+                    cols: termInstanceRef.current.cols,
+                    rows: termInstanceRef.current.rows,
+                  })
+                );
+              }
             }
           } catch {
             // ignore
@@ -628,7 +732,7 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
       )}
 
       {/* Terminal Viewport */}
-      {!vmConnected && emptyState && (
+      {!isLocalComputer && !vmConnected && emptyState && (
         <div
           className="absolute inset-x-0 bottom-0 top-10 z-10 flex items-center justify-center bg-background"
           onClick={(event) => event.stopPropagation()}

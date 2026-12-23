@@ -284,8 +284,16 @@ def _setup_conversation(request) -> tuple:
                 project.conversation = conversation
                 project.save(update_fields=['conversation', 'updated_at'])
             ext_registry.runtime.attach_request_runtime(request, workspace, project)
+            requested_worktree = request.data.get('worktree_path')
             branch = request.data.get('branch')
-            if isinstance(branch, str) and branch.strip():
+            if isinstance(requested_worktree, str) and requested_worktree.strip():
+                from sandbox.services.conversation_worktree import is_owned_project_worktree_path
+                wt = requested_worktree.strip().rstrip("/")
+                if is_owned_project_worktree_path(project, wt):
+                    if conversation.worktree_path != wt:
+                        conversation.worktree_path = wt
+                        conversation.save(update_fields=['worktree_path'])
+            elif isinstance(branch, str) and branch.strip():
                 # The chat works on its own branch checkout; other chats on this VM keep theirs.
                 from sandbox.services.conversation_worktree import attach_branch
                 attach_branch(

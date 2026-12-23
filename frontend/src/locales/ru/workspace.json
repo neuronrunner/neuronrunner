@@ -518,15 +518,15 @@
   "projects": {
     "selector": {
       "chooseProjectAria": "Выбрать проект: {{name}}",
-      "noProject": "Без окружения",
+      "noProject": "Без проекта",
       "backToProjects": "Назад к проектам",
       "searchPlaceholder": "Найти проект…",
       "searchAria": "Поиск проектов",
       "removeProjectAria": "Удалить проект {{name}}",
       "loadingProjects": "Загрузка проектов…",
-      "noMatchingProjects": "Нет подходящих проектов",
-      "noProjectsYet": "Без окружения",
-      "newProject": "Новое окружение",
+      "noMatchingProjects": "Подходящие проекты не найдены",
+      "noProjectsYet": "Проектов пока нет",
+      "newProject": "Новый пустой проект",
       "cloneFromGithub": "Клонировать с GitHub"
     },
     "create": {
@@ -535,9 +535,9 @@
       "workspaceChangedError": "Рабочее пространство изменилось. Откройте форму проекта заново.",
       "clonedReloadError": "Репозиторий клонирован. Перезагрузите проекты, чтобы открыть его.",
       "createFailed": "Не удалось создать проект. Попробуйте снова.",
-      "toastImported": "Репозиторий импортирован",
+      "toastImported": "Проект создан",
       "toastCreated": "Проект создан",
-      "title": "Новое окружение",
+      "title": "Новый проект",
       "description": "Выберите новую папку, существующий репозиторий или GitHub.",
       "backToRepositories": "Назад к репозиториям",
       "sourceAria": "Источник проекта",
@@ -581,7 +581,7 @@
     "edit": {
       "updateFailed": "Не удалось обновить проект.",
       "toastUpdated": "Проект обновлён",
-      "title": "Настройки окружения",
+      "title": "Настройки проекта",
       "description": "Обновите название и описание проекта.",
       "nameLabel": "Название",
       "descriptionLabel": "Описание",
