@@ -152,6 +152,8 @@ class ChatService:
 
         self.tools = self._merge_mcp_tools()
 
+        self._pre_turn_diff = None
+        self._pre_turn_workspace_path = None
         # Checkpoint sandbox git workspace before generation if project exists
         try:
             from sandbox.services.sandbox_service import SandboxBootstrapService
@@ -159,10 +161,13 @@ class ChatService:
             if project:
                 from sandbox.services.git_service import SandboxGitService
                 from sandbox.services.conversation_worktree import active_worktree_path
+                ws_path = active_worktree_path(self.conversation, project)
                 SandboxGitService.create_checkpoint(
                     project, label=f"Turn before message {getattr(self.user_msg, 'uuid', '')}",
-                    workspace_path=active_worktree_path(self.conversation, project),
+                    workspace_path=ws_path,
                 )
+                self._pre_turn_workspace_path = ws_path
+                self._pre_turn_diff = SandboxGitService.get_diff(project, workspace_path=ws_path)
         except Exception as cp_err:
             logger.debug("Sandbox git checkpoint skipped or failed: %s", cp_err)
 
@@ -2071,35 +2076,41 @@ class ChatService:
                     if name and not tc.get("title"):
                         tc["title"] = format_tool_name(name)
 
-        # Check if files were changed in the sandbox/workspace and compute git diff
+        # Check if files were changed in the sandbox/workspace and compute git diff.
+        # A turn with no tool calls cannot have modified workspace files, so skip
+        # diffing to avoid attributing concurrent edits from other sessions.
         file_diff_data = None
-        try:
-            from sandbox.services.sandbox_service import SandboxBootstrapService
-            project = SandboxBootstrapService.conversation_project(self.conversation)
-            if project:
-                from sandbox.services.git_service import SandboxGitService
-                from sandbox.services.conversation_worktree import active_worktree_path
-                diff_res = SandboxGitService.get_diff(project, workspace_path=active_worktree_path(self.conversation, project))
-                if diff_res and diff_res.get("has_changes"):
-                    file_diff_data = diff_res
-                if (tool_calls or file_diff_data) and getattr(project, "filesystem_path", "") != "/workspace":
-                    def _bg_checkpoint(_proj=project):
-                        try:
-                            from sandbox.services.environment_bootstrap import save_environment_state
-                            from sandbox.services.sandbox_session import get_sandbox_manager
-                            mgr = get_sandbox_manager()
-                            # Only checkpoint if a runtime is already active for this project/workspace
-                            if _proj.sandbox_object_id or (
-                                _proj.workspace_id
-                                and _proj.workspace.projects.filter(filesystem_path="/workspace").exclude(sandbox_object_id="").exists()
-                            ):
-                                runtime = mgr.get_or_create(_proj)
-                                save_environment_state(_proj, runtime)
-                        except Exception:  # noqa: BLE001
-                            pass
-                    Thread(target=_bg_checkpoint, name="nr-env-checkpoint", daemon=True).start()
-        except Exception as diff_err:
-            logger.warning("Failed to compute git diff on completion: %s", diff_err)
+        if tool_calls:
+            try:
+                from sandbox.services.sandbox_service import SandboxBootstrapService
+                project = SandboxBootstrapService.conversation_project(self.conversation)
+                if project:
+                    from sandbox.services.git_service import SandboxGitService
+                    from sandbox.services.conversation_worktree import active_worktree_path
+                    ws_path = active_worktree_path(self.conversation, project)
+                    diff_res = SandboxGitService.get_diff(project, workspace_path=ws_path)
+                    if getattr(self, "_pre_turn_diff", None) is not None and getattr(self, "_pre_turn_workspace_path", None) == ws_path:
+                        diff_res = SandboxGitService.subtract_baseline_diff(diff_res, self._pre_turn_diff)
+                    if diff_res and diff_res.get("has_changes"):
+                        file_diff_data = diff_res
+                    if (tool_calls or file_diff_data) and getattr(project, "filesystem_path", "") != "/workspace":
+                        def _bg_checkpoint(_proj=project):
+                            try:
+                                from sandbox.services.environment_bootstrap import save_environment_state
+                                from sandbox.services.sandbox_session import get_sandbox_manager
+                                mgr = get_sandbox_manager()
+                                # Only checkpoint if a runtime is already active for this project/workspace
+                                if _proj.sandbox_object_id or (
+                                    _proj.workspace_id
+                                    and _proj.workspace.projects.filter(filesystem_path="/workspace").exclude(sandbox_object_id="").exists()
+                                ):
+                                    runtime = mgr.get_or_create(_proj)
+                                    save_environment_state(_proj, runtime)
+                            except Exception:  # noqa: BLE001
+                                pass
+                        Thread(target=_bg_checkpoint, name="nr-env-checkpoint", daemon=True).start()
+            except Exception as diff_err:
+                logger.warning("Failed to compute git diff on completion: %s", diff_err)
 
         # Persist assistant message
         assistant_msg = Message.objects.create(

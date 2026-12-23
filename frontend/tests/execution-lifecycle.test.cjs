@@ -38,10 +38,14 @@ function load(name) {
     if (id === '@/components/content-renderer') return { __esModule: true, default: empty, ToolOutputCard: empty, normalizeMediaUrl: value => value };
     if (id === '@/stores/chat') return { __esModule: true, default: selector => selector(store) };
     if (id === '@/stores/search-models') return { __esModule: true, default: selector => selector({ models: [], fetchModels() {} }) };
+    if (id === '@/stores/workspace-tabs') return { __esModule: true, default: { getState: () => ({ openFileTab() {} }) } };
+    if (id === '@/stores/sandbox-projects') return { __esModule: true, default: { getState: () => ({ currentSandbox: { filesystem_path: '/workspace/my-repo' } }) } };
+    if (id === '@/lib/request-stream') return { getActiveLocalAgentTarget: () => null };
+    if (id === '@/lib/desktop-bridge') return { getDesktopBridge: () => null };
     if (id === '@/i18n') return { __esModule: true, default: { t: tChat } };
     if (id === 'react-i18next') return { useTranslation: () => ({ t: tChat, i18n: { resolvedLanguage: 'en' } }) };
     if (id === '@/components/ui/toaster') return { toaster: { create() {} } };
-    if (['@/components/markdown-image', '@/components/chat-error-message', '@/components/image-gallery', '@/components/message-attachments', '@/components/chat/diff-view', './diff-view'].includes(id)) return { __esModule: true, default: empty };
+    if (['@/components/markdown-image', '@/components/chat-error-message', '@/components/image-gallery', '@/components/message-attachments', '@/components/chat/diff-view', './diff-view'].includes(id)) return { __esModule: true, default: empty, DiffContentBlock: empty };
     if (id.startsWith('@/components/chat/')) {
       const target = id.split('/').at(-1);
       return load(target + (fs.existsSync(path.resolve(path.dirname(filename), target + '.tsx')) ? '.tsx' : '.ts'));
@@ -136,4 +140,80 @@ test('only the live chat message receives the active response state', () => {
   try {
     assert.deepEqual(statuses(renderToStaticMarkup(React.createElement(ChatMessage, { message, isLive: true }))), ['done']);
   } finally { store.isStreaming = true; }
+});
+
+test('edit tool stays visible with diff stats inside activity even when turn fileDiff is present', () => {
+  const editSegment = {
+    key: 'tool-edit-1',
+    segIdx: 1,
+    kind: 'tool_result',
+    status: 'done',
+    content: '',
+    tool: {
+      id: 'edit-1',
+      name: 'edit_file',
+      arguments: JSON.stringify({
+        Path: 'src/app.tsx',
+        Edits: [{ Target: 'const x = 1;', Replacement: 'const x = 2;\nconst y = 3;' }],
+      }),
+      result: '{"output":"Updated","is_error":false}',
+      status: 'done',
+    },
+  };
+  const fileDiff = {
+    has_changes: true,
+    files: [{ path: 'src/app.tsx', status: 'modified', additions: 2, deletions: 1, diff: '@@ -1 +1,2 @@\n-const x = 1;\n+const x = 2;\n+const y = 3;' }],
+    total_additions: 2,
+    total_deletions: 1,
+  };
+  const html = renderToStaticMarkup(React.createElement(StreamView, {
+    stream: { preToolPreserved: false, segments: [editSegment], segCount: 1 },
+    isStreaming: true,
+    fileDiff,
+    messageUuid: 'msg-1',
+  }));
+  assert.ok(html.includes('Edit'));
+  assert.ok(html.includes('src/app.tsx'));
+  assert.ok(html.includes('+2'));
+  assert.ok(html.includes('-1'));
+});
+
+test('read tool resolves workspace file paths and renders as direct open-file action instead of expandable char count', () => {
+  const { resolveWorkspaceFileTarget } = load('execution-block.tsx');
+  assert.deepEqual(
+    resolveWorkspaceFileTarget('/workspace/neuronrunner-cloud/core/backend/app.py'),
+    { uuid: 'neuronrunner-cloud/core/backend/app.py', path: 'neuronrunner-cloud/core/backend/app.py' },
+  );
+  assert.deepEqual(
+    resolveWorkspaceFileTarget('src/index.ts', { projectFilesystemPath: '/workspace/my-repo' }),
+    { uuid: 'my-repo/src/index.ts', path: 'my-repo/src/index.ts' },
+  );
+  assert.deepEqual(
+    resolveWorkspaceFileTarget('src/index.ts', { projectFilesystemPath: '/Users/dev/my-repo', isLocalRuntime: true }),
+    { uuid: 'local:/Users/dev/my-repo/src/index.ts', path: '/Users/dev/my-repo/src/index.ts' },
+  );
+  assert.equal(resolveWorkspaceFileTarget('/etc/passwd'), null);
+
+  const readSegment = {
+    key: 'tool-read-1',
+    segIdx: 1,
+    kind: 'tool_result',
+    status: 'done',
+    content: '',
+    tool: {
+      id: 'read-1',
+      name: 'read_file',
+      arguments: JSON.stringify({ Path: '/workspace/my-repo/src/app.tsx' }),
+      result: '{"output":"Read 120 lines (4821 chars)","is_error":false}',
+      status: 'done',
+    },
+  };
+  const html = renderToStaticMarkup(React.createElement(StreamView, {
+    stream: { preToolPreserved: false, segments: [readSegment], segCount: 1 },
+    isStreaming: true,
+  }));
+  assert.ok(html.includes('Read'));
+  assert.ok(html.includes('/workspace/my-repo/src/app.tsx'));
+  assert.ok(html.includes('cursor-pointer'));
+  assert.ok(!html.includes('Read 120 lines (4821 chars)'));
 });

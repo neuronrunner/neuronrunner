@@ -123,6 +123,10 @@ test('getShellCommand extracts commands in real-time from incomplete streaming J
       if (id === './diff-view') return { __esModule: true, default: () => null, DiffContentBlock: () => null };
       if (id === './tool-diff') return { extractToolDiff: () => null };
       if (id === '@/stores/chat') return { __esModule: true, default: () => ({}) };
+      if (id === '@/stores/workspace-tabs') return { __esModule: true, default: { getState: () => ({ openFileTab() {} }) } };
+      if (id === '@/stores/sandbox-projects') return { __esModule: true, default: { getState: () => ({ currentSandbox: null }) } };
+      if (id === '@/lib/request-stream') return { getActiveLocalAgentTarget: () => null };
+      if (id === '@/lib/desktop-bridge') return { getDesktopBridge: () => null };
       if (id === '@/i18n') return { __esModule: true, default: { t: tEn } };
       if (id === 'react-i18next') return { useTranslation: () => ({ t: tEn, i18n: { resolvedLanguage: 'en' } }) };
       if (id.startsWith('react-icons/')) return new Proxy({}, { get: () => () => null });

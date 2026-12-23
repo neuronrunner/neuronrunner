@@ -1054,12 +1054,44 @@ def _synthesize_antigravity_tool_output(name: str, params: dict) -> str:
         or 'file'
     )
     if any(tok in lower for tok in ('edit', 'replace', 'patch')):
-        for old_key, new_key in (
+        edit_pairs = (
             ('Target', 'Replacement'),
             ('TargetContent', 'ReplacementContent'),
             ('old_string', 'new_string'),
             ('old_str', 'new_str'),
-        ):
+            ('find', 'replace'),
+        )
+        multi_edits = (
+            params.get('Edits')
+            if isinstance(params.get('Edits'), list)
+            else params.get('edits')
+            if isinstance(params.get('edits'), list)
+            else params.get('ReplacementChunks')
+            if isinstance(params.get('ReplacementChunks'), list)
+            else None
+        )
+        if multi_edits:
+            chunks: list[str] = []
+            for entry in multi_edits:
+                if not isinstance(entry, dict):
+                    continue
+                for old_key, new_key in edit_pairs:
+                    old_val = entry.get(old_key)
+                    new_val = entry.get(new_key)
+                    if isinstance(old_val, str) and isinstance(new_val, str) and (old_val or new_val):
+                        diff_lines = list(difflib.unified_diff(
+                            old_val.splitlines(),
+                            new_val.splitlines(),
+                            fromfile=f'a/{path}',
+                            tofile=f'b/{path}',
+                            lineterm='',
+                        ))
+                        if diff_lines:
+                            chunks.append('\n'.join(diff_lines))
+                        break
+            if chunks:
+                return '\n'.join(chunks)
+        for old_key, new_key in edit_pairs:
             old_val = params.get(old_key)
             new_val = params.get(new_key)
             if isinstance(old_val, str) and isinstance(new_val, str) and (old_val or new_val):
