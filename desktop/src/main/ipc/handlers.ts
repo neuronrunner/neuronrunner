@@ -307,6 +307,15 @@ export function registerIpcHandlers(services: IPCServices): void {
   ipcMain.handle("nr:local:removeContainer", (_event, containerName: string) => {
     return services.localRuntime.removeContainer(containerName);
   });
+  ipcMain.handle("nr:local:renameContainer", (_event, containerName: string, newName: string) => {
+    return services.localRuntime.renameContainer(containerName, newName);
+  });
+  ipcMain.handle("nr:local:getDesktopUrl", (_event, containerName: string) => {
+    return services.localRuntime.getDesktopUrl(containerName);
+  });
+  ipcMain.handle("nr:local:getMetrics", (_event, target?: LocalAgentTarget | null) => {
+    return services.localRuntime.getMetrics(target);
+  });
   ipcMain.handle("nr:local:pickFolder", async (event) => {
     const win = BrowserWindow.fromWebContents(event.sender) ?? services.windows.getMainWindow();
     const res = win

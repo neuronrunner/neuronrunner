@@ -4,9 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { LocalWorkspaceFs } from "../src/main/local-workspace/local-fs";
+import { LocalWorkspaceFs, parseDockerFsUri } from "../src/main/local-workspace/local-fs";
 import { LocalWorkspaceGit } from "../src/main/local-workspace/local-git";
 import { LocalTerminalManager } from "../src/main/local-workspace/local-terminal";
+import { LocalDockerRuntime, parseDockerByteSize } from "../src/main/local-runtime/docker-runtime";
 
 test("LocalWorkspaceFs lists, reads, writes, renames, deletes, and protects root/home", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nr-local-fs-"));
@@ -131,4 +132,170 @@ test("LocalTerminalManager spawns interactive PTY in cwd, streams output, resize
     termMgr.closeAll();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("parseDockerFsUri validates managed container URIs and rejects unmanaged ones", () => {
+  const parsed = parseDockerFsUri("docker://nr-local-dev/workspace/src/app.ts");
+  assert.deepEqual(parsed, {
+    containerName: "nr-local-dev",
+    innerPath: "/workspace/src/app.ts",
+    uri: "docker://nr-local-dev/workspace/src/app.ts",
+  });
+  assert.equal(parseDockerFsUri("/home/user/project"), null);
+  assert.throws(() => parseDockerFsUri("docker://unmanaged-container/workspace"));
+});
+
+test("LocalTerminalManager rejects unmanaged Docker container names", () => {
+  const termMgr = new LocalTerminalManager(() => {});
+  const res = termMgr.create({ sessionId: "t-docker", containerName: "evil-container" });
+  assert.equal(res.ok, false);
+  assert.match(res.error || "", /unmanaged container/i);
+});
+
+test("LocalDockerRuntime renameContainer and getDesktopUrl work with mocked docker CLI", async () => {
+  let renamed = false;
+  const runtime = new LocalDockerRuntime({
+    commandRunner: async (_cmd, args) => {
+      if (args[0] === "version") return { ok: true, stdout: "27.0.0", stderr: "" };
+      if (args[0] === "ps" && args.includes("label=neuronrunner.desktop=true")) {
+        const name = renamed ? "nr-local-backend" : "nr-local-old";
+        const display = renamed ? "Backend" : "Old";
+        return {
+          ok: true,
+          stdout: `abc123def456\t${name}\tneuronrunner-sandbox:latest\tUp 5m\trunning\t127.0.0.1:49152->6080/tcp\t2026-01-01\t${display}\t\t\t`,
+          stderr: "",
+        };
+      }
+      if (args[0] === "ps") return { ok: true, stdout: "", stderr: "" };
+      if (args[0] === "rename") {
+        assert.deepEqual(args, ["rename", "nr-local-old", "nr-local-backend"]);
+        renamed = true;
+        return { ok: true, stdout: "", stderr: "" };
+      }
+      if (args[0] === "port") {
+        return { ok: true, stdout: "127.0.0.1:49152", stderr: "" };
+      }
+      if (args[0] === "exec") {
+        return { ok: true, stdout: "", stderr: "" };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+
+  const renameRes = await runtime.renameContainer("nr-local-old", "Backend");
+  assert.equal(renameRes.ok, true);
+  assert.equal(renameRes.container?.containerName, "nr-local-backend");
+  assert.equal(renameRes.container?.name, "Backend");
+
+  const desktopRes = await runtime.getDesktopUrl("nr-local-backend");
+  assert.equal(desktopRes.ok, true);
+  assert.equal(desktopRes.url, "http://127.0.0.1:49152/vnc.html?autoconnect=true&resize=scale");
+});
+
+test("LocalDockerRuntime getDesktopUrl returns error when desktop services are unavailable", async () => {
+  const runtime = new LocalDockerRuntime({
+    commandRunner: async (_cmd, args) => {
+      if (args[0] === "version") return { ok: true, stdout: "27.0.0", stderr: "" };
+      if (args[0] === "port") return { ok: true, stdout: "127.0.0.1:49152", stderr: "" };
+      if (args[0] === "exec") return { ok: false, stdout: "", stderr: "exit 42" };
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+
+  const res = await runtime.getDesktopUrl("nr-local-slim");
+  assert.equal(res.ok, false);
+  assert.match(res.error || "", /not installed/i);
+});
+
+test("LocalWorkspaceFs rename rejects mixed docker/host and cross-container moves", async () => {
+  const fsSvc = new LocalWorkspaceFs();
+  const mixed1 = await fsSvc.rename("docker://nr-local-a/workspace/a.txt", "/tmp/a.txt");
+  assert.equal(mixed1.ok, false);
+  assert.match(mixed1.error || "", /between host and container/i);
+
+  const mixed2 = await fsSvc.rename("/tmp/a.txt", "docker://nr-local-a/workspace/a.txt");
+  assert.equal(mixed2.ok, false);
+  assert.match(mixed2.error || "", /between host and container/i);
+
+  const cross = await fsSvc.rename(
+    "docker://nr-local-a/workspace/a.txt",
+    "docker://nr-local-b/workspace/a.txt",
+  );
+  assert.equal(cross.ok, false);
+  assert.match(cross.error || "", /different containers/i);
+});
+
+test("parseDockerByteSize converts binary and decimal docker stats units", () => {
+  assert.equal(parseDockerByteSize("512MiB"), 512 * 1024 ** 2);
+  assert.equal(parseDockerByteSize("1.5GiB"), 1.5 * 1024 ** 3);
+  assert.equal(parseDockerByteSize("250MB"), 250 * 1000 ** 2);
+  assert.equal(parseDockerByteSize("1024B"), 1024);
+  assert.equal(parseDockerByteSize("100kB"), 100 * 1000);
+  assert.equal(parseDockerByteSize("bad"), 0);
+});
+
+test("LocalDockerRuntime getMetrics returns host and docker CPU/RAM/Disk metrics", async () => {
+  const hostRuntime = new LocalDockerRuntime({ sleep: async () => {} });
+  const hostMetrics = await hostRuntime.getMetrics({ kind: "local" });
+  assert.equal(hostMetrics.ok, true);
+  assert.equal(hostMetrics.source, "host");
+  assert.ok(hostMetrics.cpuCount >= 1);
+  assert.ok(hostMetrics.memoryTotalBytes > 0);
+  assert.ok(hostMetrics.diskTotalBytes > 0);
+  assert.ok(hostMetrics.cpuPercent >= 0 && hostMetrics.cpuPercent <= 100);
+  assert.ok(hostMetrics.memoryPercent >= 0 && hostMetrics.memoryPercent <= 100);
+  assert.ok(hostMetrics.diskPercent >= 0 && hostMetrics.diskPercent <= 100);
+
+  const dockerRuntime = new LocalDockerRuntime({
+    commandRunner: async (_cmd, args) => {
+      if (args[0] === "stats") {
+        return { ok: true, stdout: "150.00%\t512MiB / 4GiB\t12.50%", stderr: "" };
+      }
+      if (args[0] === "exec") {
+        return {
+          ok: true,
+          stdout: [
+            "Filesystem     1024-blocks     Used Available Capacity Mounted on",
+            "overlay          20971520  5242880  15728640      25% /workspace",
+            "---NR_SPLIT---",
+            "4",
+          ].join("\n"),
+          stderr: "",
+        };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+
+  const dockerMetrics = await dockerRuntime.getMetrics({ kind: "docker", containerName: "nr-local-dev" });
+  assert.equal(dockerMetrics.ok, true);
+  assert.equal(dockerMetrics.source, "docker");
+  assert.equal(dockerMetrics.cpuPercent, 37.5);
+  assert.equal(dockerMetrics.cpuCount, 4);
+  assert.equal(dockerMetrics.memoryUsedBytes, 512 * 1024 ** 2);
+  assert.equal(dockerMetrics.memoryTotalBytes, 4 * 1024 ** 3);
+  assert.equal(dockerMetrics.memoryPercent, 12.5);
+  assert.equal(dockerMetrics.diskUsedBytes, 5242880 * 1024);
+  assert.equal(dockerMetrics.diskTotalBytes, 20971520 * 1024);
+  assert.equal(dockerMetrics.diskPercent, 25);
+
+  const stoppedRuntime = new LocalDockerRuntime({
+    commandRunner: async (_cmd, args) => {
+      if (args[0] === "stats") {
+        return { ok: true, stdout: "0.00%\t0B / 0B\t0.00%", stderr: "" };
+      }
+      if (args[0] === "exec") {
+        return { ok: false, stdout: "", stderr: "Container is not running" };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+  const stoppedMetrics = await stoppedRuntime.getMetrics({ kind: "docker", containerName: "nr-local-stopped" });
+  assert.equal(stoppedMetrics.ok, false);
+  assert.equal(stoppedMetrics.source, "docker");
+  assert.match(stoppedMetrics.error || "", /not running/i);
+
+  const rejected = await dockerRuntime.getMetrics({ kind: "docker", containerName: "evil-container" });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.source, "docker");
 });

@@ -14,6 +14,7 @@ import {
   Laptop,
   Loader2,
   Network,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -42,6 +43,7 @@ import {
   type ServerConnectionTestResult,
   type ServerProfile,
 } from "@/lib/desktop-bridge";
+import { getActiveLocalAgentTarget, setActiveLocalAgentTarget } from "@/lib/request-stream";
 import { useDesktopDockerSetup } from "@/hooks/use-desktop-docker-setup";
 import { toaster } from "@/components/ui/toaster";
 import { Button } from "@/components/ui/button";
@@ -78,9 +80,11 @@ export default function DesktopControlCenter({
   const [localBusy, setLocalBusy] = useState(false);
   const { dockerInstalling, dockerInstallProgress, runDockerSetup } = useDesktopDockerSetup(open && Boolean(bridge));
   const [newContainerName, setNewContainerName] = useState("");
-  const [newContainerImage, setNewContainerImage] = useState("auto");
+  const [newContainerImage, setNewContainerImage] = useState("");
   const [newContainerFolder, setNewContainerFolder] = useState("");
   const [localContainerBusy, setLocalContainerBusy] = useState<string | null>(null);
+  const [renamingContainer, setRenamingContainer] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus | null>(null);
   const [localAgentCaps, setLocalAgentCaps] = useState<LocalAgentCapabilities | null>(null);
   const [activeLocalRuns, setActiveLocalRuns] = useState<
@@ -324,6 +328,41 @@ export default function DesktopControlCenter({
         toaster.create({ title: res.error || "Docker container action failed", type: "error" });
         return;
       }
+      notifyLocalContainersChanged();
+      await handleLocalAction("refresh");
+    } finally {
+      setLocalContainerBusy(null);
+    }
+  };
+
+  const handleRenameLocalContainer = async (containerName: string) => {
+    const trimmed = renameDraft.trim();
+    if (!trimmed) return;
+    setLocalContainerBusy(containerName);
+    try {
+      const res = await bridge.localRuntime.renameContainer(containerName, trimmed);
+      if (!res.ok) {
+        toaster.create({ title: res.error || "Failed to rename container", type: "error" });
+        return;
+      }
+      const currentTarget = getActiveLocalAgentTarget();
+      if (
+        currentTarget?.kind === "docker" &&
+        currentTarget.containerName === containerName &&
+        res.container
+      ) {
+        setActiveLocalAgentTarget({
+          ...currentTarget,
+          containerName: res.container.containerName,
+          label: res.container.name,
+        });
+      }
+      setRenamingContainer(null);
+      setRenameDraft("");
+      toaster.create({
+        title: `Renamed container to ${res.container?.name || trimmed}`,
+        type: "success",
+      });
       notifyLocalContainersChanged();
       await handleLocalAction("refresh");
     } finally {
@@ -908,28 +947,88 @@ export default function DesktopControlCenter({
                         {localStatus.managedContainers.map((c) => {
                           const isRunning = c.state === "running";
                           const busy = localContainerBusy === c.containerName;
+                          const isRenaming = renamingContainer === c.containerName;
                           return (
                             <div
                               key={c.containerName}
                               className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2 text-xs"
                             >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5 font-medium">
-                                  <span
-                                    className={`h-1.5 w-1.5 rounded-full ${
-                                      isRunning ? "bg-emerald-500" : "bg-muted-foreground/50"
-                                    }`}
-                                  />
-                                  <span className="truncate">{c.name}</span>
-                                  <span className="font-mono text-[10px] text-muted-foreground">
-                                    ({c.containerName})
-                                  </span>
-                                </div>
+                              <div className="min-w-0 flex-1">
+                                {isRenaming ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <Input
+                                      value={renameDraft}
+                                      onChange={(e) => setRenameDraft(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                          e.preventDefault();
+                                          void handleRenameLocalContainer(c.containerName);
+                                        } else if (e.key === "Escape") {
+                                          setRenamingContainer(null);
+                                          setRenameDraft("");
+                                        }
+                                      }}
+                                      autoFocus
+                                      placeholder="New container name"
+                                      className="h-7 text-xs"
+                                    />
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={busy || !renameDraft.trim()}
+                                      onClick={() => void handleRenameLocalContainer(c.containerName)}
+                                      className="h-7 px-2"
+                                    >
+                                      <Check className="h-3 w-3" />
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={() => {
+                                        setRenamingContainer(null);
+                                        setRenameDraft("");
+                                      }}
+                                      className="h-7 px-2"
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center gap-1.5 font-medium">
+                                    <span
+                                      className={`h-1.5 w-1.5 rounded-full ${
+                                        isRunning ? "bg-emerald-500" : "bg-muted-foreground/50"
+                                      }`}
+                                    />
+                                    <span className="truncate">{c.name}</span>
+                                    <span className="font-mono text-[10px] text-muted-foreground">
+                                      ({c.containerName})
+                                    </span>
+                                  </div>
+                                )}
                                 <div className="truncate font-mono text-[10.5px] text-muted-foreground">
                                   {c.image} · {c.status}
                                 </div>
                               </div>
                               <div className="flex shrink-0 items-center gap-1">
+                                {!isRenaming && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    title="Rename container"
+                                    onClick={() => {
+                                      setRenamingContainer(c.containerName);
+                                      setRenameDraft(c.name);
+                                    }}
+                                    className="h-7 px-2"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                  </Button>
+                                )}
                                 <Button
                                   type="button"
                                   size="sm"
@@ -984,7 +1083,7 @@ export default function DesktopControlCenter({
                             required
                           />
                           <Input
-                            placeholder="Image (auto, ubuntu:24.04, node:22-bookworm)"
+                            placeholder="Custom container image (optional)"
                             value={newContainerImage}
                             onChange={(e) => setNewContainerImage(e.target.value)}
                           />

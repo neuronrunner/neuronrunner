@@ -93,6 +93,12 @@ const desktopBridge: DesktopBridgeAPI = {
       ipcRenderer.invoke("nr:local:stopContainer", containerName),
     removeContainer: (containerName: string) =>
       ipcRenderer.invoke("nr:local:removeContainer", containerName),
+    renameContainer: (containerName: string, newName: string) =>
+      ipcRenderer.invoke("nr:local:renameContainer", containerName, newName),
+    getDesktopUrl: (containerName: string) =>
+      ipcRenderer.invoke("nr:local:getDesktopUrl", containerName),
+    getMetrics: (target?: LocalAgentTarget | null) =>
+      ipcRenderer.invoke("nr:local:getMetrics", target),
     pickFolder: () => ipcRenderer.invoke("nr:local:pickFolder"),
   },
 
@@ -126,8 +132,14 @@ const desktopBridge: DesktopBridgeAPI = {
   },
 
   localTerminal: {
-    create: (input: { sessionId: string; cwd?: string | null; cols?: number; rows?: number }) =>
-      ipcRenderer.invoke("nr:localTerm:create", input),
+    create: (input: {
+      sessionId: string;
+      cwd?: string | null;
+      containerName?: string | null;
+      workdir?: string | null;
+      cols?: number;
+      rows?: number;
+    }) => ipcRenderer.invoke("nr:localTerm:create", input),
     write: (sessionId: string, data: string) => ipcRenderer.invoke("nr:localTerm:write", sessionId, data),
     resize: (sessionId: string, cols: number, rows: number) =>
       ipcRenderer.invoke("nr:localTerm:resize", sessionId, cols, rows),

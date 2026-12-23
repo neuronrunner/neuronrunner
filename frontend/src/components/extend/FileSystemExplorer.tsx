@@ -148,13 +148,20 @@ export const FileSystemExplorer: React.FC = () => {
     return () => window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
   }, []);
 
+  const isLocalDocker = Boolean(
+    desktopBridge?.localFs &&
+      activeLocalTarget?.kind === "docker" &&
+      Boolean(activeLocalTarget.containerName),
+  );
   const isLocalComputer = Boolean(
     desktopBridge?.localFs &&
-      (activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder"),
+      (activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder" || isLocalDocker),
   );
-  const localFolderTarget = isLocalComputer
-    ? activeLocalTarget?.folderPath?.replace(/\\/g, "/").replace(/\/+$/, "") || ""
-    : "";
+  const localFolderTarget = isLocalDocker
+    ? `docker://${activeLocalTarget!.containerName}${(activeLocalTarget!.workdir || "/workspace").replace(/\/+$/, "") || "/workspace"}`
+    : isLocalComputer
+      ? activeLocalTarget?.folderPath?.replace(/\\/g, "/").replace(/\/+$/, "") || ""
+      : "";
   const [localFiles, setLocalFiles] = useState<IProjectFile[]>([]);
   const [localRoot, setLocalRoot] = useState<string>("");
   const [localError, setLocalError] = useState<string | null>(null);
@@ -293,6 +300,8 @@ export const FileSystemExplorer: React.FC = () => {
     setCloneOpen(false);
     setSettingsOpen(false);
     setGitChangesByRepo({});
+    setLocalRoot("");
+    setLocalFiles([]);
   }, [sandboxId, localFolderTarget]);
 
   useEffect(() => {
@@ -352,7 +361,7 @@ export const FileSystemExplorer: React.FC = () => {
   }, [activeFiles, uploadEntries, sandboxId, activeRoot, isLocalComputer]);
 
   const gitRepoPaths = useMemo(() => {
-    if (!sandboxId) return [] as string[];
+    if (!sandboxId || isLocalDocker) return [] as string[];
     if (isLocalComputer) {
       const detected = new Set<string>();
       for (const path of entries.keys()) {
@@ -617,7 +626,7 @@ export const FileSystemExplorer: React.FC = () => {
   }, [isLocalComputer, sandboxId, busy, downloadFileOrFolder, t]);
 
   const handleReveal = useCallback(async (targetPath: string) => {
-    if (!desktopBridge?.localFs?.reveal) return;
+    if (isLocalDocker || !desktopBridge?.localFs?.reveal) return;
     const res = await desktopBridge.localFs.reveal(targetPath);
     if (!res.ok) {
       toaster.create({
@@ -625,7 +634,7 @@ export const FileSystemExplorer: React.FC = () => {
         type: "error",
       });
     }
-  }, [desktopBridge, t]);
+  }, [isLocalDocker, desktopBridge, t]);
 
   const upload = useCallback(async (selection: UploadSelection | Promise<UploadSelection>) => {
     if (!sandboxId || busy || operationLock.current) return;
@@ -838,10 +847,12 @@ export const FileSystemExplorer: React.FC = () => {
             <DropdownMenuContent align="end">
               <DropdownMenuItem disabled={!sandboxId} onClick={() => openTerminalTab()}><LuTerminal className="mr-2 h-4 w-4" />{t("explorer.openTerminal")}</DropdownMenuItem>
               {isLocalComputer ? (
-                <DropdownMenuItem disabled={!activeRoot} onClick={() => void handleReveal(activeRoot)}>
-                  <LuExternalLink className="mr-2 h-4 w-4" />
-                  {t("explorer.revealInFileManager", { defaultValue: "Reveal in File Manager" })}
-                </DropdownMenuItem>
+                !isLocalDocker && (
+                  <DropdownMenuItem disabled={!activeRoot} onClick={() => void handleReveal(activeRoot)}>
+                    <LuExternalLink className="mr-2 h-4 w-4" />
+                    {t("explorer.revealInFileManager", { defaultValue: "Reveal in File Manager" })}
+                  </DropdownMenuItem>
+                )
               ) : (
                 <>
                   <DropdownMenuItem disabled={!sandboxId || busy} onClick={() => void handleDownload(activeRoot, true)}>
@@ -900,10 +911,12 @@ export const FileSystemExplorer: React.FC = () => {
               <DropdownMenuContent align="end" onClick={(event) => event.stopPropagation()}>
                 {file.is_directory && <DropdownMenuItem onClick={() => openEntryDialog("file")}><LuFilePlus className="mr-2 h-4 w-4" />{t("explorer.newFile")}</DropdownMenuItem>}
                 {isLocalComputer ? (
-                  <DropdownMenuItem onClick={() => void handleReveal(file.path)}>
-                    <LuExternalLink className="mr-2 h-4 w-4" />
-                    {t("explorer.revealInFileManager", { defaultValue: "Reveal in File Manager" })}
-                  </DropdownMenuItem>
+                  !isLocalDocker && (
+                    <DropdownMenuItem onClick={() => void handleReveal(file.path)}>
+                      <LuExternalLink className="mr-2 h-4 w-4" />
+                      {t("explorer.revealInFileManager", { defaultValue: "Reveal in File Manager" })}
+                    </DropdownMenuItem>
+                  )
                 ) : (
                   <DropdownMenuItem onClick={() => void handleDownload(file.path, file.is_directory)} disabled={busy}>
                     <LuDownload className="mr-2 h-4 w-4" />

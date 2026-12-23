@@ -85,7 +85,7 @@ const getTermTheme = (isLight: boolean) =>
 
 const EMPTY_TABS: IWorkspaceTab[] = [];
 
-function readLocalTerminalTarget(): { kind: string; folderPath?: string } | null {
+function readLocalTerminalTarget(): { kind: string; folderPath?: string; containerName?: string; workdir?: string } | null {
   if (typeof window === "undefined" || !(window as any).nrDesktop?.localTerminal) return null;
   try {
     const raw = window.localStorage?.getItem("nr_desktop_local_target");
@@ -93,6 +93,13 @@ function readLocalTerminalTarget(): { kind: string; folderPath?: string } | null
     const parsed = JSON.parse(raw);
     if (parsed && (parsed.kind === "local" || parsed.kind === "folder")) {
       return { kind: "local", folderPath: typeof parsed.folderPath === "string" ? parsed.folderPath : undefined };
+    }
+    if (parsed && parsed.kind === "docker" && typeof parsed.containerName === "string" && parsed.containerName.trim()) {
+      return {
+        kind: "docker",
+        containerName: parsed.containerName.trim(),
+        workdir: typeof parsed.workdir === "string" && parsed.workdir.trim() ? parsed.workdir.trim() : "/workspace",
+      };
     }
   } catch {
     // ignore
@@ -127,13 +134,15 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
   const activeWorktreePathRef = useRef<string | null>(activeWorktreePath);
   activeWorktreePathRef.current = activeWorktreePath;
   const localSessionRef = useRef<{ sessionId: string; off: () => void } | null>(null);
-  const [localTarget, setLocalTarget] = useState<{ kind: string; folderPath?: string } | null>(readLocalTerminalTarget());
+  const [localTarget, setLocalTarget] = useState<{ kind: string; folderPath?: string; containerName?: string; workdir?: string } | null>(readLocalTerminalTarget());
   const isLocalComputer = Boolean(
     typeof window !== "undefined" &&
       (window as any).nrDesktop?.localTerminal &&
-      (localTarget?.kind === "local" || localTarget?.kind === "folder"),
+      (localTarget?.kind === "local" || localTarget?.kind === "folder" || (localTarget?.kind === "docker" && Boolean(localTarget?.containerName))),
   );
-  const localFolderPath = isLocalComputer ? localTarget?.folderPath || "" : "";
+  const localFolderPath = isLocalComputer && localTarget?.kind !== "docker" ? localTarget?.folderPath || "" : "";
+  const localDockerContainer = isLocalComputer && localTarget?.kind === "docker" ? localTarget?.containerName || "" : "";
+  const localDockerWorkdir = isLocalComputer && localTarget?.kind === "docker" ? localTarget?.workdir || "/workspace" : "";
   const termInstanceRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -306,7 +315,9 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
       try {
         const res = await bridge.localTerminal.create({
           sessionId,
-          cwd: localFolderPath || undefined,
+          cwd: localDockerContainer ? undefined : (localFolderPath || undefined),
+          containerName: localDockerContainer || undefined,
+          workdir: localDockerContainer ? (localDockerWorkdir || "/workspace") : undefined,
           cols: term.cols,
           rows: term.rows,
         });
@@ -476,7 +487,7 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
       term.writeln(`\r\n\x1b[31m${t("terminalView.errorTag")} ${err?.message || t("terminalView.startConnectionFailed")}\x1b[0m`);
       showReconnectPrompt();
     }
-  }, [isLocalComputer, localFolderPath, sandboxUuid, token, tab.id, vmUuid, vmConnected, disconnectSocket, updateStatus, t]);
+  }, [isLocalComputer, localFolderPath, localDockerContainer, localDockerWorkdir, sandboxUuid, token, tab.id, vmUuid, vmConnected, disconnectSocket, updateStatus, t]);
 
   useEffect(() => {
     if (activeRef.current) connectTerminal();

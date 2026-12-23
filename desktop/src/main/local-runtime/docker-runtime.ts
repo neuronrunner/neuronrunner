@@ -7,9 +7,11 @@ import type {
   CreateLocalContainerInput,
   DockerInstallProgress,
   DockerInstallResult,
+  LocalAgentTarget,
   LocalContainerActionResult,
   LocalContainerPortMapping,
   LocalDockerContainer,
+  LocalResourceMetrics,
   LocalRuntimeStatus,
 } from "../../shared/bridge-types";
 import { DockerInstaller } from "./docker-installer";
@@ -229,11 +231,75 @@ function parseDockerPsLine(line: string, managed: boolean): LocalDockerContainer
   };
 }
 
+export function parseDockerByteSize(raw: string): number {
+  const match = /^([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]*)$/.exec((raw || "").trim());
+  if (!match) return 0;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value < 0) return 0;
+  const unit = match[2].toLowerCase();
+  switch (unit) {
+    case "":
+    case "b":
+      return value;
+    case "kb":
+      return value * 1000;
+    case "kib":
+    case "k":
+      return value * 1024;
+    case "mb":
+      return value * 1000 ** 2;
+    case "mib":
+    case "m":
+      return value * 1024 ** 2;
+    case "gb":
+      return value * 1000 ** 3;
+    case "gib":
+    case "g":
+      return value * 1024 ** 3;
+    case "tb":
+      return value * 1000 ** 4;
+    case "tib":
+    case "t":
+      return value * 1024 ** 4;
+    default:
+      return 0;
+  }
+}
+
+function readHostCpuTotals(): { idle: number; total: number; count: number } {
+  const cpus = os.cpus();
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    idle += cpu.times.idle;
+    total += cpu.times.user + cpu.times.nice + cpu.times.sys + cpu.times.idle + cpu.times.irq;
+  }
+  return { idle, total, count: cpus.length || 1 };
+}
+
+function readHostAvailableMemoryBytes(): number {
+  if (process.platform === "linux") {
+    try {
+      const meminfo = fs.readFileSync("/proc/meminfo", "utf8");
+      const match = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo);
+      if (match) {
+        const kb = Number(match[1]);
+        if (Number.isFinite(kb) && kb >= 0) return kb * 1024;
+      }
+    } catch {
+      // Fall back to os.freemem()
+    }
+  }
+  return os.freemem();
+}
+
 export class LocalDockerRuntime {
   private readonly backendUrl: string;
   private readonly composeFilePath: string | null;
   private readonly runCmd: DockerCommandRunner;
   private readonly installer: DockerInstaller;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private lastHostCpuSample: { idle: number; total: number } | null = null;
 
   constructor(options?: {
     backendUrl?: string;
@@ -260,6 +326,7 @@ export class LocalDockerRuntime {
     ].filter(Boolean) as string[];
     this.composeFilePath = candidates.find((p) => fs.existsSync(p)) || null;
     this.runCmd = options?.commandRunner || defaultCommandRunner;
+    this.sleep = options?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.installer = new DockerInstaller({
       platform: options?.platform,
       arch: options?.arch,
@@ -302,7 +369,35 @@ export class LocalDockerRuntime {
     return { ok: true, version: dockerVer.stdout || null };
   }
 
+  private loadDisplayNameOverrides(): Record<string, string> {
+    try {
+      const file = path.join(os.homedir(), ".neuronrunner", "local-containers.json");
+      if (!fs.existsSync(file)) return {};
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, string>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private saveDisplayNameOverride(containerId: string, displayName: string): void {
+    if (!containerId) return;
+    try {
+      const dir = path.join(os.homedir(), ".neuronrunner");
+      const file = path.join(dir, "local-containers.json");
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const current = this.loadDisplayNameOverrides();
+      current[containerId] = displayName;
+      fs.writeFileSync(file, JSON.stringify(current, null, 2), { mode: 0o600 });
+    } catch {
+      // non-fatal
+    }
+  }
+
   private async fetchManagedContainersInternal(): Promise<LocalDockerContainer[]> {
+    const overrides = this.loadDisplayNameOverrides();
     const format = [
       "{{.ID}}",
       "{{.Names}}",
@@ -327,7 +422,10 @@ export class LocalDockerRuntime {
     if (desktopPs.ok && desktopPs.stdout) {
       for (const line of desktopPs.stdout.split(/\r?\n/)) {
         const parsed = parseDockerPsLine(line, true);
-        if (parsed) byName.set(parsed.containerName, parsed);
+        if (parsed) {
+          if (overrides[parsed.id]) parsed.name = overrides[parsed.id];
+          byName.set(parsed.containerName, parsed);
+        }
       }
     }
 
@@ -335,6 +433,7 @@ export class LocalDockerRuntime {
       for (const line of sandboxPs.stdout.split(/\r?\n/)) {
         const parsed = parseDockerPsLine(line, false);
         if (parsed && !byName.has(parsed.containerName)) {
+          if (overrides[parsed.id]) parsed.name = overrides[parsed.id];
           byName.set(parsed.containerName, parsed);
         }
       }
@@ -546,6 +645,7 @@ export class LocalDockerRuntime {
       "neuronrunner.desktop=true",
       "--label",
       `neuronrunner.display_name=${displayName}`,
+      "--add-host=host.docker.internal:host-gateway",
     ];
 
     if (resolvedWorkspacePath) {
@@ -562,6 +662,11 @@ export class LocalDockerRuntime {
     }
     if (portsCheck.dockerArgs.length > 0) {
       args.push(...portsCheck.dockerArgs);
+    }
+    // Publish container noVNC port 6080 on an ephemeral localhost port so the Desktop tab can connect
+    const alreadyMaps6080 = (input.ports || []).some((p) => Number(p.containerPort) === 6080);
+    if (!alreadyMaps6080) {
+      args.push("-p", "127.0.0.1:0:6080");
     }
 
     args.push("-w", "/workspace", resolvedImage, "sleep", "infinity");
@@ -649,6 +754,318 @@ export class LocalDockerRuntime {
     }
     const containers = await this.fetchManagedContainersInternal();
     return { ok: true, containers };
+  }
+
+  async renameContainer(containerName: string, newName: string): Promise<LocalContainerActionResult> {
+    const oldName = (containerName || "").trim();
+    if (!isManagedContainerName(oldName)) {
+      return { ok: false, error: "Only Neuron Runner local containers can be renamed here." };
+    }
+    const displayName = (newName || "").trim();
+    const slug = sanitizeLocalContainerSlug(displayName);
+    if (!slug) {
+      return { ok: false, error: "Container name must include at least one letter or number." };
+    }
+    const dockerCheck = await this.checkDockerVersion();
+    if (!dockerCheck.ok) {
+      return { ok: false, dockerUnavailable: true, error: dockerCheck.error };
+    }
+
+    const prefix = oldName.startsWith(SANDBOX_PREFIX) ? SANDBOX_PREFIX : CONTAINER_PREFIX;
+    const targetContainerName = `${prefix}${slug}`;
+
+    const before = await this.fetchManagedContainersInternal();
+    const existing = before.find((c) => c.containerName === oldName);
+    if (!existing) {
+      return { ok: false, error: `Container "${oldName}" was not found.` };
+    }
+
+    if (targetContainerName !== oldName) {
+      if (before.some((c) => c.containerName === targetContainerName)) {
+        return {
+          ok: false,
+          error: `A container named "${targetContainerName}" already exists. Choose a different name.`,
+        };
+      }
+      const res = await this.runCmd("docker", ["rename", oldName, targetContainerName], 15_000);
+      if (!res.ok) {
+        return { ok: false, error: res.stderr || `Failed to rename container "${oldName}".` };
+      }
+    }
+
+    this.saveDisplayNameOverride(existing.id, displayName);
+    const containers = await this.fetchManagedContainersInternal();
+    return {
+      ok: true,
+      container: containers.find((c) => c.containerName === targetContainerName),
+      containers,
+    };
+  }
+
+  async getDesktopUrl(containerName: string): Promise<{ ok: boolean; url?: string; error?: string }> {
+    const trimmed = (containerName || "").trim();
+    if (!isManagedContainerName(trimmed)) {
+      return { ok: false, error: "Invalid local Docker container name." };
+    }
+    const dockerCheck = await this.checkDockerVersion();
+    if (!dockerCheck.ok) {
+      return { ok: false, error: dockerCheck.error };
+    }
+
+    const portRes = await this.runCmd("docker", ["port", trimmed, "6080/tcp"], 6000);
+    if (!portRes.ok || !portRes.stdout) {
+      return {
+        ok: false,
+        error:
+          "This Docker container does not expose noVNC desktop port 6080. Create a new container using the NeuronRunner sandbox image to use the live Desktop view.",
+      };
+    }
+
+    const firstLine = portRes.stdout.split(/\r?\n/)[0]?.trim() || "";
+    const portMatch = firstLine.match(/:(\d+)$/);
+    if (!portMatch) {
+      return { ok: false, error: `Could not parse mapped desktop port from: ${firstLine}` };
+    }
+    const hostPort = portMatch[1];
+
+    // Best-effort start desktop services inside the container if installed and not running yet
+    const startScript = [
+      "if ss -tln 2>/dev/null | grep -q ':6080 ' || netstat -tln 2>/dev/null | grep -q ':6080 '; then exit 0; fi",
+      "if [ -x /usr/local/bin/start-desktop.sh ]; then nohup /usr/local/bin/start-desktop.sh </dev/null >/tmp/nr-desktop.log 2>&1 & exit 0; fi",
+      "if command -v Xvfb >/dev/null 2>&1 && command -v x11vnc >/dev/null 2>&1 && command -v websockify >/dev/null 2>&1; then",
+      "  nohup Xvfb :1 -screen 0 1280x720x24 </dev/null >/tmp/xvfb.log 2>&1 &",
+      "  sleep 0.5",
+      "  DISPLAY=:1 nohup x11vnc -display :1 -nopw -forever -shared -rfbport 5901 </dev/null >/tmp/x11vnc.log 2>&1 &",
+      "  NOVNC_DIR=$(ls -d /usr/share/novnc /opt/novnc 2>/dev/null | head -n1)",
+      "  if [ -n \"$NOVNC_DIR\" ]; then nohup websockify --web=\"$NOVNC_DIR\" 6080 localhost:5901 </dev/null >/tmp/novnc.log 2>&1 & exit 0; fi",
+      "fi",
+      "exit 42",
+    ].join("\n");
+
+    const startRes = await this.runCmd("docker", ["exec", trimmed, "sh", "-lc", startScript], 10_000);
+    if (!startRes.ok) {
+      return {
+        ok: false,
+        error: "Desktop environment (Xvfb / x11vnc / noVNC) is not installed in this container image.",
+      };
+    }
+
+    return {
+      ok: true,
+      url: `http://127.0.0.1:${hostPort}/vnc.html?autoconnect=true&resize=scale`,
+    };
+  }
+
+  async getMetrics(target?: LocalAgentTarget | null): Promise<LocalResourceMetrics> {
+    if (target?.kind === "docker") {
+      const containerName = (target.containerName || "").trim();
+      if (!isManagedContainerName(containerName)) {
+        return {
+          ok: false,
+          cpuPercent: 0,
+          cpuCount: 0,
+          memoryUsedBytes: 0,
+          memoryTotalBytes: 0,
+          memoryPercent: 0,
+          diskUsedBytes: 0,
+          diskTotalBytes: 0,
+          diskPercent: 0,
+          source: "docker",
+          error: "Invalid or unmanaged Docker container name.",
+        };
+      }
+
+      const [statsRes, diskRes] = await Promise.all([
+        this.runCmd(
+          "docker",
+          ["stats", "--no-stream", "--format", "{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}", containerName],
+          6000,
+        ),
+        this.runCmd(
+          "docker",
+          [
+            "exec",
+            containerName,
+            "sh",
+            "-lc",
+            "df -Pk /workspace 2>/dev/null || df -Pk /; echo '---NR_SPLIT---'; nproc 2>/dev/null || echo 1",
+          ],
+          5000,
+        ),
+      ]);
+
+      if (!statsRes.ok || !statsRes.stdout.trim()) {
+        return {
+          ok: false,
+          cpuPercent: 0,
+          cpuCount: 0,
+          memoryUsedBytes: 0,
+          memoryTotalBytes: 0,
+          memoryPercent: 0,
+          diskUsedBytes: 0,
+          diskTotalBytes: 0,
+          diskPercent: 0,
+          source: "docker",
+          error: statsRes.stderr || "Container is not running.",
+        };
+      }
+
+      const firstLine = statsRes.stdout.split(/\r?\n/)[0] || "";
+      const [cpuRaw = "", memUsageRaw = "", memPercRaw = ""] = firstLine.split("\t");
+      const [usedStr = "", totalStr = ""] = memUsageRaw.split("/");
+      const memoryUsedBytes = parseDockerByteSize(usedStr);
+      const memoryTotalBytes = parseDockerByteSize(totalStr);
+
+      // On stopped containers `docker stats --no-stream` can exit 0 with `0B / 0B`.
+      if (memoryTotalBytes === 0 && !diskRes.ok) {
+        return {
+          ok: false,
+          cpuPercent: 0,
+          cpuCount: 0,
+          memoryUsedBytes: 0,
+          memoryTotalBytes: 0,
+          memoryPercent: 0,
+          diskUsedBytes: 0,
+          diskTotalBytes: 0,
+          diskPercent: 0,
+          source: "docker",
+          error: "Container is not running.",
+        };
+      }
+
+      const parsedMemPerc = Number(memPercRaw.replace("%", "").trim());
+      const memoryPercent = Number.isFinite(parsedMemPerc) && parsedMemPerc > 0
+        ? Math.min(100, Math.max(0, parsedMemPerc))
+        : memoryTotalBytes > 0
+          ? Math.min(100, Math.max(0, (memoryUsedBytes / memoryTotalBytes) * 100))
+          : 0;
+
+      let diskUsedBytes = 0;
+      let diskTotalBytes = 0;
+      let diskPercent = 0;
+      let cpuCount = os.cpus().length || 1;
+
+      if (diskRes.ok && diskRes.stdout) {
+        const [dfPart = "", nprocPart = ""] = diskRes.stdout.split("---NR_SPLIT---");
+        const dfLines = dfPart
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        for (let i = dfLines.length - 1; i >= 0; i--) {
+          const cols = dfLines[i].split(/\s+/);
+          if (cols.length >= 5 && /^\d+$/.test(cols[1]) && /^\d+$/.test(cols[2])) {
+            const blocksKb = Number(cols[1]);
+            const usedKb = Number(cols[2]);
+            diskTotalBytes = blocksKb * 1024;
+            diskUsedBytes = usedKb * 1024;
+            diskPercent = blocksKb > 0 ? Math.min(100, Math.max(0, (usedKb / blocksKb) * 100)) : 0;
+            break;
+          }
+        }
+        const parsedCores = Number(nprocPart.trim().split(/\r?\n/)[0]);
+        if (Number.isFinite(parsedCores) && parsedCores >= 1) {
+          cpuCount = Math.floor(parsedCores);
+        }
+      }
+
+      // `docker stats` reports CPU% summed across cores; normalize to 0..100%.
+      const parsedCpu = Number(cpuRaw.replace("%", "").trim());
+      const cpuPercent = Number.isFinite(parsedCpu)
+        ? Math.min(100, Math.max(0, parsedCpu / Math.max(1, cpuCount)))
+        : 0;
+
+      return {
+        ok: true,
+        cpuPercent,
+        cpuCount,
+        memoryUsedBytes,
+        memoryTotalBytes,
+        memoryPercent,
+        diskUsedBytes,
+        diskTotalBytes,
+        diskPercent,
+        source: "docker",
+      };
+    }
+
+    // Host ("This Computer") metrics
+    if (!this.lastHostCpuSample) {
+      const initial = readHostCpuTotals();
+      this.lastHostCpuSample = { idle: initial.idle, total: initial.total };
+      await this.sleep(120);
+    }
+    const current = readHostCpuTotals();
+    const totalDelta = current.total - this.lastHostCpuSample.total;
+    const idleDelta = current.idle - this.lastHostCpuSample.idle;
+    this.lastHostCpuSample = { idle: current.idle, total: current.total };
+    const cpuPercent =
+      totalDelta > 0
+        ? Math.min(100, Math.max(0, ((totalDelta - idleDelta) / totalDelta) * 100))
+        : 0;
+
+    const memoryTotalBytes = os.totalmem();
+    let availableRaw = readHostAvailableMemoryBytes();
+    if (process.platform === "darwin") {
+      const vmStatRes = await this.runCmd("vm_stat", [], 1500);
+      if (vmStatRes.ok && vmStatRes.stdout) {
+        const pageSizeMatch = /page size of\s+(\d+)\s+bytes/i.exec(vmStatRes.stdout);
+        const pageSize = pageSizeMatch ? Number(pageSizeMatch[1]) : 4096;
+        const readPages = (label: string) => {
+          const m = new RegExp(`^${label}:\\s+(\\d+)\\.`, "m").exec(vmStatRes.stdout);
+          return m ? Number(m[1]) : 0;
+        };
+        const availPages =
+          readPages("Pages free") + readPages("Pages inactive") + readPages("Pages speculative");
+        if (availPages > 0 && Number.isFinite(pageSize) && pageSize > 0) {
+          availableRaw = availPages * pageSize;
+        }
+      }
+    }
+    const availableBytes = Math.min(memoryTotalBytes, Math.max(0, availableRaw));
+    const memoryUsedBytes = Math.max(0, memoryTotalBytes - availableBytes);
+    const memoryPercent =
+      memoryTotalBytes > 0
+        ? Math.min(100, Math.max(0, (memoryUsedBytes / memoryTotalBytes) * 100))
+        : 0;
+
+    let diskUsedBytes = 0;
+    let diskTotalBytes = 0;
+    let diskPercent = 0;
+    try {
+      const preferred =
+        target?.folderPath && fs.existsSync(target.folderPath)
+          ? target.folderPath
+          : os.homedir();
+      const rootFallback = path.parse(os.homedir()).root || "/";
+      const probePath = fs.existsSync(preferred) ? preferred : rootFallback;
+      const st = fs.statfsSync(probePath);
+      const bsize = Number(st.bsize);
+      const blocks = Number(st.blocks);
+      const bfree = Number(st.bfree);
+      diskTotalBytes = Math.max(0, blocks * bsize);
+      diskUsedBytes = Math.max(0, (blocks - bfree) * bsize);
+      diskPercent =
+        diskTotalBytes > 0
+          ? Math.min(100, Math.max(0, (diskUsedBytes / diskTotalBytes) * 100))
+          : 0;
+    } catch {
+      diskUsedBytes = 0;
+      diskTotalBytes = 0;
+      diskPercent = 0;
+    }
+
+    return {
+      ok: true,
+      cpuPercent,
+      cpuCount: current.count,
+      memoryUsedBytes,
+      memoryTotalBytes,
+      memoryPercent,
+      diskUsedBytes,
+      diskTotalBytes,
+      diskPercent,
+      source: "host",
+    };
   }
 
   private getOrCreateLocalSecretKey(): string {
