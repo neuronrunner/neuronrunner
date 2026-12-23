@@ -1,4 +1,5 @@
 import type { StreamToolCall } from "@/components/chat/stream-types";
+import type { FileDiffData } from "@/stores/chat";
 
 export interface ToolDiffInfo {
   rawDiff: string;
@@ -49,6 +50,22 @@ function getFilePath(args: Record<string, unknown> | null): string {
   return typeof candidate === "string" && candidate.trim() ? candidate.trim() : "file";
 }
 
+function getCandidateFilePaths(args: Record<string, unknown> | null): string[] {
+  if (!args) return [];
+  const paths: string[] = [];
+  const primary = getFilePath(args);
+  if (primary !== "file") paths.push(primary);
+  if (Array.isArray(args.changes)) {
+    for (const entry of args.changes) {
+      if (entry && typeof entry === "object") {
+        const p = (entry as Record<string, unknown>).path;
+        if (typeof p === "string" && p.trim()) paths.push(p.trim());
+      }
+    }
+  }
+  return paths;
+}
+
 function countDiffStats(rawDiff: string): { additions: number; deletions: number } {
   let additions = 0;
   let deletions = 0;
@@ -62,36 +79,56 @@ function countDiffStats(rawDiff: string): { additions: number; deletions: number
 function looksLikeUnifiedDiff(text: string): boolean {
   if (!text) return false;
   const lines = text.split("\n");
-  const hasHunk = lines.some((line) => line.startsWith("@@ "));
+  const hasHunk = lines.some(
+    (line) =>
+      line.startsWith("@@ ") ||
+      line.startsWith("*** Update File:") ||
+      line.startsWith("*** Add File:") ||
+      line.startsWith("*** Delete File:"),
+  );
+  const hasFileHeaders =
+    lines.some((line) => line.startsWith("--- ")) &&
+    lines.some((line) => line.startsWith("+++ "));
   const hasChange = lines.some(
     (line) =>
       (line.startsWith("+") && !line.startsWith("+++")) ||
       (line.startsWith("-") && !line.startsWith("---")),
   );
-  return hasHunk && hasChange;
+  return (hasHunk || hasFileHeaders) && hasChange;
+}
+
+function collectStringCandidates(value: unknown, out: string[]): void {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          collectStringCandidates(parsed, out);
+        }
+      } catch {
+        // Not JSON; fall through to raw string candidate.
+      }
+    }
+    out.push(value);
+    return;
+  }
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>;
+    for (const key of ["diff", "patch", "output", "result"]) {
+      const inner = record[key];
+      if (typeof inner === "string" && inner.trim()) {
+        out.push(inner);
+      }
+    }
+  }
 }
 
 function extractDiffFromOutput(tool: StreamToolCall): string | null {
   const candidates: string[] = [];
-  if (typeof tool.output === "string" && tool.output.trim()) {
-    candidates.push(tool.output);
-  }
-  if (typeof tool.result === "string" && tool.result.trim()) {
-    candidates.push(tool.result);
-    try {
-      const parsed = JSON.parse(tool.result);
-      if (parsed && typeof parsed === "object" && typeof parsed.diff === "string") {
-        candidates.unshift(parsed.diff);
-      }
-    } catch {
-      // Not JSON; keep raw string candidate.
-    }
-  } else if (tool.result && typeof tool.result === "object") {
-    const maybeDiff = (tool.result as Record<string, unknown>).diff;
-    if (typeof maybeDiff === "string" && maybeDiff.trim()) {
-      candidates.unshift(maybeDiff);
-    }
-  }
+  collectStringCandidates(tool.output, candidates);
+  collectStringCandidates(tool.result, candidates);
 
   for (const candidate of candidates) {
     if (looksLikeUnifiedDiff(candidate)) {
@@ -99,6 +136,42 @@ function extractDiffFromOutput(tool: StreamToolCall): string | null {
     }
   }
   return null;
+}
+
+function matchFileDiffFallback(
+  args: Record<string, unknown> | null,
+  fileDiff?: FileDiffData | null,
+): ToolDiffInfo | null {
+  if (!fileDiff?.files?.length) return null;
+  const candidatePaths = getCandidateFilePaths(args).map((p) => p.replace(/\\/g, "/").replace(/^\/+/, ""));
+  if (candidatePaths.length === 0) return null;
+
+  const matched = fileDiff.files.filter((file) => {
+    const norm = (file.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!norm) return false;
+    return candidatePaths.some(
+      (cand) => cand === norm || cand.endsWith(`/${norm}`) || norm.endsWith(`/${cand}`),
+    );
+  });
+
+  if (matched.length === 0) return null;
+  const parts: string[] = [];
+  let additions = 0;
+  let deletions = 0;
+  for (const file of matched) {
+    const chunk = file.diff || (fileDiff.files.length === 1 ? fileDiff.raw_diff : "") || "";
+    if (chunk.trim()) {
+      parts.push(chunk.trimEnd());
+    }
+    additions += file.additions || 0;
+    deletions += file.deletions || 0;
+  }
+  if (parts.length === 0) return null;
+  const rawDiff = parts.join("\n");
+  if (additions === 0 && deletions === 0) {
+    return { rawDiff, ...countDiffStats(rawDiff) };
+  }
+  return { rawDiff, additions, deletions };
 }
 
 function computeLineDiffOps(
@@ -178,7 +251,10 @@ function findOldNewPair(obj: Record<string, unknown>): [string, string] | null {
  * Extract or synthesize a unified diff for an edit/write tool call so the UI
  * can render a color-coded diff preview even when backend git diffs are absent.
  */
-export function extractToolDiff(tool: StreamToolCall): ToolDiffInfo | null {
+export function extractToolDiff(
+  tool: StreamToolCall,
+  fileDiff?: FileDiffData | null,
+): ToolDiffInfo | null {
   const existing = extractDiffFromOutput(tool);
   if (existing) {
     const stats = countDiffStats(existing);
@@ -186,16 +262,30 @@ export function extractToolDiff(tool: StreamToolCall): ToolDiffInfo | null {
   }
 
   const args = parseArgs(tool.arguments);
-  if (!args) return null;
+  if (!args) {
+    return matchFileDiffFallback(null, fileDiff);
+  }
+
+  for (const key of ["patch", "diff", "input"]) {
+    const candidate = args[key];
+    if (typeof candidate === "string" && looksLikeUnifiedDiff(candidate)) {
+      const trimmed = candidate.trimEnd();
+      return { rawDiff: trimmed, ...countDiffStats(trimmed) };
+    }
+  }
 
   const filePath = getFilePath(args);
   const hunks: string[] = [];
 
-  const multiEdits = Array.isArray(args.edits)
-    ? args.edits
-    : Array.isArray(args.ReplacementChunks)
-      ? args.ReplacementChunks
-      : null;
+  const multiEdits = Array.isArray(args.Edits)
+    ? args.Edits
+    : Array.isArray(args.edits)
+      ? args.edits
+      : Array.isArray(args.ReplacementChunks)
+        ? args.ReplacementChunks
+        : Array.isArray(args.replacement_chunks)
+          ? args.replacement_chunks
+          : null;
 
   if (multiEdits) {
     for (const entry of multiEdits) {
@@ -218,8 +308,9 @@ export function extractToolDiff(tool: StreamToolCall): ToolDiffInfo | null {
   }
 
   const lowerName = (tool.name || "").toLowerCase();
-  if (/write|create_file/.test(lowerName)) {
-    const content = args.content ?? args.Content ?? args.CodeContent ?? args.text;
+  if (/write|create_file|str_replace_editor/.test(lowerName)) {
+    const content =
+      args.content ?? args.Content ?? args.CodeContent ?? args.text ?? args.file_text ?? args.new_content;
     if (typeof content === "string" && content.length > 0) {
       const lines = content.split(/\r?\n/);
       const truncated = lines.length > MAX_WRITE_PREVIEW_LINES;
@@ -241,5 +332,5 @@ export function extractToolDiff(tool: StreamToolCall): ToolDiffInfo | null {
     }
   }
 
-  return null;
+  return matchFileDiffFallback(args, fileDiff);
 }

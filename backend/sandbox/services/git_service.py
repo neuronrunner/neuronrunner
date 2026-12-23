@@ -662,6 +662,83 @@ class SandboxGitService:
                 "error": str(e),
             }
 
+    @staticmethod
+    def _file_diff_signature(item: dict) -> tuple[str, int, int, str]:
+        return (
+            str(item.get("status") or ""),
+            int(item.get("additions") or 0),
+            int(item.get("deletions") or 0),
+            str(item.get("diff") or ""),
+        )
+
+    @classmethod
+    def subtract_baseline_diff(cls, after_diff: dict | None, before_diff: dict | None) -> dict:
+        """Filter out file changes that were already present before the turn started.
+
+        This prevents pre-existing uncommitted changes (e.g., dirty submodules that
+        ``git add -A && git commit`` cannot clear, or files left dirty when
+        checkpointing fails) from being attributed to a turn that made no changes.
+        """
+        if not isinstance(after_diff, dict) or not after_diff.get("has_changes"):
+            return after_diff or {
+                "has_changes": False,
+                "files": [],
+                "total_additions": 0,
+                "total_deletions": 0,
+                "raw_diff": "",
+                "truncated": False,
+            }
+        if not isinstance(before_diff, dict) or not before_diff.get("has_changes"):
+            return after_diff
+
+        before_files = before_diff.get("files") or []
+        after_files = after_diff.get("files") or []
+        before_by_path = {
+            f["path"]: cls._file_diff_signature(f)
+            for f in before_files
+            if isinstance(f, dict) and f.get("path")
+        }
+
+        changed_files = [
+            f
+            for f in after_files
+            if isinstance(f, dict)
+            and before_by_path.get(f.get("path")) != cls._file_diff_signature(f)
+        ]
+
+        if not changed_files:
+            after_raw = str(after_diff.get("raw_diff") or "")
+            before_raw = str(before_diff.get("raw_diff") or "")
+            if not after_raw.strip() or after_raw == before_raw:
+                return {
+                    "has_changes": False,
+                    "files": [],
+                    "total_additions": 0,
+                    "total_deletions": 0,
+                    "raw_diff": "",
+                    "truncated": False,
+                    "head_commit": after_diff.get("head_commit", ""),
+                }
+
+        if len(changed_files) == len(after_files):
+            return after_diff
+
+        total_additions = sum(int(f.get("additions") or 0) for f in changed_files)
+        total_deletions = sum(int(f.get("deletions") or 0) for f in changed_files)
+        raw_diff = "" if after_diff.get("truncated") else "\n".join(
+            str(f.get("diff") or "") for f in changed_files if f.get("diff")
+        )
+
+        return {
+            **after_diff,
+            "has_changes": bool(changed_files),
+            "files": changed_files,
+            "total_additions": total_additions,
+            "total_deletions": total_deletions,
+            "raw_diff": raw_diff,
+            "truncated": bool(after_diff.get("truncated")) if changed_files else False,
+        }
+
     @classmethod
     def undo_changes(cls, project: Any, target_commit: str | None = None, workspace_path: str | None = None) -> dict:
         """

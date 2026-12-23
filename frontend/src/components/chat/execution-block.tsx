@@ -21,6 +21,7 @@ import {
   LuDatabase,
   LuBot,
   LuMonitor,
+  LuExternalLink,
   LuLoader as LuLoader2,
 } from "react-icons/lu";
 import ShellTerminal from "./shell-terminal";
@@ -35,6 +36,10 @@ import { viewedImages } from "./view-image";
 import DiffView, { DiffContentBlock } from "./diff-view";
 import { extractToolDiff } from "./tool-diff";
 import type { FileDiffData } from "@/stores/chat";
+import useWorkspaceTabsStore from "@/stores/workspace-tabs";
+import useSandboxProjectsStore from "@/stores/sandbox-projects";
+import { getActiveLocalAgentTarget } from "@/lib/request-stream";
+import { getDesktopBridge } from "@/lib/desktop-bridge";
 
 interface ExecutionBlockProps {
   segments: StreamSegment[];
@@ -281,6 +286,67 @@ const formatDuration = (ms?: number): string => {
 const isEditTool = (name: string): boolean =>
   /edit|patch|write|replace|rename|delete|remove|upload|mkdir|create_file/.test(name.toLowerCase());
 
+export const isReadTool = (name: string): boolean => {
+  const lower = (name || "").toLowerCase();
+  return lower === "read" || /file_read|read_file|view_file/.test(lower);
+};
+
+const READ_PATH_KEYS = ["Path", "path", "file_path", "filepath", "TargetFile", "target_file", "AbsolutePath", "file"];
+
+export function extractReadFilePath(args: string | Record<string, unknown> | undefined): string {
+  const extracted = extractStreamingJsonField(args, READ_PATH_KEYS);
+  if (extracted) return extracted.trim();
+  const parsed = parseArgs(args);
+  if (parsed) {
+    for (const key of READ_PATH_KEYS) {
+      const value = parsed[key];
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+  }
+  return "";
+}
+
+export function resolveWorkspaceFileTarget(
+  rawPath: string,
+  options?: {
+    projectFilesystemPath?: string | null;
+    isLocalRuntime?: boolean;
+  },
+): { uuid: string; path: string } | null {
+  const cleaned = rawPath.trim();
+  if (!cleaned) return null;
+
+  const isLocal = Boolean(options?.isLocalRuntime);
+  const projectFs = (options?.projectFilesystemPath || "").trim().replace(/\/+$/, "");
+
+  if (isLocal) {
+    const isAbsolute = cleaned.startsWith("/") || /^[A-Za-z]:[\\/]/.test(cleaned);
+    const fullPath = isAbsolute || !projectFs ? cleaned : `${projectFs}/${cleaned.replace(/^\/+/, "")}`;
+    return { uuid: `local:${fullPath}`, path: fullPath };
+  }
+
+  if (cleaned === "/workspace") return null;
+  if (cleaned.startsWith("/workspace/")) {
+    const rel = cleaned.slice("/workspace/".length).replace(/^\/+/, "");
+    return rel ? { uuid: rel, path: rel } : null;
+  }
+
+  if (!cleaned.startsWith("/")) {
+    const stripped = cleaned.replace(/^\.\//, "").replace(/^\/+/, "");
+    if (!stripped) return null;
+    if (projectFs.startsWith("/workspace/")) {
+      const projRel = projectFs.slice("/workspace/".length).replace(/^\/+|\/+$/g, "");
+      if (projRel && stripped !== projRel && !stripped.startsWith(`${projRel}/`)) {
+        const joined = `${projRel}/${stripped}`;
+        return { uuid: joined, path: joined };
+      }
+    }
+    return { uuid: stripped, path: stripped };
+  }
+
+  return null;
+}
+
 const toolLabel = (
   t: TFunction<"chat">,
   tool: StreamToolCall,
@@ -289,7 +355,7 @@ const toolLabel = (
   const lower = tool.name.toLowerCase();
   if (isShellExecTool(lower)) return t("execution.shell");
   if (lower === "view_image") return t("execution.viewImage");
-  if (/file_read|read_file|view_file|cat/.test(lower)) return t("execution.read");
+  if (isReadTool(lower) || lower === "cat") return t("execution.read");
   if (/glob|grep|find|search/.test(lower)) return t("execution.search");
   if (isEditTool(lower)) return t("execution.edit");
   if (tool.title) return tool.title;
@@ -300,7 +366,7 @@ type ActivityItem =
   | { kind: "thinking"; segment: StreamSegment }
   | { kind: "tool"; tool: StreamToolCall };
 
-function buildActivityItems(segments: StreamSegment[], hideEditTools: boolean): ActivityItem[] {
+function buildActivityItems(segments: StreamSegment[]): ActivityItem[] {
   const items: ActivityItem[] = [];
   const toolIndices = new Map<string, number>();
   for (const segment of segments) {
@@ -311,7 +377,6 @@ function buildActivityItems(segments: StreamSegment[], hideEditTools: boolean): 
     const tools = segment.tools || (segment.tool ? [segment.tool] : []);
     for (const tool of tools) {
       if (!tool?.name?.trim()) continue;
-      if (hideEditTools && isEditTool(tool.name)) continue;
       const existingIndex = toolIndices.get(tool.id);
       if (existingIndex != null) {
         const existing = items[existingIndex];
@@ -344,6 +409,8 @@ function ActivityRow({
   expandable,
   open,
   onToggle,
+  onClick,
+  trailingIcon,
   children,
 }: {
   label: string;
@@ -356,17 +423,20 @@ function ActivityRow({
   expandable?: boolean;
   open?: boolean;
   onToggle?: () => void;
+  onClick?: () => void;
+  trailingIcon?: ReactNode;
   children?: ReactNode;
 }) {
+  const interactive = Boolean(expandable || onClick);
   return (
     <div className="min-w-0">
       <button
         type="button"
-        onClick={expandable ? onToggle : undefined}
+        onClick={onClick ?? (expandable ? onToggle : undefined)}
         aria-expanded={expandable ? Boolean(open) : undefined}
         className={cn(
           "group flex w-full min-w-0 items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors",
-          expandable ? "cursor-pointer hover:bg-muted/40" : "cursor-default",
+          interactive ? "cursor-pointer hover:bg-muted/40" : "cursor-default",
         )}
       >
         <span className={cn("mt-0.5 shrink-0", error ? "text-red-400" : "text-muted-foreground")}>{icon}</span>
@@ -387,13 +457,15 @@ function ActivityRow({
             </span>
           )}
         </span>
-        {expandable && (
+        {expandable ? (
           <LuChevronDown
             className={cn(
               "mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none",
               open && "rotate-180",
             )}
           />
+        ) : (
+          trailingIcon
         )}
       </button>
       {expandable && (
@@ -503,15 +575,39 @@ const formatToolOutput = (tool: StreamToolCall): string => {
 const isUnifiedDiffText = (text: string): boolean =>
   text.startsWith("--- ") || text.startsWith("@@ ") || text.startsWith("diff ");
 
-const ToolActivity = memo(function ToolActivity({ tool }: { tool: StreamToolCall }) {
+const ToolActivity = memo(function ToolActivity({ tool, fileDiff }: { tool: StreamToolCall; fileDiff?: FileDiffData }) {
   const { t } = useTranslation("chat");
   const [open, setOpen] = useState(false);
   const error = tool.status === "error";
   const detail = tool.primaryArg || getPrimaryArgument(tool.arguments);
   const isMedia = tool.name === "view_image" || tool.name === "desktop";
-  const output = useMemo(() => (isMedia ? "" : formatToolOutput(tool)), [isMedia, tool]);
-  const diffInfo = useMemo(() => (isEditTool(tool.name) ? extractToolDiff(tool) : null), [tool]);
-  const hasDetails = Boolean(diffInfo?.rawDiff || (!isMedia && output.trim()));
+  const isRead = isReadTool(tool.name);
+  const readPath = useMemo(() => (isRead ? extractReadFilePath(tool.arguments) : ""), [isRead, tool.arguments]);
+  const resolveReadTarget = () => {
+    if (!isRead || error || !readPath) return null;
+    const desktopBridge = getDesktopBridge();
+    const activeLocalTarget = getActiveLocalAgentTarget();
+    const isLocal = Boolean(
+      desktopBridge?.localFs &&
+        (activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder"),
+    );
+    const projectFs = isLocal
+      ? activeLocalTarget?.folderPath || ""
+      : useSandboxProjectsStore.getState().currentSandbox?.filesystem_path || "";
+    return resolveWorkspaceFileTarget(readPath, {
+      projectFilesystemPath: projectFs,
+      isLocalRuntime: isLocal,
+    });
+  };
+  const canOpenReadFile = Boolean(resolveReadTarget());
+  const handleOpenReadFile = () => {
+    const target = resolveReadTarget();
+    if (!target) return;
+    useWorkspaceTabsStore.getState().openFileTab(target, undefined, undefined, { preview: true });
+  };
+  const output = useMemo(() => (isMedia || canOpenReadFile ? "" : formatToolOutput(tool)), [isMedia, canOpenReadFile, tool]);
+  const diffInfo = useMemo(() => (isEditTool(tool.name) ? extractToolDiff(tool, fileDiff) : null), [tool, fileDiff]);
+  const hasDetails = Boolean(!canOpenReadFile && (diffInfo?.rawDiff || (!isMedia && output.trim())));
   const isDiff = !diffInfo?.rawDiff && hasDetails && isUnifiedDiffText(output);
   return (
     <ActivityRow
@@ -525,6 +621,12 @@ const ToolActivity = memo(function ToolActivity({ tool }: { tool: StreamToolCall
       expandable={hasDetails}
       open={open}
       onToggle={() => setOpen((value) => !value)}
+      onClick={canOpenReadFile ? handleOpenReadFile : undefined}
+      trailingIcon={
+        canOpenReadFile ? (
+          <LuExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground/70 opacity-60 transition-opacity group-hover:opacity-100" />
+        ) : undefined
+      }
     >
       {diffInfo?.rawDiff ? (
         <div className="space-y-2">
@@ -580,7 +682,7 @@ const ExecutionBlock = memo(function ExecutionBlock({ segments, status, isRunnin
   const userToggled = useRef(false);
   const detailsId = useId();
   const summary = useMemo(() => summarizeExecution(segments), [segments]);
-  const activity = useMemo(() => buildActivityItems(segments, Boolean(fileDiff?.files?.length)), [segments, fileDiff]);
+  const activity = useMemo(() => buildActivityItems(segments), [segments]);
   const mediaItems = useMemo(() => summary.tools.flatMap(tool => {
     if (tool.name === "view_image" || tool.name === "desktop") return [];
     const item = extractMediaItem(tool);
@@ -663,7 +765,7 @@ const ExecutionBlock = memo(function ExecutionBlock({ segments, status, isRunnin
             ) : isShellExecTool(item.tool.name) ? (
               <ShellActivity key={item.tool.id} tool={item.tool} />
             ) : (
-              <ToolActivity key={item.tool.id} tool={item.tool} />
+              <ToolActivity key={item.tool.id} tool={item.tool} fileDiff={fileDiff} />
             ),
           )}
         </div>
