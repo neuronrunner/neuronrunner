@@ -670,6 +670,20 @@
       "failed": "{{total}} kontrolden {{failed}} tanesi başarısız",
       "pending": "{{total}} kontrolden {{pending}} tanesi çalışıyor",
       "passed": "{{total}} kontrolün tümü geçti"
+    },
+    "summaryCard": {
+      "openPr": "Aç",
+      "refresh": "PR durumunu yenile",
+      "conflicts": "Çakışma var",
+      "filesChanged": "{{count}} dosya",
+      "commits": "{{count}} commit",
+      "checksPassed": "{{passed}}/{{total}} kontrol geçti",
+      "checksFailed": "{{failed}}/{{total}} kontrol başarısız",
+      "checksRunning": "{{pending}}/{{total}} kontrol çalışıyor",
+      "checksPassedAndRunning": "{{passed}} geçti · {{pending}} çalışıyor",
+      "checksNeutral": "{{total}} kontrol tamamlandı",
+      "showAllChecks": "Detaylar",
+      "hideChecks": "Gizle"
     }
   },
   "githubAccount": {

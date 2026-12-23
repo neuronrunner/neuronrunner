@@ -618,6 +618,20 @@
       "failed": "{{total}} 件中 {{failed}} 件のチェックが失敗",
       "pending": "{{total}} 件中 {{pending}} 件のチェックが実行中",
       "passed": "{{total}} 件すべてのチェックが成功"
+    },
+    "summaryCard": {
+      "openPr": "開く",
+      "refresh": "PR ステータスを更新",
+      "conflicts": "競合あり",
+      "filesChanged": "{{count}} ファイル",
+      "commits": "{{count}} コミット",
+      "checksPassed": "{{passed}}/{{total}} チェック成功",
+      "checksFailed": "{{failed}}/{{total}} チェック失敗",
+      "checksRunning": "{{pending}}/{{total}} チェック実行中",
+      "checksPassedAndRunning": "{{passed}} 成功 · {{pending}} 実行中",
+      "checksNeutral": "{{total}} チェック完了",
+      "showAllChecks": "詳細",
+      "hideChecks": "閉じる"
     }
   },
   "githubAccount": {

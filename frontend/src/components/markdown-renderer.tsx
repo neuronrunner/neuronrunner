@@ -1,14 +1,19 @@
 "use client";
 
-import React, { memo, useState } from "react";
+import React, { memo, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useInRouterContext, useNavigate } from "react-router-dom";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { LuCopy, LuCheck } from "react-icons/lu";
+import { LuCopy, LuCheck, LuGitPullRequest } from "react-icons/lu";
 import { cn } from "@/lib/utils";
 import MarkdownImage from "@/components/markdown-image";
 import { groupMarkdownImages } from "@/lib/markdown-images";
+import { readListCache } from "@/lib/list-cache";
+import { parsePullRequestUrl, shouldRewriteGitHubPrLink, extractPullRequestLinksFromMarkdown } from "@/lib/pr-links";
+import useSandboxProjectsStore from "@/stores/sandbox-projects";
 import InteractiveChoiceCard from "@/components/chat/interactive-choice-card";
+import { PullRequestSummaryList } from "@/components/chat/pr-summary-card";
 
 const KNOWN_LANGS = new Set([
   "tsx", "ts", "js", "scss", "html", "bash", "json", "python", "go", "rust",
@@ -83,6 +88,48 @@ const MDCodeBlock = ({ children, lang }: { children: string; lang?: string }) =>
   );
 };
 
+const PR_LINK_CHIP_CLASS =
+  "inline-flex items-center gap-1.5 px-2 py-0.5 mx-0.5 my-0.5 rounded-full border border-border bg-muted/40 hover:bg-muted text-xs sm:text-sm font-medium text-foreground transition-all hover:-translate-y-0.5 shadow-sm";
+
+function RouterPrLink({ href, children }: { href: string; children: React.ReactNode }) {
+  const navigate = useNavigate();
+  return (
+    <a
+      href={href}
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+          return;
+        }
+        event.preventDefault();
+        navigate(href);
+      }}
+      className={PR_LINK_CHIP_CLASS}
+    >
+      <LuGitPullRequest className="w-3.5 h-3.5 shrink-0 text-primary" />
+      <span>{children}</span>
+    </a>
+  );
+}
+
+function InternalPrLink({ href, children }: { href: string; children: React.ReactNode }) {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return <RouterPrLink href={href}>{children}</RouterPrLink>;
+  }
+  return (
+    <a href={href} className={PR_LINK_CHIP_CLASS}>
+      <LuGitPullRequest className="w-3.5 h-3.5 shrink-0 text-primary" />
+      <span>{children}</span>
+    </a>
+  );
+}
+
+function plainLinkText(node: React.ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(plainLinkText).join("");
+  return "";
+}
+
 const MarkdownRenderer = memo(function MarkdownRenderer({
   markdown,
   style,
@@ -92,6 +139,43 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
   style?: React.CSSProperties;
   className?: string;
 }) {
+  const sandboxes = useSandboxProjectsStore((state) => state.sandboxes);
+  const currentSandbox = useSandboxProjectsStore((state) => state.currentSandbox);
+  const workspaceSandboxUuid = useSandboxProjectsStore((state) => state.workspaceSandbox?.uuid);
+
+  const workspaceRepoSlugs = useMemo(() => {
+    const slugs = new Set<string>();
+    const add = (value?: string | null) => {
+      const clean = (value || "").trim();
+      if (clean) slugs.add(clean);
+    };
+    for (const sb of sandboxes) {
+      add(sb.repo_full_name);
+      add(sb.repo_url);
+    }
+    if (currentSandbox) {
+      add(currentSandbox.repo_full_name);
+      add(currentSandbox.repo_url);
+    }
+    if (workspaceSandboxUuid) {
+      const cached = readListCache<Array<{ github_repository?: string | null; remote_url?: string | null }>>(
+        `repositories:${workspaceSandboxUuid}`
+      );
+      if (Array.isArray(cached)) {
+        for (const repo of cached) {
+          add(repo.github_repository);
+          add(repo.remote_url);
+        }
+      }
+    }
+    return Array.from(slugs);
+  }, [sandboxes, currentSandbox, workspaceSandboxUuid]);
+
+  const referencedPrs = useMemo(
+    () => extractPullRequestLinksFromMarkdown(markdown, workspaceRepoSlugs),
+    [markdown, workspaceRepoSlugs]
+  );
+
   return (
     <div style={style} className={cn("w-full min-w-0 overflow-hidden leading-relaxed text-foreground", className)}>
       <ReactMarkdown
@@ -152,6 +236,25 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
             if (!url) {
               return <span>{children}</span>;
             }
+
+            const prLink = parsePullRequestUrl(url);
+            const isInAppPrLink = Boolean(
+              prLink &&
+                (!prLink.isGitHubUrl ||
+                  (prLink.repo && shouldRewriteGitHubPrLink(prLink.repo, workspaceRepoSlugs)))
+            );
+            if (isInAppPrLink && prLink) {
+              const rawText = plainLinkText(children).trim();
+              const isRawGitHubText = prLink.isGitHubUrl && /^https?:\/\/(?:www\.)?github\.com\//i.test(rawText);
+              const repoShort = prLink.repo?.split("/")[1];
+              const label = isRawGitHubText
+                ? repoShort
+                  ? `${repoShort} #${prLink.prNumber}`
+                  : `PR #${prLink.prNumber}`
+                : children;
+              return <InternalPrLink href={prLink.internalPath}>{label}</InternalPrLink>;
+            }
+
             if (node?.children.some(child => child.type === "element" && child.tagName === "img")) {
               return <a href={url} target={isExternal ? "_blank" : undefined} rel={isExternal ? "noopener noreferrer" : undefined} className="block min-w-0">{children}</a>;
             }
@@ -218,6 +321,7 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
       >
         {markdown}
       </ReactMarkdown>
+      {referencedPrs.length > 0 && <PullRequestSummaryList links={referencedPrs} />}
     </div>
   );
 });

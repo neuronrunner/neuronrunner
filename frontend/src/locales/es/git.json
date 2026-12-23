@@ -618,6 +618,20 @@
       "failed": "{{failed}} de {{total}} comprobaciones fallaron",
       "pending": "{{pending}} de {{total}} comprobaciones en curso",
       "passed": "Las {{total}} comprobaciones pasaron"
+    },
+    "summaryCard": {
+      "openPr": "Abrir",
+      "refresh": "Actualizar estado del PR",
+      "conflicts": "Conflictos",
+      "filesChanged": "{{count}} archivos",
+      "commits": "{{count}} commits",
+      "checksPassed": "{{passed}}/{{total}} verificaciones aprobadas",
+      "checksFailed": "{{failed}}/{{total}} verificaciones fallidas",
+      "checksRunning": "{{pending}}/{{total}} verificaciones en ejecución",
+      "checksPassedAndRunning": "{{passed}} aprobadas · {{pending}} en ejecución",
+      "checksNeutral": "{{total}} verificaciones completadas",
+      "showAllChecks": "Detalles",
+      "hideChecks": "Ocultar"
     }
   },
   "githubAccount": {

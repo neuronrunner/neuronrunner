@@ -2,6 +2,7 @@
 from authentication.github_connection import get_github_connection
 import logging
 import os
+import re
 import subprocess
 from urllib.parse import quote, urlsplit
 
@@ -469,10 +470,21 @@ class RepositoryUnstageView(RepositoryWriteView):
 # The list page alone fires several of these at once, so remember the answer briefly.
 _GITHUB_REPO_CACHE_KEY = "sandbox:github-repo:{project}:{path}"
 _GITHUB_REPO_CACHE_SECONDS = 120
+_GITHUB_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
 def _get_github_repo_context(user, sandbox_uuid, request):
     project = _get_accessible_project(user, sandbox_uuid)
+    if request.method == "GET":
+        explicit_repo = (request.query_params.get("repo") or "").strip()
+        if explicit_repo:
+            if not _GITHUB_REPO_SLUG_RE.fullmatch(explicit_repo) or ".." in explicit_repo:
+                return None, None, Response({"error": "Invalid GitHub repository slug."}, status=400)
+            token = _get_user_github_token(user)
+            headers = {"Accept": "application/vnd.github+json"}
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            return explicit_repo, headers, None
     req_path = request.query_params.get("path")
     if not req_path and hasattr(request, "data") and isinstance(request.data, dict):
         req_path = request.data.get("path")
@@ -1818,6 +1830,48 @@ class RepositoryPullRequestChecksView(APIView):
                             "completed_at": r.get("completed_at"),
                             "summary": out.get("summary") or out.get("title") or "",
                         })
+
+            # Also merge legacy commit statuses (e.g. Vercel, Netlify, CircleCI, Buildkite)
+            try:
+                status_res = requests.get(
+                    f"https://api.github.com/repos/{repo}/commits/{head_sha}/status",
+                    headers=headers,
+                    timeout=10,
+                    allow_redirects=False,
+                )
+                if status_res.status_code == 200:
+                    status_payload = status_res.json()
+                    raw_statuses = status_payload.get("statuses", []) if isinstance(status_payload, dict) else []
+                    existing_names = {c["name"].strip().lower() for c in checks if isinstance(c.get("name"), str)}
+                    for st in raw_statuses:
+                        if not isinstance(st, dict):
+                            continue
+                        ctx = str(st.get("context") or "").strip()
+                        if not ctx or ctx.lower() in existing_names:
+                            continue
+                        existing_names.add(ctx.lower())
+                        state = str(st.get("state") or "").strip().lower()
+                        if state == "pending":
+                            norm_status, norm_conclusion = "in_progress", None
+                        elif state == "success":
+                            norm_status, norm_conclusion = "completed", "success"
+                        elif state in ("failure", "error"):
+                            norm_status, norm_conclusion = "completed", "failure"
+                        else:
+                            norm_status, norm_conclusion = "completed", None
+                        checks.append({
+                            "id": st.get("id"),
+                            "name": ctx,
+                            "status": norm_status,
+                            "conclusion": norm_conclusion,
+                            "url": st.get("target_url") or "",
+                            "started_at": st.get("created_at"),
+                            "completed_at": st.get("updated_at") if norm_status == "completed" else None,
+                            "summary": st.get("description") or "",
+                        })
+            except (requests.RequestException, ValueError, TypeError):
+                logger.debug("Commit statuses lookup failed for %s@%s", repo, head_sha, exc_info=True)
+
             return Response({
                 "repository": repo,
                 "pull_number": pull_number,

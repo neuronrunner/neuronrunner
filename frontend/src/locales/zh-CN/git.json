@@ -618,6 +618,20 @@
       "failed": "{{total}} 项检查中有 {{failed}} 项失败",
       "pending": "{{total}} 项检查中有 {{pending}} 项运行中",
       "passed": "全部 {{total}} 项检查通过"
+    },
+    "summaryCard": {
+      "openPr": "打开",
+      "refresh": "刷新 PR 状态",
+      "conflicts": "存在冲突",
+      "filesChanged": "{{count}} 个文件",
+      "commits": "{{count}} 次提交",
+      "checksPassed": "{{passed}}/{{total}} 项检查通过",
+      "checksFailed": "{{failed}}/{{total}} 项检查失败",
+      "checksRunning": "{{pending}}/{{total}} 项检查运行中",
+      "checksPassedAndRunning": "{{passed}} 项通过 · {{pending}} 项运行中",
+      "checksNeutral": "{{total}} 项检查已完成",
+      "showAllChecks": "详情",
+      "hideChecks": "收起"
     }
   },
   "githubAccount": {

@@ -184,3 +184,5 @@ class ByosMcpBridgeTests(TestCase):
         self.assertNotIn("memory_search", without_mem)
         self.assertIn("note_add", without_mem)
         self.assertIn("<saved_context>", without_mem)
+        self.assertIn("/pull-requests?repo=", with_mem)
+        self.assertIn("/pull-requests?repo=", without_mem)

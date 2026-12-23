@@ -66,6 +66,8 @@ export function buildIssueAgentPrompt(
     "- Commit your work with clear messages and push the branch when it is ready.",
     `- Report progress with the issue tools: add a comment to issue #${issue.number} summarising what you did, ` +
       `and when the change is ready set its status to "in_review" with the branch and pull request URL.`,
+    "- When referencing an opened pull request for a workspace repository in your chat reply, link to NeuronRunner's Pull Requests page " +
+      "(`/pull-requests?repo=<owner>/<repo>&pr=<number>`) instead of github.com.",
     "- If you are blocked or need a decision, comment on the issue and ask instead of guessing."
   );
   return lines.join("\n");

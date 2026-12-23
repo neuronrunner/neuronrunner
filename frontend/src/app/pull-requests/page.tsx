@@ -103,6 +103,7 @@ import { useCloseRightPanelOnMount } from "@/hooks/use-close-right-panel";
 import { useLoadMoreOnScroll } from "@/hooks/use-load-more-on-scroll";
 import { usePullRequestStatuses } from "@/hooks/use-pull-request-statuses";
 import { readListCache, writeListCache } from "@/lib/list-cache";
+import { repoMatchesSlug } from "@/lib/pr-links";
 import useWorkspaceTabsStore from "@/stores/workspace-tabs";
 import { cn } from "@/lib/utils";
 
@@ -137,10 +138,26 @@ export default function PullRequestsPage() {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const urlState = searchParams.get("state");
+  const urlRepoParam = searchParams.get("repo")?.trim() || null;
   const urlFilter: "open" | "closed" = urlState === "closed" ? "closed" : "open";
   const urlPrParam = searchParams.get("pr");
   const parsedUrlPr = urlPrParam ? Number.parseInt(urlPrParam, 10) : NaN;
   const targetPrNumber = Number.isFinite(parsedUrlPr) && parsedUrlPr > 0 ? parsedUrlPr : null;
+
+  const requestedRepo = useMemo(
+    () => (urlRepoParam ? browser.repositories.find((r) => repoMatchesSlug(r, urlRepoParam)) ?? null : null),
+    [urlRepoParam, browser.repositories]
+  );
+  const repoMismatch = Boolean(
+    urlRepoParam && (!browser.repository || !repoMatchesSlug(browser.repository, urlRepoParam))
+  );
+  const repoSyncPending = Boolean(requestedRepo && browser.repository?.path !== requestedRepo.path);
+
+  useEffect(() => {
+    if (requestedRepo && browser.repository?.path !== requestedRepo.path) {
+      browser.selectRepository(requestedRepo.path);
+    }
+  }, [requestedRepo, browser.repository?.path, browser.selectRepository]);
 
   const [filter, setFilter] = useState<"open" | "closed">(urlFilter);
   const [draftFilter, setDraftFilter] = useState<"all" | "ready" | "draft">("all");
@@ -220,13 +237,16 @@ export default function PullRequestsPage() {
         next.set("state", filter);
       }
       if (pull) {
+        if (browser.repository?.github_repository) {
+          next.set("repo", browser.repository.github_repository);
+        }
         next.set("pr", String(pull.number));
       } else {
         next.delete("pr");
       }
       setSearchParams(next, { replace: false });
     },
-    [filter, searchParams, setSearchParams]
+    [filter, searchParams, setSearchParams, browser.repository?.github_repository]
   );
 
   useEffect(() => {
@@ -253,8 +273,13 @@ export default function PullRequestsPage() {
       : null;
     if (currentRepoId !== null) {
       if (prevRepoRef.current !== null && prevRepoRef.current !== currentRepoId) {
+        const matchesDeepLinkRepo = Boolean(
+          urlRepoParam && browser.repository && repoMatchesSlug(browser.repository, urlRepoParam)
+        );
+        // Always clear previously selected PR on repo switch so a same-numbered PR
+        // from the previous repository can never stay stuck on screen.
         setSelected(null);
-        if (searchParams.get("pr")) {
+        if (!matchesDeepLinkRepo && searchParams.get("pr")) {
           const next = new URLSearchParams(searchParams);
           next.delete("pr");
           setSearchParams(next, { replace: true });
@@ -322,6 +347,31 @@ export default function PullRequestsPage() {
 
   useEffect(() => {
     if (!targetPrNumber) return;
+
+    if (repoMismatch) {
+      // Wait for repository list / selection to resolve — never fetch from the wrong repo.
+      if (browser.isLoading || repoSyncPending) return;
+      // Fallback: repository isn't in browser.repositories (e.g. sibling/submodule repo);
+      // load PR detail directly via backend's ?repo=<owner>/<repo> read support.
+      if (!requestedRepo && urlRepoParam && browser.uuid) {
+        const controller = new AbortController();
+        repositoryRequest<PullRequestDetailResponse>(
+          browser.uuid,
+          `github/pull-requests/${targetPrNumber}`,
+          { repo: urlRepoParam },
+          controller.signal
+        )
+          .then((res) => {
+            if (!controller.signal.aborted && res.pull_request) {
+              setSelected(res.pull_request);
+            }
+          })
+          .catch(() => {});
+        return () => controller.abort();
+      }
+      return;
+    }
+
     if (selected?.number === targetPrNumber) return;
 
     const fromList = pulls.find((item) => item.number === targetPrNumber);
@@ -347,6 +397,11 @@ export default function PullRequestsPage() {
     return () => controller.abort();
   }, [
     targetPrNumber,
+    repoMismatch,
+    repoSyncPending,
+    browser.isLoading,
+    requestedRepo,
+    urlRepoParam,
     selected?.number,
     pulls,
     browser.uuid,
@@ -453,7 +508,13 @@ export default function PullRequestsPage() {
   const changeRepository = (nextPath: string) => {
     browser.selectRepository(nextPath);
     setQuery("");
-    selectPull(null);
+    setSelected(null);
+    if (searchParams.get("pr") || searchParams.get("repo")) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("pr");
+      next.delete("repo");
+      setSearchParams(next, { replace: false });
+    }
   };
 
   const openTool = (tool: "files" | "git") => {

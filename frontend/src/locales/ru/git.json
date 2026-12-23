@@ -618,6 +618,20 @@
       "failed": "Не пройдено проверок: {{failed}} из {{total}}",
       "pending": "Выполняется проверок: {{pending}} из {{total}}",
       "passed": "Все проверки пройдены ({{total}})"
+    },
+    "summaryCard": {
+      "openPr": "Открыть",
+      "refresh": "Обновить статус PR",
+      "conflicts": "Конфликты",
+      "filesChanged": "{{count}} файлов",
+      "commits": "{{count}} коммитов",
+      "checksPassed": "{{passed}}/{{total}} проверок пройдено",
+      "checksFailed": "{{failed}}/{{total}} проверок не пройдено",
+      "checksRunning": "{{pending}}/{{total}} проверок выполняется",
+      "checksPassedAndRunning": "{{passed}} пройдено · {{pending}} выполняется",
+      "checksNeutral": "{{total}} проверок завершено",
+      "showAllChecks": "Подробнее",
+      "hideChecks": "Скрыть"
     }
   },
   "githubAccount": {
