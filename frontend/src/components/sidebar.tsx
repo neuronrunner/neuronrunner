@@ -9,16 +9,8 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
-import { toaster } from "@/components/ui/toaster";
 import {
   LuX,
   LuTrash2,
@@ -27,10 +19,7 @@ import {
   LuPanelLeftClose,
   LuPlus,
   LuEllipsis,
-  LuBox,
   LuChevronRight,
-  LuFolderPlus,
-  LuFolderMinus,
   LuFolderCode,
   LuCircleDot,
   LuGitPullRequest,
@@ -96,9 +85,6 @@ interface SidebarItemProps {
   onCancelEdit: () => void;
   onDelete: (e: React.MouseEvent, uuid: string) => void;
   onNavigate: (uuid: string) => void;
-  onAddToProject?: (e: React.MouseEvent, uuid: string) => void;
-  onRemoveFromProject?: (e: React.MouseEvent, uuid: string) => void;
-  isInsideProject?: boolean;
   className?: string;
 }
 
@@ -114,9 +100,6 @@ const SidebarItem = memo(({
   onCancelEdit,
   onDelete,
   onNavigate,
-  onAddToProject,
-  onRemoveFromProject,
-  isInsideProject,
   className,
 }: SidebarItemProps) => {
   const { t } = useTranslation("chat");
@@ -178,7 +161,7 @@ const SidebarItem = memo(({
             </span>
           )}
 
-          {!isGenerating && (
+          {!isGenerating && conversation.can_edit !== false && (
             <div className="opacity-0 group-hover/item:opacity-100 transition-opacity mr-1 shrink-0">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -191,48 +174,28 @@ const SidebarItem = memo(({
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  {onAddToProject && (
-                    <DropdownMenuItem
-                      onClick={(e) => onAddToProject(e as unknown as React.MouseEvent, conversation.uuid)}
-                    >
-                      <LuFolderPlus className="h-4 w-4 mr-2" />
-                      {t("sidebar.addToProject")}
-                    </DropdownMenuItem>
-                  )}
-                  {isInsideProject && onRemoveFromProject && (
-                    <DropdownMenuItem
-                      onClick={(e) => onRemoveFromProject(e as unknown as React.MouseEvent, conversation.uuid)}
-                    >
-                      <LuFolderMinus className="h-4 w-4 mr-2" />
-                      {t("sidebar.removeFromProject")}
-                    </DropdownMenuItem>
-                  )}
-                  {conversation.can_edit !== false && (
-                    <>
-                      <DropdownMenuItem
-                        onClick={(e) =>
-                          onStartEdit(
-                            e as unknown as React.MouseEvent,
-                            conversation.uuid,
-                            conversation.title
-                          )
-                        }
-                      >
-                        <LuPencil className="h-4 w-4 mr-2" />
-                        {t("sidebar.rename")}
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onClick={(e) =>
-                          onDelete(e as unknown as React.MouseEvent, conversation.uuid)
-                        }
-                        className="text-red-500 focus:text-red-500"
-                      >
-                        <LuTrash2 className="h-4 w-4 mr-2" />
-                        {t("sidebar.delete")}
-                      </DropdownMenuItem>
-                    </>
-                  )}
+                  <DropdownMenuItem
+                    onClick={(e) =>
+                      onStartEdit(
+                        e as unknown as React.MouseEvent,
+                        conversation.uuid,
+                        conversation.title
+                      )
+                    }
+                  >
+                    <LuPencil className="h-4 w-4 mr-2" />
+                    {t("sidebar.rename")}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onClick={(e) =>
+                      onDelete(e as unknown as React.MouseEvent, conversation.uuid)
+                    }
+                    className="text-red-500 focus:text-red-500"
+                  >
+                    <LuTrash2 className="h-4 w-4 mr-2" />
+                    {t("sidebar.delete")}
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
@@ -343,7 +306,6 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
     sandboxConversations,
     ensureSandboxes,
     pickSandbox,
-    linkConversationToSandbox,
     updateSandbox,
     setCreateProjectDialogOpen,
   } = useSandboxProjectsStore();
@@ -381,10 +343,8 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
-  const [isAddToProjectOpen, setIsAddToProjectOpen] = useState(false);
   const [removeProjectTarget, setRemoveProjectTarget] = useState<IProject | null>(null);
   const [editProjectTarget, setEditProjectTarget] = useState<IProject | null>(null);
-  const [selectedConvIdForProject, setSelectedConvIdForProject] = useState<string | null>(null);
   const lastExpandedConvRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -438,8 +398,11 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
     return localProjects.filter((lp) => !envPaths.has(lp.path));
   }, [localProjects, localEnvProjects]);
 
+  const isLocalDockerActive = activeLocalTarget?.kind === "docker";
   const isLocalComputerActive =
-    activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder";
+    activeLocalTarget?.kind === "local" ||
+    activeLocalTarget?.kind === "folder" ||
+    isLocalDockerActive;
 
   const nonTerminatedRuntimes = useMemo(
     () => (runtimes || []).filter((r) => r.status !== "terminated"),
@@ -473,7 +436,6 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
 
   const visibleProjects = useMemo(() => {
     if (isLocalComputerActive) return localEnvProjects;
-    if (activeLocalTarget) return [];
     if (frontendExtension.edition !== "cloud") return cloudWorkspaceProjects;
     if (showAllMachines || !activeRuntimeUuid) return cloudWorkspaceProjects;
     return cloudWorkspaceProjects.filter((project) => {
@@ -483,7 +445,6 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
   }, [
     isLocalComputerActive,
     localEnvProjects,
-    activeLocalTarget,
     cloudWorkspaceProjects,
     showAllMachines,
     activeRuntimeUuid,
@@ -640,11 +601,18 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
   const handleProjectHeaderClick = useCallback(async (project: IProject) => {
     if (project.runtime_kind === "local") {
       useSandboxProjectsStore.setState({ currentSandbox: project });
-      setActiveLocalAgentTarget({
-        kind: "local",
-        label: "This Computer",
-        folderPath: project.filesystem_path,
-      });
+      if (isLocalDockerActive && activeLocalTarget?.kind === "docker") {
+        setActiveLocalAgentTarget({
+          ...activeLocalTarget,
+          folderPath: project.filesystem_path,
+        });
+      } else {
+        setActiveLocalAgentTarget({
+          kind: "local",
+          label: "This Computer",
+          folderPath: project.filesystem_path,
+        });
+      }
       void fetchConversations(false, project.uuid);
       router.push(`/projects/${project.slug}`);
       closeSidebarOnMobile();
@@ -654,48 +622,7 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
     await fetchConversations(false, project.uuid);
     router.push(`/projects/${project.slug}`);
     closeSidebarOnMobile();
-  }, [pickSandbox, fetchConversations, router, closeSidebarOnMobile]);
-
-  const handleOpenAddToProject = useCallback((convUuid: string) => {
-    setSelectedConvIdForProject(convUuid);
-    setIsAddToProjectOpen(true);
-  }, []);
-
-  const handleConfirmAddToProject = useCallback(async (projectUuid: string) => {
-    if (!selectedConvIdForProject) return;
-    linkConversationToSandbox(projectUuid, selectedConvIdForProject);
-    await updateSandbox(projectUuid, { conversation: selectedConvIdForProject });
-    await fetchConversations(false, projectUuid);
-    if (workspaceSandbox) await fetchGeneralConversations(false, workspaceSandbox.uuid);
-    const targetProject = sandboxes.find((s) => s.uuid === projectUuid);
-    toaster.create({
-      title: t("sidebar.addedToProjectTitle"),
-      description: t("sidebar.addedToProjectDescription", { name: targetProject?.display_name || t("sidebar.defaultProjectName") }),
-      type: "success",
-    });
-    setIsAddToProjectOpen(false);
-    setSelectedConvIdForProject(null);
-  }, [selectedConvIdForProject, linkConversationToSandbox, updateSandbox, sandboxes, fetchConversations, fetchGeneralConversations, workspaceSandbox, t]);
-
-  const handleRemoveFromProject = useCallback(async (convUuid: string, projectUuid: string) => {
-    const store = useSandboxProjectsStore.getState();
-    const currentList = store.sandboxConversations[projectUuid] || [];
-    const updated = currentList.filter((id) => id !== convUuid);
-    useSandboxProjectsStore.setState({
-      sandboxConversations: {
-        ...store.sandboxConversations,
-        [projectUuid]: updated,
-      },
-    });
-    await store.updateSandbox(projectUuid, { remove_conversation: convUuid });
-    await fetchConversations(false, projectUuid);
-    if (store.workspaceSandbox) await fetchGeneralConversations(false, store.workspaceSandbox.uuid);
-    toaster.create({
-      title: t("sidebar.removedFromProjectTitle"),
-      description: t("sidebar.removedFromProjectDescription"),
-      type: "info",
-    });
-  }, [fetchConversations, fetchGeneralConversations, t]);
+  }, [isLocalDockerActive, activeLocalTarget, pickSandbox, fetchConversations, router, closeSidebarOnMobile]);
 
   const projectConversationMap = useMemo(() => {
     const map: Record<string, string[]> = {};
@@ -890,31 +817,7 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                 </div>
               )}
 
-              {activeLocalTarget && !isLocalComputerActive ? (
-                <div className="mt-1 px-1">
-                  <div className="rounded-lg border border-sky-500/30 bg-sky-500/8 px-2.5 py-2 text-xs">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <LuBox className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-                      <span className="truncate font-medium text-foreground">
-                        {activeLocalTarget.label || activeLocalTarget.containerName}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
-                      {activeLocalTarget.workdir || "/workspace"}
-                    </p>
-                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                      <span>Local Docker</span>
-                      <button
-                        type="button"
-                        onClick={() => setActiveLocalAgentTarget(null)}
-                        className="font-medium text-foreground/80 hover:text-foreground underline-offset-2 hover:underline"
-                      >
-                        Disconnect
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ) : isProjectsLoading && visibleProjects.length === 0 && (!isLocalComputerActive || fallbackLocalFolders.length === 0) ? (
+              {isProjectsLoading && visibleProjects.length === 0 && (!isLocalComputerActive || fallbackLocalFolders.length === 0) ? (
                 <div className="flex justify-center items-center h-12">
                   <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
                 </div>
@@ -1047,9 +950,6 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                                 onCancelEdit={handleCancelEdit}
                                 onDelete={handleDelete}
                                 onNavigate={handleNavigate}
-                                isInsideProject
-                                onRemoveFromProject={() => handleRemoveFromProject(c.uuid, p.uuid)}
-                                onAddToProject={() => handleOpenAddToProject(c.uuid)}
                               />
                             ))}
                             {projectConvs.length === 0 && convIds.length === 0 && (
@@ -1070,11 +970,18 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                           key={lp.id}
                           onClick={() => {
                             useSandboxProjectsStore.setState({ currentSandbox: null });
-                            setActiveLocalAgentTarget({
-                              kind: "local",
-                              label: "This Computer",
-                              folderPath: lp.path,
-                            });
+                            if (isLocalDockerActive && activeLocalTarget?.kind === "docker") {
+                              setActiveLocalAgentTarget({
+                                ...activeLocalTarget,
+                                folderPath: lp.path,
+                              });
+                            } else {
+                              setActiveLocalAgentTarget({
+                                kind: "local",
+                                label: "This Computer",
+                                folderPath: lp.path,
+                              });
+                            }
                           }}
                           title={lp.path}
                           className={cn(
@@ -1178,7 +1085,6 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                     onCancelEdit={handleCancelEdit}
                     onDelete={handleDelete}
                     onNavigate={handleNavigate}
-                    onAddToProject={() => handleOpenAddToProject(c.uuid)}
                   />
                 ))}
               </div>
@@ -1238,65 +1144,6 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
           />
         </div>
       </aside>
-
-      <Dialog
-        open={isAddToProjectOpen}
-        onOpenChange={(open) => {
-          setIsAddToProjectOpen(open);
-          if (!open) setSelectedConvIdForProject(null);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("sidebar.addToProjectDialogTitle")}</DialogTitle>
-          </DialogHeader>
-          <div className="py-2">
-            <p className="text-xs text-muted-foreground mb-3">
-              {t("sidebar.addToProjectDialogDescription")}
-            </p>
-            {sandboxes.length === 0 ? (
-              <div className="py-4 text-center">
-                <p className="text-sm text-muted-foreground mb-3">{t("sidebar.noProjectsAvailable")}</p>
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setIsAddToProjectOpen(false);
-                    useWorkspaceTabsStore.getState().openFilesTab();
-                    router.push("/new");
-                    closeSidebarOnMobile();
-                  }}
-                >
-                  {t("sidebar.addProjectPath")}
-                </Button>
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {sandboxes.map((sb) => (
-                  <button
-                    key={sb.uuid}
-                    type="button"
-                    onClick={() => handleConfirmAddToProject(sb.uuid)}
-                    className="flex justify-between items-center p-3 rounded-xl border border-border hover:border-zinc-400 hover:bg-zinc-500/10 transition-colors text-left"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="p-2 rounded-lg bg-zinc-500/15 text-zinc-300">
-                        <LuBox className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-foreground">{sb.display_name}</div>
-                        <div className="text-xs text-muted-foreground font-mono truncate">
-                          {sb.filesystem_path || `/workspace/${sb.slug}`}
-                        </div>
-                      </div>
-                    </div>
-                    <Badge variant="subtle">{t("sidebar.select")}</Badge>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
 
     </>
   );

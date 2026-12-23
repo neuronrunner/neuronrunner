@@ -197,6 +197,20 @@ export interface LocalRuntimeStatus {
   error?: string;
 }
 
+export interface LocalResourceMetrics {
+  ok: boolean;
+  cpuPercent: number;
+  cpuCount: number;
+  memoryUsedBytes: number;
+  memoryTotalBytes: number;
+  memoryPercent: number;
+  diskUsedBytes: number;
+  diskTotalBytes: number;
+  diskPercent: number;
+  source: "host" | "docker";
+  error?: string;
+}
+
 export interface DesktopNotificationPayload {
   title: string;
   body: string;
@@ -439,6 +453,9 @@ export interface DesktopBridgeAPI {
     startContainer: (containerName: string) => Promise<LocalContainerActionResult>;
     stopContainer: (containerName: string) => Promise<LocalContainerActionResult>;
     removeContainer: (containerName: string) => Promise<LocalContainerActionResult>;
+    renameContainer: (containerName: string, newName: string) => Promise<LocalContainerActionResult>;
+    getDesktopUrl: (containerName: string) => Promise<{ ok: boolean; url?: string; error?: string }>;
+    getMetrics: (target?: LocalAgentTarget | null) => Promise<LocalResourceMetrics>;
     pickFolder: () => Promise<{ ok: boolean; path?: string; canceled?: boolean }>;
   };
 
@@ -469,7 +486,14 @@ export interface DesktopBridgeAPI {
   };
 
   localTerminal: {
-    create: (input: { sessionId: string; cwd?: string | null; cols?: number; rows?: number }) => Promise<{ ok: boolean; cwd?: string; error?: string }>;
+    create: (input: {
+      sessionId: string;
+      cwd?: string | null;
+      containerName?: string | null;
+      workdir?: string | null;
+      cols?: number;
+      rows?: number;
+    }) => Promise<{ ok: boolean; cwd?: string; error?: string }>;
     write: (sessionId: string, data: string) => Promise<{ ok: boolean }>;
     resize: (sessionId: string, cols: number, rows: number) => Promise<{ ok: boolean }>;
     close: (sessionId: string) => Promise<{ ok: boolean }>;

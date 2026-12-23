@@ -7,6 +7,7 @@ import {
   LuFolderOpen,
   LuGitBranch,
   LuGlobe,
+  LuMonitor,
   LuTerminal,
 } from "react-icons/lu";
 import {
@@ -61,7 +62,25 @@ export function WorkspaceHeaderToolbar({
     window.addEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
     return () => window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
   }, []);
-  const isLocalTarget = Boolean(activeLocalTarget);
+  const isLocalComputer = Boolean(
+    activeLocalTarget && (activeLocalTarget.kind === "local" || activeLocalTarget.kind === "folder"),
+  );
+  const isLocalDocker = Boolean(
+    activeLocalTarget?.kind === "docker" && activeLocalTarget.containerName,
+  );
+  const extensionToolbarActions = !isLocalComputer
+    ? frontendExtension.getWorkspaceToolbarActions({ openDesktopTab }).map((item) => ({
+        label: t(item.labelKey as any) as string,
+        title: t(item.labelKey as any) as string,
+        Icon: item.icon,
+        iconColor: item.iconColor,
+        action: item.onClick,
+        badge: undefined as number | undefined,
+      }))
+    : [];
+  const hasDesktopAction = extensionToolbarActions.some(
+    (item) => item.label === t("common.desktop" as any),
+  );
   const rightPanelTab = splitTabs.find((item) => item.id === activeSplitTabId) || splitTabs[0];
   const showPanel = Boolean(isSplit && rightPanelTab && rightPanelTab.type !== "chat");
 
@@ -116,15 +135,18 @@ export function WorkspaceHeaderToolbar({
       iconColor: "text-sky-500",
       action: () => openBrowserTab(),
     },
-    ...(!isLocalTarget
-      ? frontendExtension.getWorkspaceToolbarActions({ openDesktopTab }).map((item) => ({
-          label: t(item.labelKey as any) as string,
-          title: t(item.labelKey as any) as string,
-          Icon: item.icon,
-          iconColor: item.iconColor,
-          action: item.onClick,
-          badge: undefined as number | undefined,
-        }))
+    ...extensionToolbarActions,
+    ...(isLocalDocker && !hasDesktopAction
+      ? [
+          {
+            label: t("common.desktop" as any, { defaultValue: "Desktop" }) as string,
+            title: t("common.desktop" as any, { defaultValue: "Desktop" }) as string,
+            Icon: LuMonitor,
+            iconColor: "text-purple-400",
+            action: () => openDesktopTab(),
+            badge: undefined as number | undefined,
+          },
+        ]
       : []),
     {
       label: t("common.terminal"),

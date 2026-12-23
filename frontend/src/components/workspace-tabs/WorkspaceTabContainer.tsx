@@ -91,6 +91,84 @@ const viewIcon = (view?: IWorkspaceTab) => {
   return LuFileCode2;
 };
 
+const LocalDockerDesktopView: React.FC<{ containerName: string }> = ({ containerName }) => {
+  const [url, setUrl] = React.useState("");
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState("");
+  const [attempt, setAttempt] = React.useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    setUrl("");
+    const bridge = typeof window !== "undefined" ? (window as any).nrDesktop : null;
+    if (!bridge?.localRuntime?.getDesktopUrl) {
+      setError("Desktop preview requires the NeuronRunner Desktop app.");
+      setLoading(false);
+      return;
+    }
+    void bridge.localRuntime
+      .getDesktopUrl(containerName)
+      .then((res: { ok: boolean; url?: string; error?: string }) => {
+        if (cancelled) return;
+        if (res?.ok && res.url) {
+          setUrl(res.url);
+        } else {
+          setError(res?.error || "Could not connect to the container desktop.");
+        }
+      })
+      .catch((err: any) => {
+        if (!cancelled) setError(err?.message || "Could not connect to the container desktop.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [containerName, attempt]);
+
+  if (loading) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-background p-6 text-center text-xs text-muted-foreground">
+        <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+        <span>Connecting to {containerName} desktop…</span>
+      </div>
+    );
+  }
+
+  if (error || !url) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-background p-6 text-center">
+        <LuMonitor className="h-8 w-8 text-muted-foreground/50" />
+        <div className="max-w-sm space-y-1">
+          <p className="text-xs font-medium text-foreground">Desktop unavailable for {containerName}</p>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">{error}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setAttempt((n) => n + 1)}
+          className="rounded-md border border-border bg-muted/40 px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full w-full flex-col bg-black">
+      <iframe
+        src={url}
+        title={`${containerName} Desktop`}
+        className="h-full w-full border-0"
+        allow="clipboard-read; clipboard-write"
+      />
+    </div>
+  );
+};
+
 /** Keeps chat primary and hosts workspace tools in the classic right drawer. */
 export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
   const { t } = useTranslation("workspace");
@@ -172,7 +250,12 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
     return () => window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
   }, []);
 
-  const isLocalTarget = Boolean(activeLocalTarget);
+  const isLocalComputer = Boolean(
+    activeLocalTarget && (activeLocalTarget.kind === "local" || activeLocalTarget.kind === "folder"),
+  );
+  const isLocalDocker = Boolean(
+    activeLocalTarget?.kind === "docker" && activeLocalTarget.containerName,
+  );
 
   const sandboxProjectName = useSandboxProjectsStore((state) => {
     if (!hasActiveConversation || !activeConversationId) return "";
@@ -194,10 +277,10 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
   const rightPanelTab = splitTabs.find((item) => item.id === activeSplitTabId) || splitTabs[0];
 
   useEffect(() => {
-    if (isLocalTarget && rightPanelTab?.type === "desktop") {
+    if (isLocalComputer && rightPanelTab?.type === "desktop") {
       openFilesTab();
     }
-  }, [isLocalTarget, rightPanelTab?.type, openFilesTab]);
+  }, [isLocalComputer, rightPanelTab?.type, openFilesTab]);
   const activePrimaryTab = tabs.find((item) => item.id === activeTabId) || tabs[0];
   const isFileTab = Boolean(
     activePrimaryTab && !["chat", "files", "terminal", "git", "browser", "desktop"].includes(activePrimaryTab.type)
@@ -586,12 +669,22 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
                 { type: "files", label: t("common.files"), Icon: LuFolderOpen, onClick: openFiles },
                 { type: "git", label: t("common.git"), Icon: LuGitBranch, onClick: () => openGitTab() },
                 { type: "browser", label: t("common.browser"), Icon: LuGlobe, onClick: () => openBrowserTab() },
-                // Edition tools (the Cloud desktop) only apply to Cloud VMs, not local targets.
-                ...(!isLocalTarget
-                  ? frontendExtension.getWorkspaceToolbarActions({ openDesktopTab }).map((action) => ({
-                      type: action.id, label: t(action.labelKey as any) as string, Icon: action.icon, onClick: action.onClick,
-                    }))
-                  : []),
+                // Hide Cloud/container desktop only for "This Computer" (local folder); keep it for Cloud VMs & Local Docker containers.
+                ...(() => {
+                  if (isLocalComputer) return [];
+                  const extActions = frontendExtension.getWorkspaceToolbarActions({ openDesktopTab }).map((action) => ({
+                    type: action.id, label: t(action.labelKey as any) as string, Icon: action.icon, onClick: action.onClick,
+                  }));
+                  if (isLocalDocker && !extActions.some((a) => a.type === "desktop")) {
+                    extActions.push({
+                      type: "desktop",
+                      label: t("common.desktop" as any, { defaultValue: "Desktop" }) as string,
+                      Icon: LuMonitor,
+                      onClick: () => openDesktopTab(),
+                    });
+                  }
+                  return extActions;
+                })(),
                 { type: "terminal", label: t("common.terminal"), Icon: LuTerminal, onClick: openTerminal },
               ].map(({ type, label, Icon, onClick }) => (
                 <button
@@ -635,7 +728,11 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
                   </div>
                   {rightPanelTab.type === "desktop" && (
                     <div className="h-full w-full min-h-0">
-                      <frontendExtension.DesktopTabPanel sandboxUuid={activeSandboxUuid} />
+                      {isLocalDocker && activeLocalTarget?.containerName ? (
+                        <LocalDockerDesktopView containerName={activeLocalTarget.containerName} />
+                      ) : (
+                        <frontendExtension.DesktopTabPanel sandboxUuid={activeSandboxUuid} />
+                      )}
                     </div>
                   )}
                   {!["terminal", "files", "git", "browser", "desktop"].includes(rightPanelTab.type) && renderView(rightPanelTab)}

@@ -210,6 +210,18 @@ const OssSidebarMachineSwitcherSlot: React.ComponentType<
     React.createElement(LazyOssSidebarMachineSwitcher, props),
   );
 
+const LazyOssLocalTelemetrySlot = React.lazy(() =>
+  import("@/components/desktop/local-telemetry-control").then((m) => ({
+    default: m.OssLocalTelemetrySlot,
+  })),
+);
+const OssLocalTelemetrySlotWrapper: React.ComponentType = () =>
+  React.createElement(
+    React.Suspense,
+    { fallback: null },
+    React.createElement(LazyOssLocalTelemetrySlot),
+  );
+
 const useRuntimeList = () => {
   const items = useLocalRuntimesStore((state) => state.items);
   const workspaceUuid = useLocalRuntimesStore((state) => state.workspaceUuid);
@@ -222,7 +234,7 @@ export const frontendExtension: NeuronRunnerFrontendExtension = {
   routes: [],
   NavigationEffects: NullComponent,
   settingsTabs: [],
-  WorkspaceToolbarLeading: NullComponent,
+  WorkspaceToolbarLeading: OssLocalTelemetrySlotWrapper,
   SidebarMachineSwitcher: OssSidebarMachineSwitcherSlot,
   getWorkspaceToolbarActions: () => [],
   DesktopTabPanel: NullComponent,

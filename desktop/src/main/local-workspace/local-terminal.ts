@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { LocalTerminalEvent } from "../../shared/bridge-types";
 import { resolveSafeLocalPath } from "./local-fs";
+import { isManagedContainerName } from "../local-runtime/docker-runtime";
 
 /**
  * Tiny Python stdlib PTY bridge for Linux/macOS so Electron gets a real
@@ -18,15 +19,15 @@ import { resolveSafeLocalPath } from "./local-fs";
 const PYTHON_PTY_BRIDGE = `
 import fcntl, json, os, pty, select, signal, struct, sys, termios
 
-shell = sys.argv[1]
-cols = int(sys.argv[2])
-rows = int(sys.argv[3])
+cols = int(sys.argv[1])
+rows = int(sys.argv[2])
+cmd = sys.argv[3:]
 
 pid, master_fd = pty.fork()
 if pid == 0:
     os.environ["TERM"] = "xterm-256color"
     os.environ["COLORTERM"] = "truecolor"
-    os.execvp(shell, [shell, "-i"])
+    os.execvp(cmd[0], cmd)
 
 def set_size(c, r):
     try:
@@ -120,34 +121,70 @@ export class LocalTerminalManager {
     this.onEvent = onEvent;
   }
 
-  create(input: { sessionId: string; cwd?: string | null; cols?: number; rows?: number }): { ok: boolean; cwd?: string; error?: string } {
+  create(input: {
+    sessionId: string;
+    cwd?: string | null;
+    containerName?: string | null;
+    workdir?: string | null;
+    cols?: number;
+    rows?: number;
+  }): { ok: boolean; cwd?: string; error?: string } {
     const sessionId = (input.sessionId || "").trim();
     if (!sessionId) return { ok: false, error: "sessionId is required." };
 
     // Close any previous session with the same tab id
     this.close(sessionId);
 
-    let cwd = os.homedir();
-    try {
-      const candidate = resolveSafeLocalPath(input.cwd);
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
-        cwd = candidate;
-      }
-    } catch {
-      cwd = os.homedir();
-    }
-
     const cols = Math.max(10, Math.min(400, Math.floor(input.cols || 80)));
     const rows = Math.max(4, Math.min(200, Math.floor(input.rows || 24)));
-    const shell = defaultShell();
     const python = findPython3();
+
+    const containerName = (input.containerName || "").trim();
+    let cwd = os.homedir();
+    let targetCmd: string[];
+    let reportedCwd: string;
+
+    if (containerName) {
+      if (!isManagedContainerName(containerName)) {
+        return { ok: false, error: `Refusing to open terminal in unmanaged container "${containerName}".` };
+      }
+      const workdir = (input.workdir || "/workspace").trim() || "/workspace";
+      targetCmd = [
+        "docker",
+        "exec",
+        "-it",
+        "-w",
+        workdir,
+        "-e",
+        "TERM=xterm-256color",
+        "-e",
+        "COLORTERM=truecolor",
+        containerName,
+        "sh",
+        "-lc",
+        "if command -v bash >/dev/null 2>&1; then exec bash -i; else exec sh -i; fi",
+      ];
+      reportedCwd = workdir;
+    } else {
+      try {
+        const candidate = resolveSafeLocalPath(input.cwd);
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+          cwd = candidate;
+        }
+      } catch {
+        cwd = os.homedir();
+      }
+      const shell = defaultShell();
+      targetCmd = process.platform === "win32" ? [shell] : [shell, "-i"];
+      reportedCwd = cwd.replace(/\\/g, "/");
+    }
 
     let child: ChildProcess;
     let usesPtyBridge = false;
     try {
       if (python && process.platform !== "win32") {
         usesPtyBridge = true;
-        child = spawn(python, ["-u", "-c", PYTHON_PTY_BRIDGE, shell, String(cols), String(rows)], {
+        child = spawn(python, ["-u", "-c", PYTHON_PTY_BRIDGE, String(cols), String(rows), ...targetCmd], {
           cwd,
           env: {
             ...process.env,
@@ -157,7 +194,10 @@ export class LocalTerminalManager {
           stdio: ["pipe", "pipe", "pipe"],
         });
       } else {
-        child = spawn(shell, [], {
+        const fallbackCmd = containerName
+          ? targetCmd.map((arg) => (arg === "-it" ? "-i" : arg))
+          : targetCmd;
+        child = spawn(fallbackCmd[0], fallbackCmd.slice(1), {
           cwd,
           env: { ...process.env, TERM: "xterm-256color" },
           stdio: ["pipe", "pipe", "pipe"],
@@ -167,7 +207,7 @@ export class LocalTerminalManager {
       return { ok: false, error: err?.message || "Failed to start local shell." };
     }
 
-    const session: LocalTerminalSession = { sessionId, cwd, child, usesPtyBridge };
+    const session: LocalTerminalSession = { sessionId, cwd: reportedCwd, child, usesPtyBridge };
     this.sessions.set(sessionId, session);
 
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -195,7 +235,7 @@ export class LocalTerminalManager {
       this.onEvent({ sessionId, type: "exit", exitCode: 1 });
     });
 
-    return { ok: true, cwd: cwd.replace(/\\/g, "/") };
+    return { ok: true, cwd: reportedCwd };
   }
 
   write(sessionId: string, data: string): { ok: boolean } {

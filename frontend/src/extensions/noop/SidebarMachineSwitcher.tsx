@@ -9,6 +9,7 @@ import {
   LuDownload,
   LuLaptop,
   LuLoaderCircle,
+  LuPencil,
   LuPlay,
   LuPlus,
   LuRefreshCw,
@@ -78,6 +79,8 @@ export default function OssSidebarMachineSwitcher({
   const [sshCount, setSshCount] = useState(0);
   const [localLoading, setLocalLoading] = useState(false);
   const [localBusyName, setLocalBusyName] = useState<string | null>(null);
+  const [renamingContainer, setRenamingContainer] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const [activeLocalTarget, setLocalTargetState] = useState<LocalAgentTarget | null>(() =>
     getActiveLocalAgentTarget(),
   );
@@ -237,6 +240,40 @@ export default function OssSidebarMachineSwitcher({
       ) {
         setActiveLocalAgentTarget(null);
       }
+      notifyLocalContainersChanged();
+      await refreshDesktopState();
+    } finally {
+      setLocalBusyName(null);
+    }
+  };
+
+  const handleRenameLocalContainer = async (container: LocalDockerContainer) => {
+    const trimmed = renameDraft.trim();
+    if (!desktopBridge || !trimmed || localBusyName) return;
+    setLocalBusyName(container.containerName);
+    try {
+      const res = await desktopBridge.localRuntime.renameContainer(container.containerName, trimmed);
+      if (!res.ok) {
+        toaster.create({
+          title: "Failed to rename container",
+          description: res.error || "Docker rename failed.",
+          type: "error",
+        });
+        return;
+      }
+      if (
+        activeLocalTarget?.kind === "docker" &&
+        activeLocalTarget.containerName === container.containerName &&
+        res.container
+      ) {
+        setActiveLocalAgentTarget({
+          ...activeLocalTarget,
+          containerName: res.container.containerName,
+          label: res.container.name,
+        });
+      }
+      setRenamingContainer(null);
+      setRenameDraft("");
       notifyLocalContainersChanged();
       await refreshDesktopState();
     } finally {
@@ -544,22 +581,24 @@ export default function OssSidebarMachineSwitcher({
                     const isSelected =
                       activeLocalTarget?.kind === "docker" &&
                       activeLocalTarget.containerName === c.containerName;
+                    const isRenaming = renamingContainer === c.containerName;
                     return (
                       <div
                         key={c.containerName}
-                        role={isRunning ? "button" : undefined}
+                        role={isRunning && !isRenaming ? "button" : undefined}
                         onClick={() => {
-                          if (!isRunning) return;
+                          if (!isRunning || isRenaming) return;
                           setActiveLocalAgentTarget({
                             kind: "docker",
                             containerName: c.containerName,
                             label: c.name,
+                            workdir: "/workspace",
                           });
                           setOpen(false);
                         }}
                         className={cn(
                           "flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs",
-                          isRunning && "cursor-pointer",
+                          isRunning && !isRenaming && "cursor-pointer",
                           isSelected ? "bg-emerald-500/10" : "hover:bg-muted/60",
                         )}
                       >
@@ -570,8 +609,49 @@ export default function OssSidebarMachineSwitcher({
                           )}
                         />
                         <LuBox className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-                        <span className="truncate flex-1 font-medium">{c.name}</span>
+                        {isRenaming ? (
+                          <input
+                            type="text"
+                            value={renameDraft}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                void handleRenameLocalContainer(c);
+                              } else if (e.key === "Escape") {
+                                setRenamingContainer(null);
+                                setRenameDraft("");
+                              }
+                            }}
+                            autoFocus
+                            className="h-6 min-w-0 flex-1 rounded border border-border bg-background px-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+                          />
+                        ) : (
+                          <span className="truncate flex-1 font-medium">{c.name}</span>
+                        )}
                         <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+                          {isRenaming ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleRenameLocalContainer(c)}
+                              className="rounded p-1 text-emerald-500 hover:bg-background"
+                            >
+                              <LuCheck className="h-3 w-3" />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              title="Rename container"
+                              onClick={() => {
+                                setRenamingContainer(c.containerName);
+                                setRenameDraft(c.name);
+                              }}
+                              className="rounded p-1 text-muted-foreground hover:bg-background hover:text-foreground"
+                            >
+                              <LuPencil className="h-3 w-3" />
+                            </button>
+                          )}
                           {isRunning ? (
                             <button
                               type="button"
