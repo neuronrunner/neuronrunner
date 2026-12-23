@@ -608,9 +608,9 @@ export default function DesktopControlCenter({
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <h3 className="text-sm font-semibold">Local Runtime (BYOS / BYOK)</h3>
+                    <h3 className="text-sm font-semibold">Local Runtime</h3>
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      Run isolated agents directly on your computer.
+                      Manage local AI CLIs, Cloud Sync, and Docker containers on this computer.
                     </p>
                   </div>
                   <Button
@@ -626,47 +626,12 @@ export default function DesktopControlCenter({
                 </div>
 
                 {localStatus && (
-                  <div className="rounded-lg border border-border bg-card p-4 space-y-3">
-                    <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-                      <div>
-                        <div className="text-muted-foreground">Docker Engine</div>
-                        <div className="mt-0.5 font-medium">
-                          {localStatus.dockerAvailable
-                            ? `${localStatus.dockerRuntime} (${localStatus.dockerVersion || "ready"})`
-                            : "Not detected"}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-muted-foreground">Stack Status</div>
-                        <div className="mt-0.5 font-medium capitalize">{localStatus.stackStatus}</div>
-                      </div>
-                      <div>
-                        <div className="text-muted-foreground">Local Backend</div>
-                        <div className="mt-0.5 font-mono text-[11px]">{localStatus.backendUrl}</div>
-                      </div>
-                      <div>
-                        <div className="text-muted-foreground">Health</div>
-                        <div
-                          className={`mt-0.5 font-medium ${
-                            localStatus.backendHealthy ? "text-emerald-500" : "text-amber-500"
-                          }`}
-                        >
-                          {localStatus.backendHealthy ? "Healthy" : "Offline"}
-                        </div>
-                      </div>
-                    </div>
-
-                    {localStatus.error && (
-                      <div className="rounded-md bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-400">
-                        {localStatus.error}
-                      </div>
-                    )}
-
-                    {/* Local Agent + On-Demand Cloud Sync Card */}
+                  <div className="space-y-3">
+                    {/* 1. This Computer: Local AI CLIs & Cloud Sync */}
                     {syncStatus && (
                       <div
                         data-testid="control-center-cloud-sync-card"
-                        className="rounded-lg border border-border bg-muted/20 p-3.5 space-y-2.5"
+                        className="rounded-lg border border-border bg-card p-4 space-y-3"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
@@ -676,10 +641,10 @@ export default function DesktopControlCenter({
                               ) : (
                                 <CloudOff className="h-3.5 w-3.5 text-muted-foreground" />
                               )}
-                              <span>Local Agent Cloud Sync</span>
+                              <span>This Computer · Local Agents</span>
                             </div>
                             <p className="text-[11px] text-muted-foreground mt-0.5">
-                              Runs agents directly on your machine and syncs live to your other devices.
+                              Runs installed AI CLIs directly on your machine with optional Cloud Sync.
                             </p>
                           </div>
                           <div className="flex items-center gap-1.5">
@@ -703,66 +668,69 @@ export default function DesktopControlCenter({
                             >
                               {syncStatus.enabled ? "Sync: On" : "Sync: Off"}
                             </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              data-testid="control-center-flush-sync-btn"
-                              disabled={syncBusy || !syncStatus.enabled}
-                              onClick={async () => {
-                                if (!bridge.localAgent) return;
-                                setSyncBusy(true);
-                                try {
-                                  const next = await bridge.localAgent.flushSync();
-                                  setSyncStatus(next);
-                                  toaster.create({
-                                    title:
-                                      next.pendingCount === 0
-                                        ? "All local chats synced"
-                                        : `${next.pendingCount} item(s) still queued`,
-                                    type: next.pendingCount === 0 ? "success" : "info",
-                                  });
-                                } finally {
-                                  setSyncBusy(false);
-                                }
-                              }}
-                            >
-                              <RefreshCw className={`h-3 w-3 mr-1 ${syncBusy ? "animate-spin" : ""}`} />
-                              Sync Now ({syncStatus.pendingCount})
-                            </Button>
+                            {syncStatus.enabled && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                data-testid="control-center-flush-sync-btn"
+                                disabled={syncBusy}
+                                onClick={async () => {
+                                  if (!bridge.localAgent) return;
+                                  setSyncBusy(true);
+                                  try {
+                                    const next = await bridge.localAgent.flushSync();
+                                    setSyncStatus(next);
+                                    toaster.create({
+                                      title:
+                                        next.pendingCount === 0
+                                          ? "All local chats synced"
+                                          : `${next.pendingCount} item(s) still queued`,
+                                      type: next.pendingCount === 0 ? "success" : "info",
+                                    });
+                                  } finally {
+                                    setSyncBusy(false);
+                                  }
+                                }}
+                              >
+                                <RefreshCw className={`h-3 w-3 mr-1 ${syncBusy ? "animate-spin" : ""}`} />
+                                Sync Now{syncStatus.pendingCount > 0 ? ` (${syncStatus.pendingCount})` : ""}
+                              </Button>
+                            )}
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                          <span className="rounded bg-background/80 border border-border/60 px-2 py-0.5 font-mono">
-                            Link: {syncStatus.controlLinkConnected ? "Live Connected" : "Standby"}
-                          </span>
-                          <span className="rounded bg-background/80 border border-border/60 px-2 py-0.5 font-mono">
-                            Pending: {syncStatus.pendingCount}
-                          </span>
-                          {localAgentCaps?.bwrapAvailable && (
-                            <span className="inline-flex items-center gap-1 rounded bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-emerald-500">
-                              <Shield className="h-3 w-3" /> bwrap sandbox ready
-                            </span>
-                          )}
-                          {localAgentCaps?.providers.map((p) => (
-                            <span
-                              key={p.id}
-                              className={`rounded border px-2 py-0.5 font-mono ${
-                                p.available
-                                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
-                                  : "border-border/60 bg-background/60 text-muted-foreground"
-                              }`}
-                            >
-                              {p.name}: {p.available ? "ready" : "missing"}
-                            </span>
-                          ))}
-                        </div>
+                        {localAgentCaps && localAgentCaps.providers.length > 0 && (
+                          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                            {localAgentCaps.providers.map((p) => {
+                              const connected = p.available && p.authenticated !== false;
+                              return (
+                                <div
+                                  key={p.id}
+                                  className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px]"
+                                >
+                                  <span className="font-medium text-foreground truncate">{p.name}</span>
+                                  <span
+                                    className={`shrink-0 text-[10px] font-medium ${
+                                      connected
+                                        ? "text-emerald-500"
+                                        : p.available
+                                          ? "text-amber-500"
+                                          : "text-muted-foreground"
+                                    }`}
+                                  >
+                                    {connected ? "Ready" : p.available ? "Sign in" : "Missing"}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
 
                         {activeLocalRuns.length > 0 && (
                           <div className="space-y-1.5 pt-1">
                             <div className="text-[11px] font-medium text-muted-foreground">
-                              Active Local Agent Runs ({activeLocalRuns.length})
+                              Active Runs ({activeLocalRuns.length})
                             </div>
                             {activeLocalRuns.map((run) => (
                               <div
@@ -802,57 +770,41 @@ export default function DesktopControlCenter({
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={localBusy || !localStatus.dockerAvailable}
-                        onClick={() => handleLocalAction("start")}
-                      >
-                        <Play className="h-3.5 w-3.5 mr-1" /> Start Local Stack
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={localBusy || !localStatus.dockerAvailable}
-                        onClick={() => handleLocalAction("stop")}
-                      >
-                        <Square className="h-3.5 w-3.5 mr-1" /> Stop Stack
-                      </Button>
-                      {activeProfileId !== "local" && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => handleSwitchProfile("local")}
-                        >
-                          Switch UI to Local Profile
-                        </Button>
-                      )}
-                    </div>
-
-                    {!localStatus.dockerAvailable && (
-                      <div
-                        data-testid="control-center-docker-setup"
-                        className="rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-xs space-y-2.5"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <div className="font-medium text-foreground">
-                              {localStatus.dockerInstallState === "daemon_stopped"
-                                ? "Docker is installed, but not running"
-                                : localStatus.dockerInstallState === "permission_denied"
-                                  ? "Docker permission setup required"
-                                  : "Docker is required for Local Containers"}
-                            </div>
-                            <p className="text-muted-foreground mt-0.5">
-                              {localStatus.dockerInstallMethod
-                                ? `Automatic setup: ${localStatus.dockerInstallMethod}`
-                                : "Install Docker Engine or Docker Desktop to run isolated local sandboxes."}
-                            </p>
+                    {/* 2. Local Docker Engine & Containers */}
+                    <div className="rounded-lg border border-border bg-card p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                            <span>Docker Engine</span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                localStatus.dockerAvailable
+                                  ? "bg-emerald-500/10 text-emerald-500"
+                                  : "bg-amber-500/10 text-amber-500"
+                              }`}
+                            >
+                              {localStatus.dockerAvailable
+                                ? `${localStatus.dockerRuntime}${localStatus.dockerVersion ? ` ${localStatus.dockerVersion}` : ""}`
+                                : localStatus.dockerInstallState === "daemon_stopped"
+                                  ? "Stopped"
+                                  : localStatus.dockerInstallState === "permission_denied"
+                                    ? "Permissions needed"
+                                    : "Not installed"}
+                            </span>
                           </div>
-                          <div className="flex items-center gap-1.5">
+                          <p className="text-[11px] text-muted-foreground mt-0.5">
+                            {localStatus.dockerAvailable
+                              ? "Ready to run isolated local Docker containers."
+                              : localStatus.dockerInstallState === "daemon_stopped"
+                                ? "Docker is installed, but the daemon is not running."
+                                : localStatus.dockerInstallState === "permission_denied"
+                                  ? "Your user needs access to the Docker socket."
+                                  : "Optional — install Docker to run isolated local containers."}
+                          </p>
+                        </div>
+
+                        {!localStatus.dockerAvailable && (
+                          <div className="flex items-center gap-1.5" data-testid="control-center-docker-setup">
                             <Button
                               type="button"
                               size="sm"
@@ -868,7 +820,7 @@ export default function DesktopControlCenter({
                                 <Download className="h-3.5 w-3.5 mr-1.5" />
                               )}
                               {dockerInstalling
-                                ? "Setting up Docker…"
+                                ? "Starting…"
                                 : localStatus.dockerInstallState === "daemon_stopped"
                                   ? "Start Docker"
                                   : localStatus.dockerInstallState === "permission_denied"
@@ -886,42 +838,67 @@ export default function DesktopControlCenter({
                               <ExternalLink className="h-3 w-3 mr-1" /> Docs
                             </Button>
                           </div>
-                        </div>
+                        )}
+                      </div>
 
-                        {dockerInstallProgress && (
-                          <div
-                            data-testid="control-center-docker-progress"
-                            className="space-y-1.5 rounded border border-border/70 bg-background/70 p-2.5"
-                          >
-                            <div className="flex items-center justify-between gap-2 text-[11px]">
-                              <span className="font-medium text-foreground truncate">
-                                {dockerInstallProgress.message}
-                              </span>
-                              <span className="font-mono text-muted-foreground shrink-0">
-                                {dockerInstallProgress.percent}%
-                              </span>
-                            </div>
+                      {dockerInstallProgress && (
+                        <div
+                          data-testid="control-center-docker-progress"
+                          className="space-y-1.5 rounded-md border border-border/70 bg-muted/20 p-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span
+                              className={`font-medium ${
+                                dockerInstallProgress.stage === "error"
+                                  ? "text-destructive"
+                                  : "text-foreground"
+                              }`}
+                            >
+                              {dockerInstallProgress.message.split("\n")[0]}
+                            </span>
+                            <span className="font-mono text-muted-foreground shrink-0">
+                              {dockerInstallProgress.percent}%
+                            </span>
+                          </div>
+                          {dockerInstallProgress.stage !== "error" && (
                             <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                               <div
                                 className={`h-full transition-all duration-300 ${
-                                  dockerInstallProgress.stage === "error"
-                                    ? "bg-destructive"
-                                    : dockerInstallProgress.stage === "done"
-                                      ? "bg-emerald-500"
-                                      : "bg-sky-500"
+                                  dockerInstallProgress.stage === "done"
+                                    ? "bg-emerald-500"
+                                    : "bg-sky-500"
                                 }`}
                                 style={{ width: `${Math.max(4, Math.min(100, dockerInstallProgress.percent))}%` }}
                               />
                             </div>
-                            {dockerInstallProgress.logs && (
-                              <pre className="max-h-24 overflow-auto rounded bg-muted/60 p-1.5 font-mono text-[10px] text-muted-foreground whitespace-pre-wrap break-all">
-                                {dockerInstallProgress.logs}
-                              </pre>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
+                          )}
+                          {dockerInstallProgress.message.includes("\n") && (
+                            <div className="flex items-center justify-between gap-2 rounded bg-background/80 border border-border/60 px-2.5 py-1.5 font-mono text-[11px] text-foreground">
+                              <span className="truncate select-all">
+                                {dockerInstallProgress.message.split("\n").slice(1).join(" ").trim()}
+                              </span>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="h-6 px-2 text-[10px] shrink-0"
+                                onClick={() => {
+                                  const cmd = dockerInstallProgress.message.split("\n").slice(1).join(" ").trim();
+                                  void navigator.clipboard?.writeText(cmd);
+                                  toaster.create({ title: "Command copied", type: "success" });
+                                }}
+                              >
+                                <Copy className="h-3 w-3 mr-1" /> Copy
+                              </Button>
+                            </div>
+                          )}
+                          {!dockerInstallProgress.message.includes("\n") && dockerInstallProgress.logs && dockerInstallProgress.logs !== dockerInstallProgress.message && (
+                            <pre className="max-h-24 overflow-auto rounded bg-muted/60 p-1.5 font-mono text-[10px] text-muted-foreground whitespace-pre-wrap break-all">
+                              {dockerInstallProgress.logs}
+                            </pre>
+                          )}
+                        </div>
+                      )}
 
                     {localStatus.managedContainers && localStatus.managedContainers.length > 0 && (
                       <div className="space-y-1.5 pt-1">
@@ -991,68 +968,115 @@ export default function DesktopControlCenter({
                       </div>
                     )}
 
-                    <form
-                      onSubmit={handleCreateLocalContainer}
-                      className="rounded-lg border border-border bg-muted/20 p-3.5 space-y-2.5"
-                    >
-                      <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                        Create Local Docker Container
-                      </div>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <Input
-                          placeholder="Container name (e.g. dev-box)"
-                          value={newContainerName}
-                          onChange={(e) => setNewContainerName(e.target.value)}
-                          required
-                        />
-                        <Input
-                          placeholder="Image (auto, ubuntu:24.04, node:22-bookworm)"
-                          value={newContainerImage}
-                          onChange={(e) => setNewContainerImage(e.target.value)}
-                        />
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Input
-                          placeholder="Optional host folder to mount as /workspace"
-                          value={newContainerFolder}
-                          onChange={(e) => setNewContainerFolder(e.target.value)}
-                          className="font-mono text-xs"
-                        />
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={async () => {
-                            const picked = await bridge.localRuntime.pickFolder();
-                            if (picked.ok && picked.path) setNewContainerFolder(picked.path);
-                          }}
-                        >
-                          Browse
-                        </Button>
-                        <Button
-                          type="submit"
-                          size="sm"
-                          disabled={localBusy || !localStatus.dockerAvailable}
-                        >
-                          <Plus className="h-3.5 w-3.5 mr-1" /> Create
-                        </Button>
-                      </div>
-                    </form>
-
-                    {localStatus.containers.length > 0 && (
-                      <div className="space-y-1.5 pt-1">
-                        <div className="text-xs font-medium text-muted-foreground">Stack Containers</div>
-                        {localStatus.containers.map((c) => (
-                          <div
-                            key={c.name}
-                            className="flex items-center justify-between rounded bg-muted/30 px-2.5 py-1.5 text-xs font-mono"
+                    {localStatus.dockerAvailable && (
+                      <form
+                        onSubmit={handleCreateLocalContainer}
+                        className="rounded-md border border-border/70 bg-muted/20 p-3 space-y-2"
+                      >
+                        <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                          New Container
+                        </div>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <Input
+                            placeholder="Container name (e.g. dev-box)"
+                            value={newContainerName}
+                            onChange={(e) => setNewContainerName(e.target.value)}
+                            required
+                          />
+                          <Input
+                            placeholder="Image (auto, ubuntu:24.04, node:22-bookworm)"
+                            value={newContainerImage}
+                            onChange={(e) => setNewContainerImage(e.target.value)}
+                          />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Input
+                            placeholder="Optional host folder to mount as /workspace"
+                            value={newContainerFolder}
+                            onChange={(e) => setNewContainerFolder(e.target.value)}
+                            className="font-mono text-xs"
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={async () => {
+                              const picked = await bridge.localRuntime.pickFolder();
+                              if (picked.ok && picked.path) setNewContainerFolder(picked.path);
+                            }}
                           >
-                            <span>{c.name}</span>
-                            <span className="text-muted-foreground">{c.status}</span>
-                          </div>
-                        ))}
-                      </div>
+                            Browse
+                          </Button>
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={localBusy || !localStatus.dockerAvailable}
+                          >
+                            <Plus className="h-3.5 w-3.5 mr-1" /> Create
+                          </Button>
+                        </div>
+                      </form>
                     )}
+                    </div>
+
+                    {/* 3. Self-Hosted Local Backend Stack (Advanced — collapsed by default) */}
+                    <details className="rounded-lg border border-border/70 bg-card/60 px-4 py-3 text-xs">
+                      <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
+                        Self-Hosted Local Backend (Advanced) ·{" "}
+                        <span className={localStatus.backendHealthy ? "text-emerald-500" : "text-muted-foreground"}>
+                          {localStatus.backendHealthy ? "Healthy" : localStatus.stackStatus}
+                        </span>
+                      </summary>
+                      <div className="mt-3 space-y-3 border-t border-border/60 pt-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                          <span>Backend URL: <code className="font-mono text-foreground">{localStatus.backendUrl}</code></span>
+                          <span>Status: <span className="capitalize text-foreground">{localStatus.stackStatus}</span></span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={localBusy || !localStatus.dockerAvailable}
+                            onClick={() => handleLocalAction("start")}
+                          >
+                            <Play className="h-3.5 w-3.5 mr-1" /> Start Local Stack
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={localBusy || !localStatus.dockerAvailable}
+                            onClick={() => handleLocalAction("stop")}
+                          >
+                            <Square className="h-3.5 w-3.5 mr-1" /> Stop Stack
+                          </Button>
+                          {activeProfileId !== "local" && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => handleSwitchProfile("local")}
+                            >
+                              Switch UI to Local Profile
+                            </Button>
+                          )}
+                        </div>
+                        {localStatus.containers.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="text-[11px] font-medium text-muted-foreground">Stack Containers</div>
+                            {localStatus.containers.map((c) => (
+                              <div
+                                key={c.name}
+                                className="flex items-center justify-between rounded bg-muted/30 px-2.5 py-1.5 text-[11px] font-mono"
+                              >
+                                <span>{c.name}</span>
+                                <span className="text-muted-foreground">{c.status}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </details>
                   </div>
                 )}
               </div>

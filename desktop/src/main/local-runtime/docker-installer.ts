@@ -241,12 +241,30 @@ export class DockerInstaller {
 
       let startRes: CommandResult;
       if (this.platform === "linux") {
-        startRes = await this.runLinuxPrivileged(
-          before.permissionDenied
-            ? this.buildLinuxConfigureScript()
-            : "if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl enable --now docker; elif command -v service >/dev/null 2>&1; then service docker start; else echo 'No service manager found' >&2; exit 1; fi",
-          60_000
-        );
+        // First try user-level services (Docker Desktop for Linux or rootless Docker) which need no root elevation
+        if (!before.permissionDenied) {
+          const userDesktop = await this.runCmd(
+            "sh",
+            ["-c", "systemctl --user start docker-desktop 2>/dev/null || systemctl --user start docker 2>/dev/null"],
+            15_000
+          );
+          if (userDesktop.ok) {
+            startRes = userDesktop;
+          } else {
+            startRes = await this.runLinuxPrivileged(
+              "if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl enable --now docker; elif command -v service >/dev/null 2>&1; then service docker start; else echo 'No service manager found' >&2; exit 1; fi",
+              60_000,
+              "sudo systemctl enable --now docker"
+            );
+          }
+        } else {
+          const safeUser = this.username.replace(/[^a-zA-Z0-9._-]/g, "") || "$USER";
+          startRes = await this.runLinuxPrivileged(
+            this.buildLinuxConfigureScript(),
+            60_000,
+            `sudo usermod -aG docker ${safeUser} && sudo systemctl enable --now docker`
+          );
+        }
       } else if (this.platform === "darwin") {
         const orbCheck = await this.runCmd("test", ["-d", "/Applications/OrbStack.app"], 3000);
         startRes = await this.runCmd("open", ["-a", orbCheck.ok ? "OrbStack" : "Docker"], 15_000);
@@ -441,19 +459,40 @@ export class DockerInstaller {
     ].join("\n");
   }
 
-  private async runLinuxPrivileged(script: string, timeoutMs: number): Promise<CommandResult> {
+  private async runLinuxPrivileged(
+    script: string,
+    timeoutMs: number,
+    manualCommand = "sudo apt install -y docker.io && sudo systemctl enable --now docker && sudo usermod -aG docker $USER"
+  ): Promise<CommandResult> {
     if (this.isRoot) {
       return this.runCmd("sh", ["-c", script], timeoutMs);
     }
+    // 1. Passwordless sudo (if configured) works even when AppImage/sandbox sets PR_SET_NO_NEW_PRIVS on pkexec
+    const sudoCheck = await this.runCmd("sudo", ["-n", "true"], 3000);
+    if (sudoCheck.ok) {
+      return this.runCmd("sudo", ["-n", "sh", "-c", script], timeoutMs);
+    }
+    // 2. Graphical PolicyKit prompt (pkexec)
     const pkexecCheck = await this.runCmd("which", ["pkexec"], 3000);
     if (pkexecCheck.ok) {
-      return this.runCmd("pkexec", ["sh", "-c", script], timeoutMs);
+      const pkRes = await this.runCmd("pkexec", ["sh", "-c", script], timeoutMs);
+      if (pkRes.ok) {
+        return pkRes;
+      }
+      const combined = combineOutput(pkRes);
+      if (/pkexec must be setuid root|no_new_privs|effective uid is not 0/i.test(combined)) {
+        return {
+          ok: false,
+          stdout: "",
+          stderr: `Linux AppImage/sandbox blocks automatic admin prompts (pkexec). Run this in a terminal instead:\n${manualCommand}`,
+        };
+      }
+      return pkRes;
     }
     return {
       ok: false,
       stdout: "",
-      stderr:
-        "Administrator authorization (pkexec) is unavailable in this environment. Install Docker manually in a terminal with: sudo apt install -y docker.io && sudo usermod -aG docker $USER",
+      stderr: `Administrator authorization is unavailable in this environment. Run this in a terminal instead:\n${manualCommand}`,
     };
   }
 

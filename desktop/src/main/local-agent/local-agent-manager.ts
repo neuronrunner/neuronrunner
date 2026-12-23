@@ -170,6 +170,7 @@ export function isLocalProviderAuthenticated(
       if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY) return true;
       return (
         hasNonEmptyFile(path.join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token")) ||
+        hasNonEmptyFile(path.join(homeDir, ".config", "antigravity", "credential-user-scope")) ||
         hasNonEmptyFile(path.join(homeDir, ".gemini", "oauth_creds.json"))
       );
     }
@@ -237,7 +238,7 @@ const DOCKER_CAPABILITIES_PROBE_SCRIPT = [
   'c_avail=0; c_auth=0; if command -v claude >/dev/null 2>&1; then c_avail=1; if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || [ -n "$ANTHROPIC_API_KEY" ] || [ -n "$ANTHROPIC_AUTH_TOKEN" ] || has_file "$HOME/.claude/.credentials.json" || has_file "$HOME/.claude/credentials.json" || has_file "/root/.claude/.credentials.json"; then c_auth=1; fi; fi; echo "claude:$c_avail:$c_auth"',
   'x_avail=0; x_auth=0; if command -v codex >/dev/null 2>&1; then x_avail=1; if [ -n "$OPENAI_API_KEY" ] || has_file "$HOME/.codex/auth.json" || has_file "/root/.codex/auth.json"; then x_auth=1; fi; fi; echo "codex:$x_avail:$x_auth"',
   'o_avail=0; if command -v opencode >/dev/null 2>&1; then o_avail=1; fi; echo "opencode:$o_avail:$o_avail"',
-  'a_avail=0; a_auth=0; if command -v agy >/dev/null 2>&1; then a_avail=1; if [ -n "$GEMINI_API_KEY" ] || [ -n "$GOOGLE_API_KEY" ] || has_file "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" || has_file "$HOME/.gemini/oauth_creds.json" || has_file "/root/.gemini/antigravity-cli/antigravity-oauth-token" || has_file "/root/.gemini/oauth_creds.json"; then a_auth=1; fi; fi; echo "antigravity:$a_avail:$a_auth"',
+  'a_avail=0; a_auth=0; if command -v agy >/dev/null 2>&1; then a_avail=1; if [ -n "$GEMINI_API_KEY" ] || [ -n "$GOOGLE_API_KEY" ] || has_file "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" || has_file "$HOME/.config/antigravity/credential-user-scope" || has_file "$HOME/.gemini/oauth_creds.json" || has_file "/root/.gemini/antigravity-cli/antigravity-oauth-token" || has_file "/root/.config/antigravity/credential-user-scope" || has_file "/root/.gemini/oauth_creds.json"; then a_auth=1; fi; fi; echo "antigravity:$a_avail:$a_auth"',
 ].join("\n");
 
 function inspectDockerContainerCapabilities(
@@ -297,9 +298,84 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
       const sessionId =
         typeof obj.session_id === "string"
           ? obj.session_id
-          : typeof obj.thread_id === "string"
-            ? obj.thread_id
-            : undefined;
+          : typeof obj.sessionID === "string"
+            ? obj.sessionID
+            : typeof obj.thread_id === "string"
+              ? obj.thread_id
+              : typeof obj.conversation_id === "string"
+                ? obj.conversation_id
+                : undefined;
+
+      // OpenCode (`opencode run --format json`): {"type", "sessionID", "part" | "error"}
+      if (obj.part && typeof obj.part === "object") {
+        const part = obj.part as Record<string, any>;
+        if (obj.type === "text" && typeof part.text === "string" && part.text) {
+          return { contentDelta: part.text, externalSessionId: sessionId };
+        }
+        if (obj.type === "reasoning" && typeof part.text === "string" && part.text) {
+          return { thinkingDelta: part.text, externalSessionId: sessionId };
+        }
+        if (obj.type === "tool_use") {
+          const state = part.state && typeof part.state === "object" ? (part.state as Record<string, any>) : {};
+          const isErr = state.status === "error";
+          return {
+            toolCall: {
+              id: String(part.id || part.partID || crypto.randomUUID()),
+              name: String(part.tool || "tool"),
+              arguments: state.input && typeof state.input === "object" ? state.input : {},
+              status: isErr ? "failed" : state.status === "completed" ? "completed" : "running",
+              result: isErr ? String(state.error || "Tool failed.") : state.output ? String(state.output) : undefined,
+            },
+            externalSessionId: sessionId,
+          };
+        }
+      }
+
+      if (obj.type === "error" && obj.error) {
+        const err = obj.error;
+        const msg =
+          typeof err === "object" && err !== null
+            ? String((err as Record<string, any>).message || (err as Record<string, any>).type || "CLI error")
+            : String(err);
+        return { contentDelta: `\n[Error] ${msg}\n`, externalSessionId: sessionId };
+      }
+
+      // Antigravity (`agy --output-format stream-json`): {"event": "step_update" | "result" | "error", ...}
+      if (obj.event === "step_update" && obj.step_update && typeof obj.step_update === "object") {
+        const su = obj.step_update as Record<string, any>;
+        if (su.step_type === "agent_response") {
+          return {
+            contentDelta: typeof su.text_delta === "string" ? su.text_delta : undefined,
+            thinkingDelta:
+              typeof su.thinking_delta === "string"
+                ? su.thinking_delta
+                : typeof su.thinking === "string"
+                  ? su.thinking
+                  : undefined,
+            externalSessionId: sessionId,
+          };
+        }
+        if (su.step_type === "tool") {
+          const info = su.tool_info && typeof su.tool_info === "object" ? (su.tool_info as Record<string, any>) : {};
+          const stateUpper = String(su.state || "").toUpperCase();
+          return {
+            toolCall: {
+              id: String(su.tool_id || info.id || `agy_step_${su.step_index ?? 0}`),
+              name: String(su.tool_name || info.name || "tool"),
+              arguments: info.parameters && typeof info.parameters === "object" ? info.parameters : {},
+              status: stateUpper === "DONE" ? (info.error ? "failed" : "completed") : "running",
+              result: info.output || info.error ? String(info.output || info.error) : undefined,
+            },
+            externalSessionId: sessionId,
+          };
+        }
+      }
+      if (obj.event === "result" && obj.result && typeof obj.result === "object") {
+        const res = obj.result as Record<string, any>;
+        if (typeof res.response === "string" && res.response) {
+          return { contentFull: res.response, externalSessionId: sessionId };
+        }
+      }
 
       // Claude Code stream-json events
       if (obj.type === "assistant" && obj.message && Array.isArray(obj.message.content)) {

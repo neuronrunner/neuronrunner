@@ -18,7 +18,7 @@ import {
   findAvailablePort,
 } from "../src/main/tunnel/port-forwarder";
 import { OAuthFlowManager } from "../src/main/auth/oauth-flow";
-import { buildMacDmgInstallScript } from "../src/main/local-runtime/docker-installer";
+import { DockerInstaller, buildMacDmgInstallScript } from "../src/main/local-runtime/docker-installer";
 import { isAllowedExternalUrl, isSameLoopbackOrigin } from "../src/main/window-manager";
 import {
   LocalDockerRuntime,
@@ -592,6 +592,9 @@ test("LocalDockerRuntime detects missing/stopped/permission states and auto-inst
       if (cmd === "docker" && args[0] === "ps") {
         return { ok: true, stdout: "", stderr: "" };
       }
+      if (cmd === "sudo") {
+        return { ok: false, stdout: "", stderr: "sudo: a password is required" };
+      }
       if (cmd === "which" && args[0] === "pkexec") {
         return { ok: true, stdout: "/usr/bin/pkexec", stderr: "" };
       }
@@ -635,6 +638,9 @@ test("LocalDockerRuntime detects missing/stopped/permission states and auto-inst
       }
       if (cmd === "docker" && args[0] === "--version") {
         return { ok: true, stdout: "Docker version 27.4.0", stderr: "" };
+      }
+      if (cmd === "sudo") {
+        return { ok: false, stdout: "", stderr: "sudo: a password is required" };
       }
       if (cmd === "which" && args[0] === "pkexec") {
         return { ok: true, stdout: "/usr/bin/pkexec", stderr: "" };
@@ -1153,4 +1159,67 @@ test("AppUpdaterManager tracks update lifecycle and safely guards unpackaged bui
   assert.equal(prodUpdater.quitAndInstall().ok, true);
   assert.equal(installed, true);
   prodUpdater.dispose();
+});
+
+test("OpenCode & Antigravity JSON stream parsing and credential-user-scope detection", () => {
+  const ocText = parseCliStreamLine(
+    JSON.stringify({ type: "text", sessionID: "ses_abc", part: { text: "Hello from OpenCode" } }),
+    "opencode"
+  );
+  assert.equal(ocText?.contentDelta, "Hello from OpenCode");
+  assert.equal(ocText?.externalSessionId, "ses_abc");
+
+  const ocReasoning = parseCliStreamLine(
+    JSON.stringify({ type: "reasoning", part: { text: "Thinking step" } }),
+    "opencode"
+  );
+  assert.equal(ocReasoning?.thinkingDelta, "Thinking step");
+
+  const ocTool = parseCliStreamLine(
+    JSON.stringify({
+      type: "tool_use",
+      part: { id: "t1", tool: "bash", state: { status: "completed", input: { command: "ls" }, output: "ok" } },
+    }),
+    "opencode"
+  );
+  assert.equal(ocTool?.toolCall?.name, "bash");
+  assert.equal(ocTool?.toolCall?.status, "completed");
+
+  const agyDelta = parseCliStreamLine(
+    JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: "Hi" } }),
+    "antigravity"
+  );
+  assert.equal(agyDelta?.contentDelta, "Hi");
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "nr-agy-cred-"));
+  try {
+    assert.equal(isLocalProviderAuthenticated("antigravity", true, tmpHome, {}), false);
+    fs.mkdirSync(path.join(tmpHome, ".config", "antigravity"), { recursive: true });
+    fs.writeFileSync(path.join(tmpHome, ".config", "antigravity", "credential-user-scope"), "user@example.com\n");
+    assert.equal(isLocalProviderAuthenticated("antigravity", true, tmpHome, {}), true);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("DockerInstaller reports actionable manual command when pkexec fails under AppImage/no_new_privs", async () => {
+  const installer = new DockerInstaller({
+    platform: "linux",
+    username: "kaan",
+    isRoot: false,
+    sleep: async () => {},
+    commandRunner: async (cmd, args) => {
+      if (cmd === "docker" && args[0] === "version") return { ok: false, stdout: "", stderr: "Cannot connect to the Docker daemon" };
+      if (cmd === "docker" && args[0] === "--version") return { ok: true, stdout: "Docker version 27.3.1", stderr: "" };
+      if (cmd === "sh" && args[1]?.includes("systemctl --user")) return { ok: false, stdout: "", stderr: "Failed to connect to bus" };
+      if (cmd === "sudo" && args[0] === "-n") return { ok: false, stdout: "", stderr: "sudo: a password is required" };
+      if (cmd === "which" && args[0] === "pkexec") return { ok: true, stdout: "/usr/bin/pkexec", stderr: "" };
+      if (cmd === "pkexec") return { ok: false, stdout: "", stderr: "pkexec must be setuid root" };
+      return { ok: false, stdout: "", stderr: "" };
+    },
+  });
+  const res = await installer.startDockerDaemon();
+  assert.equal(res.ok, false);
+  assert.match(res.error || "", /sudo systemctl enable --now docker/);
+  assert.doesNotMatch(res.error || "", /^pkexec must be setuid root$/);
 });
