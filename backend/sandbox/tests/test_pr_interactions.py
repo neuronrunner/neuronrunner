@@ -260,3 +260,45 @@ class PullRequestInteractionsTests(TestCase):
     def test_batch_pull_request_statuses_rejects_bad_numbers(self):
         res = self.client.get(f"{self.base}/github/pull-requests/statuses/?path=/workspace/app&numbers=1,abc")
         self.assertEqual(res.status_code, 400)
+
+    def test_explicit_repo_lookup_and_merged_commit_statuses(self):
+        bad_repo = self.client.get(f"{self.base}/github/pull-requests/42/?repo=../etc/passwd")
+        self.assertEqual(bad_repo.status_code, 400)
+
+        pr_payload = {
+            "number": 42,
+            "title": "Add CI card",
+            "state": "open",
+            "user": {"login": "dev"},
+            "head": {"ref": "feat/ci-card", "sha": "abc123"},
+            "base": {"ref": "main", "sha": "def456"},
+            "additions": 40,
+            "deletions": 5,
+            "changed_files": 2,
+            "commits": 1,
+        }
+        runs_payload = {
+            "check_runs": [
+                {"id": 1, "name": "CI/backend", "status": "completed", "conclusion": "success", "output": {"title": "OK"}},
+            ]
+        }
+        statuses_payload = {
+            "statuses": [
+                {"id": 2, "context": "Vercel", "state": "pending", "description": "Building preview", "target_url": "https://vercel.com/build"},
+                {"id": 3, "context": "CI/backend", "state": "failure", "description": "duplicate ignored"},
+            ]
+        }
+        with patch("sandbox.repository_views.read_repository") as mock_vm, patch(
+            "sandbox.repository_views.requests.get",
+            side_effect=[_mock_resp(pr_payload), _mock_resp(runs_payload), _mock_resp(statuses_payload)],
+        ):
+            pr_res = self.client.get(f"{self.base}/github/pull-requests/42/?repo=acme/subrepo")
+            checks_res = self.client.get(f"{self.base}/github/pull-requests/42/checks/?repo=acme/subrepo&ref=abc123")
+        mock_vm.assert_not_called()
+        self.assertEqual(pr_res.status_code, 200, pr_res.content)
+        self.assertEqual(pr_res.json()["repository"], "acme/subrepo")
+        self.assertEqual(checks_res.status_code, 200, checks_res.content)
+        names = [c["name"] for c in checks_res.json()["checks"]]
+        self.assertEqual(names, ["CI/backend", "Vercel"])
+        self.assertEqual(checks_res.json()["checks"][0]["conclusion"], "success")
+        self.assertEqual(checks_res.json()["checks"][1]["status"], "in_progress")

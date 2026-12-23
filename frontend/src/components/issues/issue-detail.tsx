@@ -61,6 +61,7 @@ import {
 } from "@/lib/issues-api";
 import { useRouter } from "@/lib/navigation";
 import { buildIssueAgentPrompt, issueBranchName } from "@/lib/issue-prompt";
+import { buildPullRequestPath, parsePullRequestUrl } from "@/lib/pr-links";
 import useChatStore from "@/stores/chat";
 import useGitAISessionsStore, {
   buildGitAISessionKey,
@@ -1042,7 +1043,14 @@ export function IssueDetail({
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => router.push(`/pull-requests?pr=${issue.pr_number}`)}
+                    onClick={() =>
+                      router.push(
+                        buildPullRequestPath(
+                          issue.pr_number!,
+                          parsePullRequestUrl(issue.pr_url || "")?.repo
+                        )
+                      )
+                    }
                     className="h-8 w-full justify-start gap-1.5 text-xs text-primary"
                   >
                     <LuGitPullRequest className="h-3.5 w-3.5" />
@@ -1062,18 +1070,34 @@ export function IssueDetail({
                     <LuGitPullRequest className="h-3.5 w-3.5" />
                     <span>{t("issues.openPrFromBranchBtn")}</span>
                   </Button>
-                ) : issue.pr_url ? (
-                  <a
-                    href={issue.pr_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs text-primary hover:underline"
-                  >
-                    <LuGitPullRequest className="h-3.5 w-3.5" />
-                    {t("issues.pullRequest")}
-                    <LuExternalLink className="h-3 w-3" />
-                  </a>
-                ) : null}
+                ) : issue.pr_url ? (() => {
+                  const parsedPr = parsePullRequestUrl(issue.pr_url);
+                  if (parsedPr) {
+                    return (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => router.push(parsedPr.internalPath)}
+                        className="h-8 w-full justify-start gap-1.5 text-xs text-primary"
+                      >
+                        <LuGitPullRequest className="h-3.5 w-3.5" />
+                        <span>{t("issues.pullRequestNumber", { number: parsedPr.prNumber })}</span>
+                      </Button>
+                    );
+                  }
+                  return (
+                    <a
+                      href={issue.pr_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs text-primary hover:underline"
+                    >
+                      <LuGitPullRequest className="h-3.5 w-3.5" />
+                      {t("issues.pullRequest")}
+                      <LuExternalLink className="h-3 w-3" />
+                    </a>
+                  );
+                })() : null}
               </div>
             )}
           </div>

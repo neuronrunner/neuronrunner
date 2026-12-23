@@ -618,6 +618,20 @@
       "failed": "{{total}} में से {{failed}} चेक विफल",
       "pending": "{{total}} में से {{pending}} चेक चल रहे हैं",
       "passed": "सभी {{total}} चेक सफल"
+    },
+    "summaryCard": {
+      "openPr": "खोलें",
+      "refresh": "PR स्थिति रीफ़्रेश करें",
+      "conflicts": "टक्कर",
+      "filesChanged": "{{count}} फ़ाइलें",
+      "commits": "{{count}} कमिट",
+      "checksPassed": "{{passed}}/{{total}} जाँच पास",
+      "checksFailed": "{{failed}}/{{total}} जाँच विफल",
+      "checksRunning": "{{pending}}/{{total}} जाँच चल रही हैं",
+      "checksPassedAndRunning": "{{passed}} पास · {{pending}} चल रही हैं",
+      "checksNeutral": "{{total}} जाँच पूर्ण",
+      "showAllChecks": "विवरण",
+      "hideChecks": "छिपाएँ"
     }
   },
   "githubAccount": {
