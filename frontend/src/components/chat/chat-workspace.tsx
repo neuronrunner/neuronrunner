@@ -170,6 +170,8 @@ const ChatWorkspace = () => {
   const bottomAnchorRef = useRef<HTMLDivElement>(null);
   const streamAnchorRef = useRef<HTMLDivElement | null>(null);
   const promptWrapperRef = useRef<HTMLDivElement>(null);
+  const bottomGradientRef = useRef<HTMLDivElement>(null);
+  const lastComposerPaddingRef = useRef<number>(144);
 
   const sendingPositionRef = useRef<PromptPosition | null>(null);
   const transitionEndsAtRef = useRef(0);
@@ -251,6 +253,53 @@ const ChatWorkspace = () => {
       updateLatestTurnSpace();
     }
   });
+
+  useLayoutEffect(() => {
+    if (isLandingMode) return;
+    const promptEl = promptWrapperRef.current;
+    const content = contentContainerRef.current;
+    if (!promptEl || !content) return;
+
+    const syncComposerInset = () => {
+      const composerHeight = Math.ceil(promptEl.offsetHeight);
+      if (composerHeight <= 0) return;
+
+      const container = scrollContainerRef.current;
+      const nextPadding = Math.max(128, composerHeight + 40);
+      const nextGradientHeight = Math.max(140, composerHeight + 44);
+      const prevPadding = lastComposerPaddingRef.current;
+      const distanceFromBottom = container
+        ? container.scrollHeight - container.clientHeight - container.scrollTop
+        : Infinity;
+      const keepAtBottom =
+        nextPadding > prevPadding &&
+        (distanceFromBottom <= 48 || shouldAutoScrollRef.current) &&
+        Date.now() >= suppressAutoScrollUntilRef.current;
+
+      content.style.paddingBottom = `${nextPadding}px`;
+      if (bottomGradientRef.current) {
+        bottomGradientRef.current.style.height = `${nextGradientHeight}px`;
+      }
+      lastComposerPaddingRef.current = nextPadding;
+      updateLatestTurnSpace();
+
+      if (keepAtBottom && container) {
+        programmaticScrollRef.current = true;
+        container.scrollTop = container.scrollHeight;
+        requestAnimationFrame(() => {
+          programmaticScrollRef.current = false;
+        });
+      }
+    };
+
+    syncComposerInset();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncComposerInset);
+    observer.observe(promptEl);
+    return () => {
+      observer.disconnect();
+    };
+  }, [isLandingMode, activeSessionKey, updateLatestTurnSpace]);
 
   useLayoutEffect(() => {
     if (activeSessionKey === "new-landing") {
@@ -1028,7 +1077,10 @@ const ChatWorkspace = () => {
       )}
 
       {!isLandingMode && (
-        <div className="absolute bottom-0 left-0 right-0 h-[140px] pointer-events-none z-10 bg-gradient-to-t from-background via-background/40 to-transparent" />
+        <div
+          ref={bottomGradientRef}
+          className="absolute bottom-0 left-0 right-0 h-[140px] pointer-events-none z-10 bg-gradient-to-t from-background via-background/40 to-transparent"
+        />
       )}
 
       <div

@@ -12,15 +12,84 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     ca-certificates \
     curl \
+    dbus-x11 \
+    fluxbox \
+    fonts-dejavu-core \
     git \
     jq \
     nodejs \
+    novnc \
     npm \
     openssh-client \
     procps \
     ripgrep \
     unzip \
+    websockify \
+    x11-xserver-utils \
+    x11vnc \
+    xterm \
+    xvfb \
+    && mkdir -p /tmp/.X11-unix \
+    && chmod 1777 /tmp/.X11-unix \
     && rm -rf /var/lib/apt/lists/*
+
+RUN cat <<'EOF' >/usr/local/bin/start-desktop.sh
+#!/bin/sh
+set -eu
+
+is_port_open() {
+  python3 - "$1" <<'PY' >/dev/null 2>&1
+import socket, sys
+s = socket.socket()
+s.settimeout(0.3)
+sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)
+PY
+}
+
+if is_port_open 6080; then
+  exit 0
+fi
+
+NOVNC_DIR=$(ls -d /usr/share/novnc /opt/novnc 2>/dev/null | head -n1 || true)
+if [ -z "$NOVNC_DIR" ]; then
+  echo "noVNC directory not found" >&2
+  exit 42
+fi
+
+if [ ! -S /tmp/.X11-unix/X1 ]; then
+  nohup Xvfb :1 -screen 0 1280x720x24 -ac </dev/null >/tmp/xvfb.log 2>&1 &
+  i=0
+  while [ "$i" -lt 30 ] && [ ! -S /tmp/.X11-unix/X1 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+fi
+
+if command -v fluxbox >/dev/null 2>&1 && ! pgrep -x fluxbox >/dev/null 2>&1; then
+  DISPLAY=:1 nohup fluxbox </dev/null >/tmp/fluxbox.log 2>&1 &
+fi
+
+if ! is_port_open 5901; then
+  DISPLAY=:1 nohup x11vnc -display :1 -nopw -forever -shared -rfbport 5901 -localhost </dev/null >/tmp/x11vnc.log 2>&1 &
+  i=0
+  while [ "$i" -lt 30 ] && ! is_port_open 5901; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+fi
+
+nohup websockify --web="$NOVNC_DIR" 6080 127.0.0.1:5901 </dev/null >/tmp/novnc.log 2>&1 &
+i=0
+while [ "$i" -lt 50 ]; do
+  if is_port_open 6080; then
+    exit 0
+  fi
+  sleep 0.1
+  i=$((i + 1))
+done
+exit 1
+EOF
+RUN chmod 755 /usr/local/bin/start-desktop.sh
 
 RUN groupadd --system --gid 10001 sandbox \
     && useradd --system --uid 10001 --gid sandbox --create-home --shell /bin/bash sandbox \
@@ -30,5 +99,7 @@ RUN groupadd --system --gid 10001 sandbox \
 ENV HOME=/home/sandbox
 USER sandbox
 WORKDIR /workspace
+
+EXPOSE 6080
 
 CMD ["sleep", "infinity"]

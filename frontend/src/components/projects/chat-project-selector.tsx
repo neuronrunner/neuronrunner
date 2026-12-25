@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   LuArrowLeft,
+  LuBox,
   LuCheck,
   LuChevronDown,
   LuFolderCode,
@@ -70,8 +71,26 @@ export default function ChatProjectSelector() {
     };
   }, []);
 
+  const isLocalDocker = activeLocalTarget?.kind === "docker";
   const isLocalComputer =
     activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder";
+
+  if (isLocalDocker && activeLocalTarget?.kind === "docker") {
+    const containerLabel = activeLocalTarget.label || activeLocalTarget.containerName;
+    const workdir = activeLocalTarget.workdir || "/workspace";
+    return (
+      <div
+        className="flex min-w-0 items-center gap-2 px-2.5 py-1.5 text-left text-sm font-medium text-foreground"
+        title={`${containerLabel} (${workdir})`}
+      >
+        <LuBox className="h-4 w-4 shrink-0 text-sky-500" />
+        <span className="max-w-44 truncate">{containerLabel}</span>
+        <span className="truncate font-mono text-xs font-normal text-muted-foreground">
+          {workdir}
+        </span>
+      </div>
+    );
+  }
 
   const selected =
     current?.workspace_uuid === workspaceUuid &&

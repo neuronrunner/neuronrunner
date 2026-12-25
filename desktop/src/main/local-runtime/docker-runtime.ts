@@ -300,6 +300,10 @@ export class LocalDockerRuntime {
   private readonly installer: DockerInstaller;
   private readonly sleep: (ms: number) => Promise<void>;
   private lastHostCpuSample: { idle: number; total: number } | null = null;
+  private desktopStartInFlight = new Map<
+    string,
+    Promise<{ ok: boolean; url?: string; error?: string }>
+  >();
 
   constructor(options?: {
     backendUrl?: string;
@@ -807,6 +811,20 @@ export class LocalDockerRuntime {
     if (!isManagedContainerName(trimmed)) {
       return { ok: false, error: "Invalid local Docker container name." };
     }
+    const inFlight = this.desktopStartInFlight.get(trimmed);
+    if (inFlight) {
+      return inFlight;
+    }
+    const promise = this.getDesktopUrlInternal(trimmed).finally(() => {
+      this.desktopStartInFlight.delete(trimmed);
+    });
+    this.desktopStartInFlight.set(trimmed, promise);
+    return promise;
+  }
+
+  private async getDesktopUrlInternal(
+    trimmed: string
+  ): Promise<{ ok: boolean; url?: string; error?: string }> {
     const dockerCheck = await this.checkDockerVersion();
     if (!dockerCheck.ok) {
       return { ok: false, error: dockerCheck.error };
@@ -830,24 +848,77 @@ export class LocalDockerRuntime {
 
     // Best-effort start desktop services inside the container if installed and not running yet
     const startScript = [
-      "if ss -tln 2>/dev/null | grep -q ':6080 ' || netstat -tln 2>/dev/null | grep -q ':6080 '; then exit 0; fi",
-      "if [ -x /usr/local/bin/start-desktop.sh ]; then nohup /usr/local/bin/start-desktop.sh </dev/null >/tmp/nr-desktop.log 2>&1 & exit 0; fi",
+      "is_port_open() {",
+      "  if command -v python3 >/dev/null 2>&1; then",
+      "    python3 -c \"import socket,sys; s=socket.socket(); s.settimeout(0.3); sys.exit(0 if s.connect_ex(('127.0.0.1', int('$1')))==0 else 1)\" >/dev/null 2>&1",
+      "    return $?",
+      "  fi",
+      "  ss -tln 2>/dev/null | grep -q \":$1 \" || netstat -tln 2>/dev/null | grep -q \":$1 \"",
+      "}",
+      "if is_port_open 6080; then exit 0; fi",
+      "if [ -x /usr/local/bin/start-desktop.sh ]; then",
+      "  nohup /usr/local/bin/start-desktop.sh </dev/null >/tmp/nr-desktop.log 2>&1 &",
+      "  i=0; while [ \"$i\" -lt 50 ]; do if is_port_open 6080; then exit 0; fi; sleep 0.1; i=$((i+1)); done",
+      "  exit 1",
+      "fi",
       "if command -v Xvfb >/dev/null 2>&1 && command -v x11vnc >/dev/null 2>&1 && command -v websockify >/dev/null 2>&1; then",
-      "  nohup Xvfb :1 -screen 0 1280x720x24 </dev/null >/tmp/xvfb.log 2>&1 &",
-      "  sleep 0.5",
-      "  DISPLAY=:1 nohup x11vnc -display :1 -nopw -forever -shared -rfbport 5901 </dev/null >/tmp/x11vnc.log 2>&1 &",
       "  NOVNC_DIR=$(ls -d /usr/share/novnc /opt/novnc 2>/dev/null | head -n1)",
-      "  if [ -n \"$NOVNC_DIR\" ]; then nohup websockify --web=\"$NOVNC_DIR\" 6080 localhost:5901 </dev/null >/tmp/novnc.log 2>&1 & exit 0; fi",
+      "  if [ -z \"$NOVNC_DIR\" ]; then exit 42; fi",
+      "  mkdir -p /tmp/.X11-unix 2>/dev/null || true",
+      "  chmod 1777 /tmp/.X11-unix 2>/dev/null || true",
+      "  if [ ! -S /tmp/.X11-unix/X1 ]; then",
+      "    nohup Xvfb :1 -screen 0 1280x720x24 -ac </dev/null >/tmp/xvfb.log 2>&1 &",
+      "    i=0; while [ \"$i\" -lt 30 ] && [ ! -S /tmp/.X11-unix/X1 ]; do sleep 0.1; i=$((i+1)); done",
+      "  fi",
+      "  if command -v fluxbox >/dev/null 2>&1 && ! pgrep -x fluxbox >/dev/null 2>&1; then",
+      "    DISPLAY=:1 nohup fluxbox </dev/null >/tmp/fluxbox.log 2>&1 &",
+      "  elif command -v openbox >/dev/null 2>&1 && ! pgrep -x openbox >/dev/null 2>&1; then",
+      "    DISPLAY=:1 nohup openbox </dev/null >/tmp/openbox.log 2>&1 &",
+      "  elif command -v xfwm4 >/dev/null 2>&1 && ! pgrep -x xfwm4 >/dev/null 2>&1; then",
+      "    DISPLAY=:1 nohup xfwm4 </dev/null >/tmp/xfwm4.log 2>&1 &",
+      "  fi",
+      "  if ! is_port_open 5901; then",
+      "    DISPLAY=:1 nohup x11vnc -display :1 -nopw -forever -shared -rfbport 5901 -localhost </dev/null >/tmp/x11vnc.log 2>&1 &",
+      "    i=0; while [ \"$i\" -lt 30 ] && ! is_port_open 5901; do sleep 0.1; i=$((i+1)); done",
+      "  fi",
+      "  nohup websockify --web=\"$NOVNC_DIR\" 6080 127.0.0.1:5901 </dev/null >/tmp/novnc.log 2>&1 &",
+      "  i=0; while [ \"$i\" -lt 50 ]; do if is_port_open 6080; then exit 0; fi; sleep 0.1; i=$((i+1)); done",
+      "  exit 1",
       "fi",
       "exit 42",
     ].join("\n");
 
-    const startRes = await this.runCmd("docker", ["exec", trimmed, "sh", "-lc", startScript], 10_000);
+    const startRes = await this.runCmd("docker", ["exec", trimmed, "sh", "-lc", startScript], 15_000);
     if (!startRes.ok) {
-      return {
-        ok: false,
-        error: "Desktop environment (Xvfb / x11vnc / noVNC) is not installed in this container image.",
-      };
+      const installScript = [
+        "if ! command -v apt-get >/dev/null 2>&1; then exit 43; fi",
+        "export DEBIAN_FRONTEND=noninteractive",
+        "apt-get update -qq",
+        "apt-get install -y --no-install-recommends xvfb x11vnc novnc websockify fluxbox xterm x11-xserver-utils fonts-dejavu-core",
+        "mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix",
+        "rm -rf /var/lib/apt/lists/*",
+      ].join(" && ");
+
+      const installRes = await this.runCmd(
+        "docker",
+        ["exec", "-u", "0", trimmed, "sh", "-lc", installScript],
+        240_000
+      );
+      if (!installRes.ok) {
+        return {
+          ok: false,
+          error:
+            "Desktop environment (Xvfb / x11vnc / noVNC) is not installed in this container image and automatic installation failed.",
+        };
+      }
+
+      const retryRes = await this.runCmd("docker", ["exec", trimmed, "sh", "-lc", startScript], 15_000);
+      if (!retryRes.ok) {
+        return {
+          ok: false,
+          error: "Desktop environment was installed, but noVNC failed to start inside the container.",
+        };
+      }
     }
 
     return {
