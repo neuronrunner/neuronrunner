@@ -170,6 +170,9 @@ test("ChatWorkspace preserves activeSessionKey and renders user message immediat
     if (id === "@/components/prompt-input") return { __esModule: true, default: () => React.createElement("textarea", { "data-testid": "prompt-textarea" }) };
     if (id === "@/components/loading-dots") return { LoadingDots: stub("LoadingDots") };
     if (id === "@/components/chat/chat-message") return { __esModule: true, default: ({ message }) => React.createElement("div", { "data-testid": "chat-msg" }, message.content) };
+    if (id === "@/hooks/use-workspace-repo-slugs") return { useWorkspaceRepoSlugs: () => [] };
+    if (id === "@/lib/pr-links") return { extractGitHubRepoSlug: () => null };
+    if (id === "@/components/chat/chat-pr-summaries") return { collectChatPullRequestSummaries: () => ({ seen: new Set(), linksByMessage: new Map() }) };
     if (id === "@/components/chat/normalize-tool-calls") return { mergeRequestUpdateMessage: (m) => m, applyRequestStreamDelta: (m) => ({ message: m, needsSync: false }) };
     if (id === "@/lib/request-stream") return { subscribeToRequest: () => ({ close: () => {}, requestSync: () => {} }) };
     if (id === "@/lib/axios") return { workspaceHeaders: () => ({}) };

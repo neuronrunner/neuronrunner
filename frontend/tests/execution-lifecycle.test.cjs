@@ -33,6 +33,7 @@ function load(name) {
   loaded.paths = Module._nodeModulePaths(path.dirname(filename));
   loaded.require = id => {
     if (id === '@/lib/utils') return { cn: (...values) => values.filter(Boolean).join(' '), formatModelIdentifier: value => value };
+    if (id === '@/lib/pr-links') return load('../../lib/pr-links.ts');
     if (id === '@/lib/reasoning') return load('../../lib/reasoning.ts');
     if (id === '@/components/markdown-renderer') return { __esModule: true, default: text };
     if (id === '@/components/content-renderer') return { __esModule: true, default: empty, ToolOutputCard: empty, normalizeMediaUrl: value => value };
@@ -44,6 +45,11 @@ function load(name) {
     if (id === '@/lib/desktop-bridge') return { getDesktopBridge: () => null };
     if (id === '@/i18n') return { __esModule: true, default: { t: tChat } };
     if (id === 'react-i18next') return { useTranslation: () => ({ t: tChat, i18n: { resolvedLanguage: 'en' } }) };
+    if (id === '@/components/chat/pr-summary-card') return {
+      PullRequestSummaryList: ({ links }) => links.map(link => React.createElement('div', {
+        key: `${link.repo}#${link.prNumber}`, 'data-pr-card': `${link.repo.toLowerCase()}#${link.prNumber}`,
+      })),
+    };
     if (id === '@/components/ui/toaster') return { toaster: { create() {} } };
     if (['@/components/markdown-image', '@/components/chat-error-message', '@/components/image-gallery', '@/components/message-attachments', '@/components/chat/diff-view', './diff-view'].includes(id)) return { __esModule: true, default: empty, DiffContentBlock: empty };
     if (id.startsWith('@/components/chat/')) {
@@ -216,4 +222,35 @@ test('read tool resolves workspace file paths and renders as direct open-file ac
   assert.ok(html.includes('/workspace/my-repo/src/app.tsx'));
   assert.ok(html.includes('cursor-pointer'));
   assert.ok(!html.includes('Read 120 lines (4821 chars)'));
+});
+
+test('historical and live assistant replies render one summary per PR per conversation', () => {
+  const { collectChatPullRequestSummaries } = load('chat-pr-summaries.ts');
+  const repo = 'acme/app';
+  const initial = '[Opened PR #65](/pull-requests?pr=65)';
+  const duplicate = '[Checks passed](https://github.com/ACME/App/pull/65/checks)';
+  const first = {
+    role: 'assistant', type: 'text', content: duplicate,
+    phases: [
+      { type: 'content', chunk: initial, round: 0 },
+      { type: 'tool_call', toolCallId: 'check', toolName: 'shell_exec', round: 0 },
+      { type: 'content', chunk: duplicate, round: 1 },
+    ],
+  };
+  const followUp = { role: 'assistant', type: 'text', content: '[Merged](/pull-requests?repo=acme/app&pr=65&state=closed)' };
+  const live = { role: 'assistant', type: 'text', content: `${duplicate} and https://github.com/acme/api/pull/65` };
+  const history = collectChatPullRequestSummaries([first, followUp], [repo], repo);
+  const liveSummaries = collectChatPullRequestSummaries([live], [repo], repo, history.seen);
+  const html = renderToStaticMarkup([first, followUp, live].map((message, index) => React.createElement(ChatMessage, {
+    key: index, message, isLive: message === live,
+    pullRequestSummaries: (message === live ? liveSummaries : history).linksByMessage.get(message),
+  })));
+  const cards = [...html.matchAll(/data-pr-card="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(cards, ['acme/app#65', 'acme/api#65']);
+  assert.equal(history.linksByMessage.get(first)[0].repo, repo);
+  assert.equal(history.linksByMessage.has(followUp), false);
+  assert.match(html, /Merged/);
+  assert.match(html, /Checks passed/);
+  assert.deepEqual([...history.seen], ['acme/app#65']);
+  assert.deepEqual(collectChatPullRequestSummaries([followUp], [repo], repo).linksByMessage.get(followUp).map(link => link.prNumber), [65]);
 });
