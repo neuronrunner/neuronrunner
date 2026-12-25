@@ -12,6 +12,8 @@ import { toaster } from "@/components/ui/toaster";
 import useChatStore, { type Message } from "@/stores/chat";
 import useModelStore from "@/stores/search-models";
 import StreamView from "@/components/chat/stream-view";
+import { PullRequestSummaryList } from "@/components/chat/pr-summary-card";
+import type { ParsedPullRequestLink } from "@/lib/pr-links";
 import { buildStreamFromMessage } from "@/components/chat/stream-builder";
 import MessageAttachments from "@/components/message-attachments";
 import DiffView from "@/components/chat/diff-view";
@@ -21,6 +23,7 @@ import { isReasoningTier } from "@/lib/reasoning";
 interface ChatMessageProps {
   message: Message;
   isLive?: boolean;
+  pullRequestSummaries?: ParsedPullRequestLink[];
 }
 
 function formatResponseDuration(
@@ -58,6 +61,7 @@ function formatResponseDuration(
 const ChatMessage = memo(function ChatMessage({
   message,
   isLive = false,
+  pullRequestSummaries,
 }: ChatMessageProps) {
   const { t } = useTranslation("chat");
   const setSelectedModel = useChatStore((state) => state.setSelectedModel);
@@ -239,6 +243,7 @@ const ChatMessage = memo(function ChatMessage({
                       )}
                     </div>
                   )}
+                  {pullRequestSummaries && <PullRequestSummaryList links={pullRequestSummaries} />}
                   {message.error && (
                     <div className="mt-2">
                       <ChatErrorMessage message={message.error} />

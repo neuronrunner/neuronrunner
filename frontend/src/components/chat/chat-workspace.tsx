@@ -14,6 +14,9 @@ import useRecentModelsStore from "@/stores/recent-models";
 import PromptInput from "@/components/prompt-input";
 import { ChatLoadingDots } from "@/components/loading-dots";
 import ChatMessage from "@/components/chat/chat-message";
+import { collectChatPullRequestSummaries } from "@/components/chat/chat-pr-summaries";
+import { useWorkspaceRepoSlugs } from "@/hooks/use-workspace-repo-slugs";
+import { extractGitHubRepoSlug } from "@/lib/pr-links";
 import { applyRequestStreamDelta, mergeRequestUpdateMessage } from "@/components/chat/normalize-tool-calls";
 import {
   LOCAL_AGENT_TARGET_CHANGED_EVENT,
@@ -957,6 +960,21 @@ const ChatWorkspace = () => {
       currentMessage.content_blocks?.length ||
       false);
 
+  const workspaceRepoSlugs = useWorkspaceRepoSlugs();
+  const defaultRepo = extractGitHubRepoSlug(currentSandbox?.repo_full_name) ||
+    extractGitHubRepoSlug(currentSandbox?.repo_url) || undefined;
+  const prSummaries = useMemo(
+    () => collectChatPullRequestSummaries(filteredChain, workspaceRepoSlugs, defaultRepo),
+    [filteredChain, workspaceRepoSlugs, defaultRepo],
+  );
+  const livePrSummaries = useMemo(
+    () => isLiveTextStream && currentMessage
+      ? collectChatPullRequestSummaries([currentMessage], workspaceRepoSlugs, defaultRepo, prSummaries.seen)
+          .linksByMessage.get(currentMessage)
+      : undefined,
+    [isLiveTextStream, currentMessage, workspaceRepoSlugs, defaultRepo, prSummaries.seen],
+  );
+
   const showLivePlaceholder =
     isStreaming &&
     !isLiveTextStream &&
@@ -1024,7 +1042,7 @@ const ChatWorkspace = () => {
                       style={isLocallyCreated ? undefined : { animationDelay: `${180 + Math.min(index, 5) * 100}ms` }}
                       ref={index === latestTurnIndex ? latestTurnAnchorRef : undefined}
                     >
-                      <ChatMessage message={msg} />
+                      <ChatMessage message={msg} pullRequestSummaries={prSummaries.linksByMessage.get(msg)} />
                     </div>
                   );
                 })}
@@ -1046,6 +1064,7 @@ const ChatWorkspace = () => {
                         <ChatMessage
                           key="live-stream-message"
                           message={currentMessage}
+                          pullRequestSummaries={livePrSummaries}
                           isLive
                         />
                       </div>

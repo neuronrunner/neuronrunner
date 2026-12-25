@@ -1,6 +1,6 @@
 "use client";
 
-import React, { memo, useMemo, useState } from "react";
+import React, { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useInRouterContext } from "react-router-dom";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
@@ -9,12 +9,10 @@ import { LuCopy, LuCheck, LuGitPullRequest } from "react-icons/lu";
 import { cn } from "@/lib/utils";
 import MarkdownImage from "@/components/markdown-image";
 import { groupMarkdownImages } from "@/lib/markdown-images";
-import { readListCache } from "@/lib/list-cache";
 import { isKnownRoute } from "@/lib/navigation";
-import { parsePullRequestUrl, shouldRewriteGitHubPrLink, extractPullRequestLinksFromMarkdown } from "@/lib/pr-links";
-import useSandboxProjectsStore from "@/stores/sandbox-projects";
+import { parsePullRequestUrl, shouldRewriteGitHubPrLink } from "@/lib/pr-links";
+import { useWorkspaceRepoSlugs } from "@/hooks/use-workspace-repo-slugs";
 import InteractiveChoiceCard from "@/components/chat/interactive-choice-card";
-import { PullRequestSummaryList } from "@/components/chat/pr-summary-card";
 
 const KNOWN_LANGS = new Set([
   "tsx", "ts", "js", "scss", "html", "bash", "json", "python", "go", "rust",
@@ -173,42 +171,7 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
   style?: React.CSSProperties;
   className?: string;
 }) {
-  const sandboxes = useSandboxProjectsStore((state) => state.sandboxes);
-  const currentSandbox = useSandboxProjectsStore((state) => state.currentSandbox);
-  const workspaceSandboxUuid = useSandboxProjectsStore((state) => state.workspaceSandbox?.uuid);
-
-  const workspaceRepoSlugs = useMemo(() => {
-    const slugs = new Set<string>();
-    const add = (value?: string | null) => {
-      const clean = (value || "").trim();
-      if (clean) slugs.add(clean);
-    };
-    for (const sb of sandboxes) {
-      add(sb.repo_full_name);
-      add(sb.repo_url);
-    }
-    if (currentSandbox) {
-      add(currentSandbox.repo_full_name);
-      add(currentSandbox.repo_url);
-    }
-    if (workspaceSandboxUuid) {
-      const cached = readListCache<Array<{ github_repository?: string | null; remote_url?: string | null }>>(
-        `repositories:${workspaceSandboxUuid}`
-      );
-      if (Array.isArray(cached)) {
-        for (const repo of cached) {
-          add(repo.github_repository);
-          add(repo.remote_url);
-        }
-      }
-    }
-    return Array.from(slugs);
-  }, [sandboxes, currentSandbox, workspaceSandboxUuid]);
-
-  const referencedPrs = useMemo(
-    () => extractPullRequestLinksFromMarkdown(markdown, workspaceRepoSlugs),
-    [markdown, workspaceRepoSlugs]
-  );
+  const workspaceRepoSlugs = useWorkspaceRepoSlugs();
 
   return (
     <div style={style} className={cn("w-full min-w-0 overflow-hidden leading-relaxed text-foreground", className)}>
@@ -372,7 +335,6 @@ const MarkdownRenderer = memo(function MarkdownRenderer({
       >
         {markdown}
       </ReactMarkdown>
-      {referencedPrs.length > 0 && <PullRequestSummaryList links={referencedPrs} />}
     </div>
   );
 });
