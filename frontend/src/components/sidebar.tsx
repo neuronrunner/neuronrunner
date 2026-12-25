@@ -28,6 +28,7 @@ import {
   LuLoader as LuLoader2,
   LuServer,
   LuFolderOpen,
+  LuBox,
 } from "react-icons/lu";
 import { useRouter, usePathname } from "@/lib/navigation";
 import { useTheme } from "next-themes";
@@ -400,9 +401,7 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
 
   const isLocalDockerActive = activeLocalTarget?.kind === "docker";
   const isLocalComputerActive =
-    activeLocalTarget?.kind === "local" ||
-    activeLocalTarget?.kind === "folder" ||
-    isLocalDockerActive;
+    activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder";
 
   const nonTerminatedRuntimes = useMemo(
     () => (runtimes || []).filter((r) => r.status !== "terminated"),
@@ -435,6 +434,7 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
   }, [cloudWorkspaceProjects, defaultOwnerRuntimeUuid]);
 
   const visibleProjects = useMemo(() => {
+    if (isLocalDockerActive) return [];
     if (isLocalComputerActive) return localEnvProjects;
     if (frontendExtension.edition !== "cloud") return cloudWorkspaceProjects;
     if (showAllMachines || !activeRuntimeUuid) return cloudWorkspaceProjects;
@@ -443,6 +443,7 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
       return activeRuntimeUuid === defaultOwnerRuntimeUuid || nonTerminatedRuntimes.length <= 1;
     });
   }, [
+    isLocalDockerActive,
     isLocalComputerActive,
     localEnvProjects,
     cloudWorkspaceProjects,
@@ -601,18 +602,11 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
   const handleProjectHeaderClick = useCallback(async (project: IProject) => {
     if (project.runtime_kind === "local") {
       useSandboxProjectsStore.setState({ currentSandbox: project });
-      if (isLocalDockerActive && activeLocalTarget?.kind === "docker") {
-        setActiveLocalAgentTarget({
-          ...activeLocalTarget,
-          folderPath: project.filesystem_path,
-        });
-      } else {
-        setActiveLocalAgentTarget({
-          kind: "local",
-          label: "This Computer",
-          folderPath: project.filesystem_path,
-        });
-      }
+      setActiveLocalAgentTarget({
+        kind: "local",
+        label: "This Computer",
+        folderPath: project.filesystem_path,
+      });
       void fetchConversations(false, project.uuid);
       router.push(`/projects/${project.slug}`);
       closeSidebarOnMobile();
@@ -622,7 +616,7 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
     await fetchConversations(false, project.uuid);
     router.push(`/projects/${project.slug}`);
     closeSidebarOnMobile();
-  }, [isLocalDockerActive, activeLocalTarget, pickSandbox, fetchConversations, router, closeSidebarOnMobile]);
+  }, [pickSandbox, fetchConversations, router, closeSidebarOnMobile]);
 
   const projectConversationMap = useMemo(() => {
     const map: Record<string, string[]> = {};
@@ -817,7 +811,37 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                 </div>
               )}
 
-              {isProjectsLoading && visibleProjects.length === 0 && (!isLocalComputerActive || fallbackLocalFolders.length === 0) ? (
+              {isLocalDockerActive && activeLocalTarget?.kind === "docker" ? (
+                <div className="mt-1 px-1">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      useWorkspaceTabsStore.getState().openFilesTab();
+                      closeSidebarOnMobile();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        useWorkspaceTabsStore.getState().openFilesTab();
+                        closeSidebarOnMobile();
+                      }
+                    }}
+                    title={`${activeLocalTarget.label || activeLocalTarget.containerName}: ${activeLocalTarget.workdir || "/workspace"}`}
+                    className="flex items-center gap-2 rounded-lg px-2 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground cursor-pointer"
+                  >
+                    <LuBox className="h-4 w-4 shrink-0 text-sky-500" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium text-foreground">
+                        {activeLocalTarget.workdir || "/workspace"}
+                      </div>
+                      <div className="truncate text-[11px] text-muted-foreground">
+                        Container workspace
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : isProjectsLoading && visibleProjects.length === 0 && (!isLocalComputerActive || fallbackLocalFolders.length === 0) ? (
                 <div className="flex justify-center items-center h-12">
                   <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
                 </div>
@@ -970,18 +994,11 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                           key={lp.id}
                           onClick={() => {
                             useSandboxProjectsStore.setState({ currentSandbox: null });
-                            if (isLocalDockerActive && activeLocalTarget?.kind === "docker") {
-                              setActiveLocalAgentTarget({
-                                ...activeLocalTarget,
-                                folderPath: lp.path,
-                              });
-                            } else {
-                              setActiveLocalAgentTarget({
-                                kind: "local",
-                                label: "This Computer",
-                                folderPath: lp.path,
-                              });
-                            }
+                            setActiveLocalAgentTarget({
+                              kind: "local",
+                              label: "This Computer",
+                              folderPath: lp.path,
+                            });
                           }}
                           title={lp.path}
                           className={cn(

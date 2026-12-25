@@ -27,6 +27,9 @@ import {
   type LocalAgentTarget,
   type LocalResourceMetrics,
 } from "@/lib/desktop-bridge";
+import { resetChatForMachineSwitch } from "@/lib/machine-switch";
+import { usePathname, useRouter } from "@/lib/navigation";
+import useSandboxProjectsStore from "@/stores/sandbox-projects";
 import { cn } from "@/lib/utils";
 
 const MAX_HISTORY_POINTS = 20;
@@ -134,6 +137,8 @@ export function LocalTelemetryControl({
   showSwitchToCloud?: boolean;
 }) {
   const { t } = useTranslation("workspace");
+  const pathname = usePathname();
+  const router = useRouter();
   const bridge = getDesktopBridge();
   const targetKind = target.kind;
   const targetContainer = target.containerName;
@@ -504,7 +509,16 @@ export function LocalTelemetryControl({
                 size="sm"
                 variant="outline"
                 onClick={() => {
+                  const currentSandbox = useSandboxProjectsStore.getState().currentSandbox;
+                  if (currentSandbox?.runtime_kind === "local") {
+                    useSandboxProjectsStore.setState({ currentSandbox: null });
+                  }
                   setActiveLocalAgentTarget(null);
+                  resetChatForMachineSwitch({
+                    pathname,
+                    push: router.push,
+                    chatMode: "chat",
+                  });
                   setOpen(false);
                 }}
                 className="h-7 px-2.5 text-[11px]"

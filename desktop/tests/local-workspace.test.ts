@@ -207,6 +207,35 @@ test("LocalDockerRuntime getDesktopUrl returns error when desktop services are u
   assert.match(res.error || "", /not installed/i);
 });
 
+test("LocalDockerRuntime getDesktopUrl installs desktop packages on demand and retries start", async () => {
+  const execCalls: string[][] = [];
+  const runtime = new LocalDockerRuntime({
+    commandRunner: async (_cmd, args) => {
+      if (args[0] === "version") return { ok: true, stdout: "27.0.0", stderr: "" };
+      if (args[0] === "port") return { ok: true, stdout: "127.0.0.1:50123", stderr: "" };
+      if (args[0] === "exec") {
+        execCalls.push(args);
+        // First exec (startScript) fails because desktop packages are missing
+        if (execCalls.length === 1) return { ok: false, stdout: "", stderr: "exit 42" };
+        // Second exec (installScript as root) succeeds
+        if (execCalls.length === 2) return { ok: true, stdout: "", stderr: "" };
+        // Third exec (retry startScript) succeeds
+        return { ok: true, stdout: "", stderr: "" };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+
+  const res = await runtime.getDesktopUrl("nr-local-slim");
+  assert.equal(res.ok, true);
+  assert.equal(res.url, "http://127.0.0.1:50123/vnc.html?autoconnect=true&resize=scale");
+  assert.equal(execCalls.length, 3);
+  assert.equal(execCalls[1][1], "-u");
+  assert.equal(execCalls[1][2], "0");
+  assert.equal(execCalls[1][3], "nr-local-slim");
+  assert.match(execCalls[1][6], /apt-get install/);
+});
+
 test("LocalWorkspaceFs rename rejects mixed docker/host and cross-container moves", async () => {
   const fsSvc = new LocalWorkspaceFs();
   const mixed1 = await fsSvc.rename("docker://nr-local-a/workspace/a.txt", "/tmp/a.txt");

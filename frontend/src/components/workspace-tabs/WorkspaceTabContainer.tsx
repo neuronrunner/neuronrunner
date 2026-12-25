@@ -134,6 +134,9 @@ const LocalDockerDesktopView: React.FC<{ containerName: string }> = ({ container
       <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-background p-6 text-center text-xs text-muted-foreground">
         <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
         <span>Connecting to {containerName} desktop…</span>
+        <span className="max-w-sm text-[11px] text-muted-foreground/80">
+          First connection may take up to a minute while desktop tools start.
+        </span>
       </div>
     );
   }

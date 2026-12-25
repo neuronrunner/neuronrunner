@@ -41,6 +41,8 @@ import {
   setActiveLocalAgentTarget,
 } from "@/lib/request-stream";
 import { useDesktopDockerSetup } from "@/hooks/use-desktop-docker-setup";
+import { resetChatForMachineSwitch } from "@/lib/machine-switch";
+import { usePathname, useRouter } from "@/lib/navigation";
 import {
   DEFAULT_RUNTIME,
   normalizeRuntimeName,
@@ -62,6 +64,8 @@ export default function OssSidebarMachineSwitcher({
 }: SidebarMachineSwitcherProps) {
   const { t } = useTranslation("workspace");
   const { t: tChat } = useTranslation("chat");
+  const pathname = usePathname();
+  const router = useRouter();
   const workspaceUuid = useWorkspacesStore((state) => state.currentWorkspaceUuid);
   const { items, maxConcurrent, running, supported, pending, error, loading } =
     useLocalRuntimesStore();
@@ -177,6 +181,8 @@ export default function OssSidebarMachineSwitcher({
   const localContainers: LocalDockerContainer[] = localStatus?.managedContainers ?? [];
 
   const handleSelectThisComputer = () => {
+    const wasAlreadyLocal =
+      activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder";
     const existingLocalEnv = localEnvProjects[0] || null;
     const existingFallback = getLocalComputerProjects()[0] || null;
     const currentPath =
@@ -191,6 +197,13 @@ export default function OssSidebarMachineSwitcher({
       label: "This Computer",
       folderPath: currentPath,
     });
+    if (!wasAlreadyLocal) {
+      resetChatForMachineSwitch({
+        pathname,
+        push: router.push,
+        chatMode: matchedEnv || currentPath ? "code" : "chat",
+      });
+    }
     setOpen(false);
   };
 
@@ -239,6 +252,8 @@ export default function OssSidebarMachineSwitcher({
         activeLocalTarget.containerName === container.containerName
       ) {
         setActiveLocalAgentTarget(null);
+        useSandboxProjectsStore.setState({ currentSandbox: null });
+        resetChatForMachineSwitch({ pathname, push: router.push, chatMode: "chat" });
       }
       notifyLocalContainersChanged();
       await refreshDesktopState();
@@ -302,7 +317,15 @@ export default function OssSidebarMachineSwitcher({
 
   const pickRuntime = async (runtime: LocalRuntime) => {
     if (!workspaceUuid) return;
+    const wasDifferentMachine = Boolean(activeLocalTarget) || selectedName !== runtime.name;
     setActiveLocalAgentTarget(null);
+    if (wasDifferentMachine) {
+      const currentSandbox = useSandboxProjectsStore.getState().currentSandbox;
+      if (currentSandbox?.runtime_kind === "local") {
+        useSandboxProjectsStore.setState({ currentSandbox: null });
+      }
+      resetChatForMachineSwitch({ pathname, push: router.push, chatMode: "chat" });
+    }
     if (isUp(runtime)) {
       select(workspaceUuid, runtime.name);
       setOpen(false);
@@ -317,6 +340,7 @@ export default function OssSidebarMachineSwitcher({
     if (await launch(workspaceUuid, draftName)) setDraft("");
   };
 
+  const isLocalDocker = activeLocalTarget?.kind === "docker";
   const isLocalComputer =
     activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder";
 
@@ -494,7 +518,15 @@ export default function OssSidebarMachineSwitcher({
                 <button
                   type="button"
                   onClick={() => {
+                    const wasLocal = Boolean(activeLocalTarget);
                     setActiveLocalAgentTarget(null);
+                    if (wasLocal) {
+                      const currentSandbox = useSandboxProjectsStore.getState().currentSandbox;
+                      if (currentSandbox?.runtime_kind === "local") {
+                        useSandboxProjectsStore.setState({ currentSandbox: null });
+                      }
+                      resetChatForMachineSwitch({ pathname, push: router.push, chatMode: "chat" });
+                    }
                     setOpen(false);
                   }}
                   className={cn(
@@ -588,12 +620,23 @@ export default function OssSidebarMachineSwitcher({
                         role={isRunning && !isRenaming ? "button" : undefined}
                         onClick={() => {
                           if (!isRunning || isRenaming) return;
+                          const wasSameDocker =
+                            activeLocalTarget?.kind === "docker" &&
+                            activeLocalTarget.containerName === c.containerName;
+                          useSandboxProjectsStore.setState({ currentSandbox: null });
                           setActiveLocalAgentTarget({
                             kind: "docker",
                             containerName: c.containerName,
                             label: c.name,
                             workdir: "/workspace",
                           });
+                          if (!wasSameDocker) {
+                            resetChatForMachineSwitch({
+                              pathname,
+                              push: router.push,
+                              chatMode: "code",
+                            });
+                          }
                           setOpen(false);
                         }}
                         className={cn(
@@ -699,19 +742,21 @@ export default function OssSidebarMachineSwitcher({
         </PopoverContent>
       </Popover>
 
-      <button
-        type="button"
-        aria-label={isLocalComputer ? "Add local folder" : tChat("sidebar.newProject")}
-        title={isLocalComputer ? "Add local folder" : tChat("sidebar.createProject")}
-        onClick={
-          isLocalComputer
-            ? () => void handleAddLocalFolder()
-            : onCreateProject
-        }
-        className="h-6 w-6 inline-flex shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-      >
-        <LuPlus className="h-3.5 w-3.5" />
-      </button>
+      {!isLocalDocker && (
+        <button
+          type="button"
+          aria-label={isLocalComputer ? "Add local folder" : tChat("sidebar.newProject")}
+          title={isLocalComputer ? "Add local folder" : tChat("sidebar.createProject")}
+          onClick={
+            isLocalComputer
+              ? () => void handleAddLocalFolder()
+              : onCreateProject
+          }
+          className="h-6 w-6 inline-flex shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+        >
+          <LuPlus className="h-3.5 w-3.5" />
+        </button>
+      )}
     </div>
   );
 }

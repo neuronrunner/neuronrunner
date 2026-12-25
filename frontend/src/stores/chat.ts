@@ -1111,21 +1111,22 @@ const useChatStore = create<ChatState>()(
             ? getActiveLocalAgentTarget()
             : null;
         const sandboxState = useSandboxProjectsStore.getState();
-        const matchedLocalSandbox = activeLocalTarget
-          ? (sandboxState.currentSandbox?.runtime_kind === "local" &&
-            (!activeLocalTarget.folderPath ||
-              sandboxState.currentSandbox.filesystem_path === activeLocalTarget.folderPath)
-              ? sandboxState.currentSandbox
-              : null) ||
-            (activeLocalTarget.folderPath
-              ? sandboxState.sandboxes.find(
-                  (s) =>
-                    s.runtime_kind === "local" &&
-                    s.filesystem_path === activeLocalTarget.folderPath,
-                )
-              : null) ||
-            null
-          : null;
+        const matchedLocalSandbox =
+          activeLocalTarget && activeLocalTarget.kind !== "docker"
+            ? (sandboxState.currentSandbox?.runtime_kind === "local" &&
+              (!activeLocalTarget.folderPath ||
+                sandboxState.currentSandbox.filesystem_path === activeLocalTarget.folderPath)
+                ? sandboxState.currentSandbox
+                : null) ||
+              (activeLocalTarget.folderPath
+                ? sandboxState.sandboxes.find(
+                    (s) =>
+                      s.runtime_kind === "local" &&
+                      s.filesystem_path === activeLocalTarget.folderPath,
+                  )
+                : null) ||
+              null
+            : null;
         const activeCloudProjectId =
           sandboxState.currentSandbox?.runtime_kind === "local"
             ? sandboxState.workspaceSandbox?.uuid
