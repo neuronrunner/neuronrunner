@@ -82,16 +82,6 @@ test("ChatWorkspace keeps one PromptInput slot, stable clientKey message keys, a
   assert.match(workspaceSource, /if \(createdFromNewUuid === uuid\) \{[\s\S]*?return;[\s\S]*?\}/);
 });
 
-test("chat store assigns and preserves clientKey when user_message_uuid replaces tempId", () => {
-  const chatStoreSource = fs.readFileSync(path.join(srcDir, "stores/chat.ts"), "utf8");
-
-  assert.match(chatStoreSource, /clientKey\?: string;/);
-  assert.match(chatStoreSource, /uuid: tempId,\s*\n\s*clientKey: tempId,/);
-  assert.match(chatStoreSource, /const nextMessages = \(actualTrimmed \|\| actualHasFiles\) \? \[\.\.\.state\.messages, provisionalUser\] : state\.messages;/);
-  assert.match(chatStoreSource, /uuid: (?:metadata\.user_message_uuid|acceptedUserMsgId), clientKey: m\.clientKey \?\? m\.uuid/);
-  assert.match(chatStoreSource, /existingClientKeys/);
-});
-
 test("PromptInput preserves textarea focus when handleSend runs while focus is inside the composer", () => {
   const promptInputSource = fs.readFileSync(path.join(srcDir, "components/prompt-input.tsx"), "utf8");
   assert.match(promptInputSource, /wrapperRef\.current\?\.contains\(document\.activeElement\)/);

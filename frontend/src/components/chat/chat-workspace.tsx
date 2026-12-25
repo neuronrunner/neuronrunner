@@ -77,12 +77,16 @@ const ChatWorkspace = () => {
   const router = useRouter();
   const uuid = pathname === "/new" ? undefined : (params?.uuid as string | undefined);
   const isNewRoute = pathname === "/new" || uuid === "new";
+  const onNewRouteRef = useRef(isNewRoute);
+  onNewRouteRef.current = isNewRoute;
+  const newSendControllerRef = useRef<AbortController | null>(null);
+  const navigatedConversationRef = useRef<string | null>(null);
 
   const {
     messages,
     isLoading,
     isStreaming,
-    isActivelyGenerating: isActivelyGeneratingGlobal,
+    isActivelyGenerating,
     sendMessage,
     fetchConversation,
     selectedModel,
@@ -99,7 +103,7 @@ const ChatWorkspace = () => {
     currentMessage,
     conversationId,
     activeRequestId,
-    abortController: abortControllerGlobal,
+    abortController,
     cancelGeneration,
     reset,
     reasoningLevel,
@@ -111,14 +115,6 @@ const ChatWorkspace = () => {
     draftPrompt,
     setDraftPrompt,
   } = useChatStore();
-  const generatingConversations = useChatStore((state) => state.generatingConversations);
-  // isActivelyGenerating / abortController are global: they belong to whichever
-  // conversation started the stream. Scope them to the one being viewed so other
-  // chats don't appear to be running.
-  const ownsLocalStream = Boolean(conversationId && generatingConversations?.[conversationId]);
-  const isActivelyGenerating = isActivelyGeneratingGlobal && ownsLocalStream;
-  const abortController = ownsLocalStream ? abortControllerGlobal : null;
-
   const { sandboxes, sandboxConversations, currentSandbox, linkConversationToSandbox, ensureSandboxes, pickSandbox } =
     useSandboxProjectsStore();
   const { token, user } = useAuthStore();
@@ -134,6 +130,8 @@ const ChatWorkspace = () => {
   if (trackedRouteKey !== currentRouteKey) {
     setTrackedRouteKey(currentRouteKey);
     if (isNewRoute || (uuid && createdFromNewUuid !== uuid)) {
+      navigatedConversationRef.current = null;
+      newSendControllerRef.current = null;
       setIsSendingFromNew(false);
       setSentMessageText("");
       setCreatedFromNewUuid(null);
@@ -175,7 +173,6 @@ const ChatWorkspace = () => {
 
   const sendingPositionRef = useRef<PromptPosition | null>(null);
   const transitionEndsAtRef = useRef(0);
-  const navigatedConversationRef = useRef<string | null>(null);
   const mountedRef = useRef(false);
 
   const programmaticScrollRef = useRef(false);
@@ -385,10 +382,11 @@ const ChatWorkspace = () => {
   );
 
   useEffect(() => {
-    if (isNewRoute && isSendingFromNew && conversationId) {
+    if (isNewRoute && isSendingFromNew && conversationId && abortController &&
+      abortController === newSendControllerRef.current) {
       navigateToConversation(conversationId);
     }
-  }, [isNewRoute, isSendingFromNew, conversationId, navigateToConversation]);
+  }, [isNewRoute, isSendingFromNew, conversationId, abortController, navigateToConversation]);
 
   // Auto-detect if conversation belongs to a workspace sandbox and activate Code mode
   useEffect(() => {
@@ -443,16 +441,9 @@ const ChatWorkspace = () => {
 
       const hasCachedMessages = (useChatStore.getState().conversationCache[uuid]?.messages?.length ?? 0) > 0;
       fetchConversation(uuid, { silent: hasCachedMessages });
-    } else if (uuid === "new") {
+    } else if (isNewRoute && !navigatedConversationRef.current) {
       setConversationId(null);
       fetchRef.current = "new";
-      useChatStore.setState({
-        messages: [],
-        currentMessage: null,
-        error: null,
-        isStreaming: false,
-        activeRequestId: null,
-      });
     }
 
     return () => {
@@ -460,9 +451,9 @@ const ChatWorkspace = () => {
       if (currentStoreState.isStreaming) {
         return;
       }
-      if (uuid === "new") fetchRef.current = null;
+      if (isNewRoute) fetchRef.current = null;
     };
-  }, [uuid, createdFromNewUuid, setConversationId, fetchConversation]);
+  }, [uuid, isNewRoute, createdFromNewUuid, setConversationId, fetchConversation]);
 
   useEffect(() => {
     if (uuid && uuid !== "new") {
@@ -838,13 +829,15 @@ const ChatWorkspace = () => {
 
       try {
         const currentSandboxUuid = currentSandbox?.uuid;
-        const sending = sendMessage(message, undefined, undefined, undefined, files);
+        const sending = sendMessage(message, undefined, undefined, null, files);
         const controller = useChatStore.getState().abortController;
+        newSendControllerRef.current = controller;
         const newUuid = await sending;
         if (currentSandboxUuid && newUuid && !newUuid.startsWith("temp-")) {
           linkConversationToSandbox(currentSandboxUuid, newUuid);
         }
-        if (!mountedRef.current || navigatedConversationRef.current) return;
+        if (!mountedRef.current || !onNewRouteRef.current || navigatedConversationRef.current ||
+          newSendControllerRef.current !== controller) return;
         if (controller?.signal.aborted) {
           setIsSendingFromNew(false);
           clearPromptTransition();
@@ -854,9 +847,9 @@ const ChatWorkspace = () => {
         if (!newUuid || newUuid.startsWith("temp-")) {
           throw new Error(useChatStore.getState().error || tLanding("home.errors.createConversationFailed"));
         }
-        navigateToConversation(newUuid, trimmed);
+        if (useChatStore.getState().conversationId === newUuid) navigateToConversation(newUuid, trimmed);
       } catch (err: any) {
-        if (!mountedRef.current || navigatedConversationRef.current) return;
+        if (!mountedRef.current || !onNewRouteRef.current || navigatedConversationRef.current) return;
         setIsSendingFromNew(false);
         setSentMessageText("");
         clearPromptTransition();
@@ -887,6 +880,8 @@ const ChatWorkspace = () => {
 
   const onSendConversation = useCallback(
     async (content: string, files?: File[]) => {
+      if (!uuid || uuid === "new") return;
+      const parentId = conversationId === uuid ? lastChainUuidRef.current : undefined;
       shouldAutoScrollRef.current = true;
       isUserScrollingRef.current = false;
       lastUserScrollTimeRef.current = 0;
@@ -905,9 +900,9 @@ const ChatWorkspace = () => {
       }
 
       if (draftPrompt) setDraftPrompt(null);
-      await sendMessage(content, lastChainUuidRef.current, undefined, undefined, files);
+      await sendMessage(content, parentId, undefined, uuid, files);
     },
-    [sendMessage, draftPrompt, setDraftPrompt]
+    [sendMessage, draftPrompt, setDraftPrompt, uuid, conversationId]
   );
 
   const onSend = useCallback(

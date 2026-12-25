@@ -8,6 +8,7 @@ const ts = require('typescript');
 global.localStorage = { getItem: key => key === 'token' ? 'test-token' : null, setItem() {}, removeItem() {} };
 global.window = { localStorage: global.localStorage };
 const sidebar = { conversations: [], setConversationTitle() {}, moveConversationToTop() {} };
+let subscribeToTestRequest;
 const projects = { currentSandbox: null, workspaceSandbox: null, linkConversationToSandbox() {}, fetchFiles() {} };
 
 function load(filename) {
@@ -20,7 +21,13 @@ function load(filename) {
     if (id === '@/components/ui/toaster') return { toaster: { create() {} } };
     if (id === '@/lib/axios') return { workspaceHeaders: () => ({ 'X-Workspace-ID': 'test-workspace' }) };
     if (id === '@/i18n') return { __esModule: true, default: { t: k => k } };
-    if (id === '@/lib/request-stream') return load(path.resolve(__dirname, '../src/lib/request-stream.ts'));
+    if (id === '@/lib/request-stream') {
+      const requestStream = load(path.resolve(__dirname, '../src/lib/request-stream.ts'));
+      return {
+        ...requestStream,
+        subscribeToRequest: options => (subscribeToTestRequest || requestStream.subscribeToRequest)(options),
+      };
+    }
     if (id === 'openai') return { __esModule: true, default: class {} };
     if (id === './sidebar') return { __esModule: true, default: { getState: () => sidebar } };
     if (id === './sandbox-projects') return { __esModule: true, default: { getState: () => projects } };
@@ -67,8 +74,6 @@ beforeEach(() => {
     selectedModelType: 'text',
     toolTimeouts: {},
     abortController: new AbortController(),
-    fetchAbortController: null,
-    requestId: 0,
     activeRequestId: 'req-456',
     error: null,
   });
@@ -155,4 +160,187 @@ test('stopStreaming stops stream and resets active generation flag while preserv
   const msgs = store.getState().messages;
   assert.equal(msgs.length, 1);
   assert.equal(msgs[0].content, 'Partial text...');
+});
+
+function mockCodexRequests(t) {
+  store.getState().reset();
+  store.setState({ conversationCache: {}, generatingConversations: {} });
+  const pending = new Map();
+  const streams = new Map();
+  const histories = new Map();
+  const originalFetch = global.fetch;
+
+  subscribeToTestRequest = options => {
+    streams.set(options.requestId, options);
+    return { close() {}, requestSync() {} };
+  };
+  global.fetch = async (url, options) => {
+    if (url.endsWith('/chat/requests/')) {
+      const body = JSON.parse(options.body);
+      return new Promise(resolve => pending.set(body.input, { resolve, body, signal: options.signal }));
+    }
+    const id = url.split('/').at(-2);
+    if (url.includes('/requests/')) return Response.json({ request: { status: 'failed' } });
+    assert.ok(histories.has(id), `Unexpected refresh of ${id}`);
+    return Response.json({ conversation: { uuid: id, messages: histories.get(id), requests: [] } });
+  };
+  t.after(() => {
+    subscribeToTestRequest = undefined;
+    global.fetch = originalFetch;
+  });
+
+  return {
+    pending,
+    async accept(prompt, id) {
+      pending.get(prompt).resolve(Response.json({
+        conversation_id: id, request_id: `req-${id}`, user_message_uuid: `user-${id}`,
+      }));
+      for (let attempts = 0; attempts < 20 && !streams.has(`req-${id}`); attempts++) {
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.ok(streams.has(`req-${id}`), `No subscription for ${id}`);
+      return streams.get(`req-${id}`);
+    },
+    complete(id, prompt, reply) {
+      histories.set(id, [
+        { uuid: `user-${id}`, role: 'user', content: prompt },
+        { uuid: `assistant-${id}`, role: 'assistant', content: reply, parent: `user-${id}` },
+      ]);
+      streams.get(`req-${id}`).onTerminal('completed', { partial_content: reply });
+    },
+  };
+}
+
+test('parallel Codex replies stay in their chats when the first request finishes in the background', { timeout: 3000 }, async (t) => {
+  const codex = mockCodexRequests(t);
+  store.getState().switchConversation('a');
+  const first = store.getState().sendMessage('Prompt A', 'parent-a', 'gpt-5-codex', 'a');
+  const temporaryUserA = store.getState().messages[0];
+  assert.match(temporaryUserA.uuid, /^temp-/);
+  assert.equal(temporaryUserA.clientKey, temporaryUserA.uuid);
+  store.getState().switchConversation('b');
+  const second = store.getState().sendMessage('Prompt B', 'parent-b', 'gpt-5-codex', 'b');
+  const [streamA, streamB] = await Promise.all([codex.accept('Prompt A', 'a'), codex.accept('Prompt B', 'b')]);
+
+  const requestA = codex.pending.get('Prompt A');
+  const requestB = codex.pending.get('Prompt B');
+  assert.deepEqual([requestA.body.conversation, requestA.body.parent_message_id], ['a', 'parent-a']);
+  assert.deepEqual([requestB.body.conversation, requestB.body.parent_message_id], ['b', 'parent-b']);
+  assert.equal(requestA.signal.aborted, false);
+  assert.equal(store.getState().activeRequestId, 'req-b');
+  assert.deepEqual(store.getState().messages.map(message => message.uuid), ['user-b']);
+
+  streamA.onSnapshot({ partial_content: 'Streaming A' });
+  streamB.onSnapshot({ partial_content: 'Streaming B' });
+  assert.equal(store.getState().conversationCache.a.currentMessage.content, 'Streaming A');
+  assert.equal(store.getState().currentMessage.content, 'Streaming B');
+  store.getState().switchConversation('a');
+  assert.equal(store.getState().abortController.signal, requestA.signal);
+  assert.equal(store.getState().currentMessage.content, 'Streaming A');
+  store.getState().switchConversation('b');
+
+  codex.complete('a', 'Prompt A', 'Reply A');
+  assert.equal(await first, 'a');
+  assert.equal(store.getState().conversationId, 'b');
+  assert.equal(store.getState().abortController.signal, requestB.signal);
+  assert.equal(store.getState().currentMessage.content, 'Streaming B');
+  assert.equal(store.getState().conversationCache.a.messages.at(-1).content, 'Reply A');
+  assert.equal(store.getState().conversationCache.a.messages[0].uuid, 'user-a');
+  assert.equal(store.getState().conversationCache.a.messages[0].clientKey, temporaryUserA.clientKey);
+
+  codex.complete('b', 'Prompt B', 'Reply B');
+  assert.equal(await second, 'b');
+  assert.deepEqual(store.getState().messages.map(message => message.content), ['Prompt B', 'Reply B']);
+  assert.equal(store.getState().isStreaming, false);
+});
+
+test('late creation and failure of a new Codex chat leave the visible chat intact', { timeout: 3000 }, async (t) => {
+  const codex = mockCodexRequests(t);
+  const first = store.getState().sendMessage('New A', undefined, 'gpt-5-codex', null);
+  store.getState().reset();
+  const second = store.getState().sendMessage('New B', undefined, 'gpt-5-codex', null);
+
+  await codex.accept('New B', 'b');
+  const streamA = await codex.accept('New A', 'a');
+  assert.equal(codex.pending.get('New A').body.conversation, undefined);
+  assert.equal(codex.pending.get('New B').body.conversation, undefined);
+  assert.equal(store.getState().conversationId, 'b');
+  assert.deepEqual(store.getState().messages.map(message => message.uuid), ['user-b']);
+  assert.deepEqual(store.getState().conversationCache.a.messages.map(message => message.uuid), ['user-a']);
+
+  streamA.onTerminal('failed', { error_message: 'Codex A failed' });
+  assert.equal(await first, null);
+  assert.equal(store.getState().error, null);
+  assert.equal(store.getState().activeRequestId, 'req-b');
+  assert.equal(store.getState().conversationCache.a.messages.at(-1).content, 'Codex A failed');
+  codex.complete('b', 'New B', 'Reply B');
+  assert.equal(await second, 'b');
+});
+
+test('parallel desktop Codex streams keep their request listeners and conversation state separate', { timeout: 3000 }, async (t) => {
+  store.getState().reset();
+  store.setState({ conversationCache: {}, generatingConversations: {} });
+  const listeners = new Set();
+  const originalLookup = localStorage.getItem;
+  const originalFetch = global.fetch;
+  localStorage.getItem = key => key === 'nr_desktop_local_target'
+    ? JSON.stringify({ kind: 'local' })
+    : originalLookup(key);
+  window.nrDesktop = {
+    isDesktop: true,
+    events: {
+      onLocalAgentStream(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+    localAgent: {
+      async startRun({ conversationId }) {
+        return {
+          ok: true,
+          requestId: `desktop-${conversationId}`,
+          conversationId,
+          userMessageId: `user-${conversationId}`,
+        };
+      },
+    },
+  };
+  global.fetch = async url => {
+    const id = url.split('/').at(-2);
+    return Response.json({
+      conversation: {
+        uuid: id,
+        messages: [{ uuid: `assistant-${id}`, role: 'assistant', content: `Reply ${id}` }],
+        requests: [],
+      },
+    });
+  };
+  t.after(() => {
+    delete window.nrDesktop;
+    localStorage.getItem = originalLookup;
+    global.fetch = originalFetch;
+  });
+
+  store.getState().switchConversation('a');
+  const first = store.getState().sendMessage('Prompt A', undefined, 'gpt-5-codex', 'a');
+  store.getState().switchConversation('b');
+  const second = store.getState().sendMessage('Prompt B', undefined, 'gpt-5-codex', 'b');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(listeners.size, 2);
+
+  const sendEvent = (id, event) => {
+    for (const listener of listeners) listener({ requestId: `desktop-${id}`, ...event });
+  };
+  sendEvent('a', { type: 'snapshot', data: { request: { partial_content: 'Streaming A' } } });
+  sendEvent('b', { type: 'snapshot', data: { request: { partial_content: 'Streaming B' } } });
+  assert.equal(store.getState().conversationCache.a.currentMessage.content, 'Streaming A');
+  assert.equal(store.getState().currentMessage.content, 'Streaming B');
+  sendEvent('a', { type: 'terminal', status: 'completed' });
+  assert.equal(await first, 'a');
+  assert.equal(listeners.size, 1);
+  assert.equal(store.getState().activeRequestId, 'desktop-b');
+  assert.equal(store.getState().currentMessage.content, 'Streaming B');
+  sendEvent('b', { type: 'terminal', status: 'completed' });
+  assert.equal(await second, 'b');
+  assert.equal(listeners.size, 0);
 });
