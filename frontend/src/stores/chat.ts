@@ -6,6 +6,7 @@ import {
   inferLocalAgentProviderFromModel,
   subscribeToLocalAgentRun,
   subscribeToRequest,
+  type RequestStreamSubscription,
 } from "@/lib/request-stream";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
@@ -221,6 +222,8 @@ export interface ConversationCacheEntry {
   isStreaming: boolean;
   selectedMessage: Message | null;
   updatedAt: number;
+  abortController?: AbortController | null;
+  error?: string | null;
 }
 
 interface ChatState {
@@ -242,8 +245,6 @@ interface ChatState {
   selectedModelDefaultReasoningEffort: ReasoningTier;
   useModelStartingLoading: boolean;
   abortController: AbortController | null;
-  fetchAbortController: AbortController | null;
-  requestId: number;
   activeRequestId: string | null;
   activeRequestParentId: string | null;
   activeRequestModelType: "text" | "image" | null;
@@ -268,7 +269,7 @@ interface ChatState {
 
   setConversationId: (id: string | null) => void;
   setConversationGenerating: (uuid: string, isGenerating: boolean) => void;
-  switchConversation: (uuid: string) => void;
+  switchConversation: (uuid: string | null) => void;
   setMessages: (messages: Message[]) => void;
   setSelectedMessage: (message: Message | null) => void;
   setCurrentMessage: (m: Message | null) => void;
@@ -284,8 +285,8 @@ interface ChatState {
   undoSandboxChanges: (sandboxUuid: string, messageUuid?: string) => Promise<{ ok: boolean; error?: string }>;
   undoMessage: (messageUuid: string, conversationId?: string) => Promise<{ ok: boolean; error?: string }>;
 
-  fetchConversation: (id: string, options?: { silent?: boolean }) => Promise<void>;
-  sendMessage: (content: string, parentMessageId?: string, model?: string, conversationId?: string, files?: File[]) => Promise<string | null>;
+  fetchConversation: (id: string, options?: { silent?: boolean; completedController?: AbortController }) => Promise<void>;
+  sendMessage: (content: string, parentMessageId?: string, model?: string, conversationId?: string | null, files?: File[]) => Promise<string | null>;
   cancelGeneration: () => Promise<boolean>;
   stopStreaming: () => void;
   reset: () => void;
@@ -324,6 +325,8 @@ const isRequestStillRunning = async (requestId: string, token: string): Promise<
   return false;
 };
 
+const conversationFetches = new Map<string, AbortController>();
+
 const useChatStore = create<ChatState>()(
   persist(
     (set, get) => ({
@@ -345,8 +348,6 @@ const useChatStore = create<ChatState>()(
       selectedModelDefaultReasoningEffort: INITIAL_DEFAULT_REASONING_SPEC.defaultTier,
       useModelStartingLoading: false,
       abortController: null,
-      fetchAbortController: null,
-      requestId: 0,
       activeRequestId: null,
       activeRequestParentId: null,
       activeRequestModelType: null,
@@ -376,14 +377,14 @@ const useChatStore = create<ChatState>()(
         });
       },
 
-      switchConversation: (targetUuid: string) => {
+      switchConversation: (targetUuid) => {
         const state = get();
         const currentId = state.conversationId;
+        if (targetUuid === currentId) return;
 
-        // 1. Save current conversation to cache if currentId exists
-        let updatedCache = { ...(state.conversationCache || {}) };
+        const conversationCache = { ...state.conversationCache };
         if (currentId) {
-          updatedCache[currentId] = {
+          conversationCache[currentId] = {
             messages: state.messages,
             currentMessage: state.currentMessage,
             activeRequestId: state.activeRequestId,
@@ -391,43 +392,30 @@ const useChatStore = create<ChatState>()(
             activeRequestModelType: state.activeRequestModelType,
             isStreaming: state.isStreaming,
             selectedMessage: state.selectedMessage,
+            abortController: state.abortController,
+            error: state.error,
             updatedAt: Date.now(),
           };
         }
 
-        // 2. Restore target conversation from cache if exists
-        const cached = updatedCache[targetUuid];
-        const isGenerating = Boolean(state.generatingConversations?.[targetUuid]);
-
-        if (cached && cached.messages && cached.messages.length > 0) {
-          set({
-            conversationCache: updatedCache,
-            conversationId: targetUuid,
-            messages: cached.messages,
-            currentMessage: cached.currentMessage,
-            activeRequestId: cached.activeRequestId,
-            activeRequestParentId: cached.activeRequestParentId,
-            activeRequestModelType: cached.activeRequestModelType,
-            isStreaming: isGenerating || cached.isStreaming,
-            selectedMessage: cached.selectedMessage,
-            error: null,
-            isLoading: false,
-          });
-        } else {
-          set({
-            conversationCache: updatedCache,
-            conversationId: targetUuid,
-            messages: cached?.messages || [],
-            currentMessage: cached?.currentMessage || null,
-            activeRequestId: cached?.activeRequestId || null,
-            activeRequestParentId: cached?.activeRequestParentId || null,
-            activeRequestModelType: cached?.activeRequestModelType || null,
-            isStreaming: isGenerating || Boolean(cached?.isStreaming),
-            selectedMessage: cached?.selectedMessage || null,
-            error: null,
-            isLoading: !cached,
-          });
-        }
+        const cached = targetUuid ? conversationCache[targetUuid] : undefined;
+        const abortController = cached?.abortController ?? null;
+        set({
+          conversationCache,
+          conversationId: targetUuid,
+          messages: cached?.messages ?? [],
+          currentMessage: cached?.currentMessage ?? null,
+          activeRequestId: cached?.activeRequestId ?? null,
+          activeRequestParentId: cached?.activeRequestParentId ?? null,
+          activeRequestModelType: cached?.activeRequestModelType ?? null,
+          isStreaming: Boolean(cached?.isStreaming || (targetUuid && state.generatingConversations[targetUuid])),
+          isActivelyGenerating: Boolean(abortController),
+          abortController,
+          selectedMessage: cached?.selectedMessage ?? null,
+          error: cached?.error ?? null,
+          useModelStartingLoading: false,
+          isLoading: Boolean(targetUuid && !cached),
+        });
       },
 
       // LLM Settings defaults
@@ -441,7 +429,7 @@ const useChatStore = create<ChatState>()(
       webSearch: false,
       chatMode: "chat" as "chat" | "code",
 
-      setConversationId: (id) => set({ conversationId: id }),
+      setConversationId: (id) => get().switchConversation(id),
       setMessages: (messages) => set({ messages }),
       setSelectedMessage: (message) => set({ selectedMessage: message }),
       setCurrentMessage: (m) => set(state => {
@@ -755,16 +743,14 @@ const useChatStore = create<ChatState>()(
           }
         }
       },
-      fetchConversation: async (id: string, options?: { silent?: boolean }) => {
-        const { fetchAbortController: prevController, requestId: prevRequestId } = get();
-        if (prevController) {
-          prevController.abort();
-        }
-
+      fetchConversation: async (id: string, options?: { silent?: boolean; completedController?: AbortController }) => {
+        conversationFetches.get(id)?.abort();
         const controller = new AbortController();
-        const newRequestId = prevRequestId + 1;
-        const isSilent = options?.silent || (get().conversationId === id && get().messages.length > 0);
-        set({ isLoading: !isSilent, fetchAbortController: controller, requestId: newRequestId, error: null });
+        conversationFetches.set(id, controller);
+        if (get().conversationId === id) {
+          const isSilent = options?.silent || get().messages.length > 0;
+          set({ isLoading: !isSilent, error: null });
+        }
 
         try {
           const res = await fetch(`${env.API_URL}/conversations/${id}/`, {
@@ -777,10 +763,10 @@ const useChatStore = create<ChatState>()(
           }
 
           const data = await res.json();
-          if (controller.signal.aborted || get().requestId !== newRequestId) return;
+          if (controller.signal.aborted) return;
           const convWorktreePath = typeof data?.conversation?.worktree_path === "string" ? data.conversation.worktree_path.trim() : "";
           const activeProj = useSandboxProjectsStore.getState().currentSandbox;
-          if (activeProj?.uuid) {
+          if (get().conversationId === id && activeProj?.uuid) {
             const branchStore = useChatBranchStore.getState();
             if (convWorktreePath) {
               const wtName = convWorktreePath.split("/").pop() || "worktree";
@@ -795,7 +781,9 @@ const useChatStore = create<ChatState>()(
             }
           }
           const existingClientKeys = new Map<string, string>();
-          for (const existing of get().messages) {
+          const cached = get().conversationCache[id];
+          const isCurrent = get().conversationId === id;
+          for (const existing of (isCurrent ? get().messages : cached?.messages ?? [])) {
             if (existing.uuid && existing.clientKey) {
               existingClientKeys.set(existing.uuid, existing.clientKey);
             }
@@ -962,14 +950,15 @@ const useChatStore = create<ChatState>()(
             set({ isActivelyGenerating: false });
           }
 
-          // Sync generating status
-          if (hasActiveRequest) {
-            get().setConversationGenerating(id, true);
-          } else if (!get().isActivelyGenerating || get().conversationId !== id) {
-            get().setConversationGenerating(id, false);
+          const localController = isCurrent ? get().abortController : cached?.abortController;
+          const locallyGenerating = Boolean(localController && !localController.signal.aborted);
+          if (locallyGenerating && localController !== options?.completedController) {
+            if (isCurrent) set({ isLoading: false });
+            return;
           }
+          get().setConversationGenerating(id, hasActiveRequest);
 
-          const existingCurrent = get().conversationId === id ? get().currentMessage : null;
+          const existingCurrent = isCurrent ? get().currentMessage : cached?.currentMessage;
           const prevCurrentPhases = existingCurrent?.phases || [];
           const mergedPartialPhases = partialPhases.map((phase, idx) => {
             if (phase.durationMs !== undefined) return phase;
@@ -1021,72 +1010,44 @@ const useChatStore = create<ChatState>()(
               }
             : null;
 
-          const updatedCache = {
-            ...get().conversationCache,
-            [id]: {
-              messages,
-              currentMessage: resolvedCurrentMessage,
-              activeRequestId: hasActiveRequest ? activeRequest?.uuid ?? null : null,
-              activeRequestParentId: hasActiveRequest ? activeParentId : null,
-              activeRequestModelType: hasActiveRequest ? activeModelType : null,
-              isStreaming: hasActiveRequest || Boolean(get().generatingConversations[id]),
-              selectedMessage: latestMessage,
-              updatedAt: Date.now(),
-            }
+          const conversation = {
+            messages,
+            currentMessage: resolvedCurrentMessage,
+            activeRequestId: hasActiveRequest ? activeRequest?.uuid ?? null : null,
+            activeRequestParentId: hasActiveRequest ? activeParentId : null,
+            activeRequestModelType: hasActiveRequest ? activeModelType : null,
+            isStreaming: hasActiveRequest,
+            selectedMessage: latestMessage,
+            abortController: null,
           };
 
           if (data?.conversation?.title) {
             useSidebarStore.getState().setConversationTitle(id, data.conversation.title, { insertIfMissing: false });
           }
 
-          if (get().requestId === newRequestId) {
-            if (get().conversationId === id) {
-              set({
-                conversationCache: updatedCache,
-                conversationId: id,
-                messages,
-                selectedMessage: latestMessage,
-                isLoading: false,
-                fetchAbortController: null,
-                isStreaming: hasActiveRequest || Boolean(get().generatingConversations[id]),
-                currentMessage: (get().isActivelyGenerating && get().generatingConversations[id]) ? get().currentMessage : resolvedCurrentMessage,
-                useModelStartingLoading: hasActiveRequest && activeModelType === "text" && !partialContent && !partialThinking && !partialPhases.length && !partialToolCalls.length,
-                abortController: hasActiveRequest ? get().abortController : null,
-                activeRequestId: hasActiveRequest ? activeRequest?.uuid ?? null : null,
-                activeRequestParentId: hasActiveRequest ? activeParentId : null,
-                activeRequestModelType: hasActiveRequest ? activeModelType : null,
-              });
-            } else {
-              set({
-                conversationCache: updatedCache,
-                isLoading: false,
-                fetchAbortController: null,
-              });
-            }
-          }
+          set(state => ({
+            conversationCache: { ...state.conversationCache, [id]: { ...conversation, updatedAt: Date.now() } },
+            ...(state.conversationId === id ? {
+              ...conversation,
+              isActivelyGenerating: false,
+              isLoading: false,
+              useModelStartingLoading: hasActiveRequest && activeModelType === "text" && !partialContent && !partialThinking && !partialPhases.length && !partialToolCalls.length,
+            } : {}),
+          }));
         } catch (e: any) {
-          if (e.name === 'AbortError') {
-            console.log("Fetch conversation aborted");
-          } else {
-            console.error("Error fetching conversation:", e);
-            if (get().requestId === newRequestId) {
-              set({
-                isLoading: false,
-                isStreaming: false,
-                isActivelyGenerating: false,
-                currentMessage: null,
-                useModelStartingLoading: false,
-                activeRequestId: null,
-                fetchAbortController: null,
-                error: e?.message || i18n.t("chat:store.fetchConversationError"),
-              });
-            }
+          if (!controller.signal.aborted && get().conversationId === id && !get().abortController) {
+            set({
+              isLoading: false,
+              error: e?.message || i18n.t("chat:store.fetchConversationError"),
+            });
           }
+        } finally {
+          if (conversationFetches.get(id) === controller) conversationFetches.delete(id);
         }
       },
 
-      sendMessage: async (content: string, parentMessageId?: string, model?: string, conversationId?: string, files?: File[]): Promise<string | null> => {
-       const token = localStorage.getItem("token");
+      sendMessage: async (content: string, parentMessageId?: string, model?: string, conversationId?: string | null, files?: File[]): Promise<string | null> => {
+        const token = localStorage.getItem("token");
         if (!token) {
           set({ error: i18n.t("chat:store.unauthorized") });
           return null;
@@ -1101,7 +1062,7 @@ const useChatStore = create<ChatState>()(
         const modelToUse = (rawModelToUse.includes(":") && rawModelToUse.split(":")[0] === rawModelToUse.split(":")[1])
           ? rawModelToUse.split(":")[0]
           : rawModelToUse;
-        const currentConversationId = conversationId ?? get().conversationId;
+        const currentConversationId = conversationId === undefined ? get().conversationId : conversationId;
         const desktopBridge =
           typeof window !== "undefined" && (window as any).nrDesktop?.isDesktop
             ? (window as any).nrDesktop
@@ -1136,7 +1097,7 @@ const useChatStore = create<ChatState>()(
         const branchState = useChatBranchStore.getState();
         const activeWorktree = !activeLocalTarget && activeProjectId ? branchState?.activeByProject?.[activeProjectId] || null : null;
         const chosenBranch = branchState?.pending;
-        let branchForRequest = !activeLocalTarget && chosenBranch && chosenBranch.project === activeProjectId ? chosenBranch : null;
+        const branchForRequest = !activeLocalTarget && chosenBranch && chosenBranch.project === activeProjectId ? chosenBranch : null;
         const linkToActiveProject = (conversationUuid?: string | null) => {
           if (activeProjectId && conversationUuid) {
             useSandboxProjectsStore
@@ -1144,26 +1105,29 @@ const useChatStore = create<ChatState>()(
               .linkConversationToSandbox(activeProjectId, conversationUuid);
           }
         };
-        const previousController = get().abortController;
-        if (previousController) {
-          previousController.abort();
-        }
-        const streamController = new AbortController();
+        const initialState = get();
+        const active = initialState.conversationId === currentConversationId;
+        const priorStream = active
+          ? initialState.abortController
+          : currentConversationId ? initialState.conversationCache[currentConversationId]?.abortController : null;
+        if (priorStream && !priorStream.signal.aborted) return null;
+        if (currentConversationId) conversationFetches.get(currentConversationId)?.abort();
 
-        let isRegeneratingFailedMessage = false;
-        let tempId = `temp-${Date.now()}`;
+        const streamController = new AbortController();
+        const originMessages = active
+          ? initialState.messages
+          : currentConversationId ? initialState.conversationCache[currentConversationId]?.messages ?? [] : [];
+        let tempId = `temp-${Date.now()}-${crypto.randomUUID()}`;
         let actualTrimmed = trimmed;
         let actualFiles = files;
         let actualParentId = parentMessageId;
-        const effectiveConvId = currentConversationId || tempId;
-        if (currentConversationId) {
-          get().setConversationGenerating(currentConversationId, true);
-        }
+        let targetConv = currentConversationId || tempId;
+        const isVisible = (state: ChatState) => state.conversationId === targetConv ||
+          (state.conversationId === null && state.abortController === streamController);
 
         if (!trimmed && !hasFiles && (parentMessageId?.startsWith("temp-") || parentMessageId?.startsWith("failed-"))) {
-          const failedMsg = get().messages.find((m) => m.uuid === parentMessageId);
+          const failedMsg = originMessages.find((m) => m.uuid === parentMessageId);
           if (failedMsg && failedMsg.role === "user") {
-            isRegeneratingFailedMessage = true;
             tempId = parentMessageId;
             actualTrimmed = failedMsg.content || "";
             if (failedMsg.attachments?.length) {
@@ -1176,11 +1140,8 @@ const useChatStore = create<ChatState>()(
         }
 
         let returnedUserMessageId = tempId;
-        let returnedConversationId: string | null = null;
         let returnedRequestId: string | null = null;
         let returnedTitle: string | null = null;
-        // Set when the stream broke but the server is still generating: follow that request instead.
-        let reattachConversationId: string | null = null;
         const actualHasFiles = Boolean(actualFiles && actualFiles.length > 0);
         const attachmentLines = (actualFiles || []).map((file) => {
           const isImg = file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(file.name);
@@ -1224,48 +1185,88 @@ const useChatStore = create<ChatState>()(
           });
         }
 
-        // Show user message immediately and start loading dots: strictly chronological, no rollback
-        set(state => {
-          const nextMessages = (actualTrimmed || actualHasFiles) ? [...state.messages, provisionalUser] : state.messages;
-          const targetCacheConv = currentConversationId || effectiveConvId;
-          const nextCache = {
-            ...state.conversationCache,
-            ...(targetCacheConv ? {
-              [targetCacheConv]: {
-                ...(state.conversationCache[targetCacheConv] || {}),
-                messages: nextMessages,
-                selectedMessage: provisionalUser,
-                currentMessage: null,
-                isStreaming: true,
-                updatedAt: Date.now(),
-              }
-            } : {})
-          };
+        const initialEntry = {
+          messages: (actualTrimmed || actualHasFiles) ? [...originMessages, provisionalUser] : originMessages,
+          selectedMessage: provisionalUser,
+          currentMessage: null,
+          isStreaming: true,
+          abortController: streamController,
+          activeRequestId: null,
+          activeRequestParentId: null,
+          activeRequestModelType: null,
+          error: null,
+        };
 
-          return {
-            conversationCache: nextCache,
-            messages: nextMessages,
-            selectedMessage: provisionalUser,
-            isStreaming: true,
+        set(state => ({
+          conversationCache: { ...state.conversationCache, [targetConv]: { ...initialEntry, updatedAt: Date.now() } },
+          ...(active ? {
+            ...initialEntry,
             isActivelyGenerating: true,
-            error: null,
-            currentMessage: null,
             useModelStartingLoading: false,
-            abortController: streamController,
-            activeRequestId: null,
-            activeRequestParentId: null,
-            activeRequestModelType: null,
+            isLoading: false,
             toolTimeouts: {},
-          };
-        });
+          } : {}),
+        }));
+        get().setConversationGenerating(targetConv, true);
+
+        const updateTurn = (update: (entry: ConversationCacheEntry) => Partial<ConversationCacheEntry>) => {
+          set(state => {
+            const entry = state.conversationCache[targetConv];
+            if (entry?.abortController !== streamController) return state;
+            const visible = isVisible(state);
+            const changes = update(entry);
+            const nextEntry = { ...entry, ...changes, updatedAt: Date.now() };
+            return {
+              conversationCache: { ...state.conversationCache, [targetConv]: nextEntry },
+              ...(visible ? {
+                ...changes,
+                isActivelyGenerating: Boolean(nextEntry.abortController),
+                useModelStartingLoading: false,
+              } : {}),
+            };
+          });
+        };
+
+        const finishTurn = (message?: Message, error: string | null = null) => {
+          if (get().conversationCache[targetConv]?.abortController !== streamController) return false;
+          updateTurn(entry => {
+            const alreadyPresent = message && entry.messages.some(existing =>
+              existing.uuid === message.uuid ||
+              (message.type !== "error" && existing.role === "assistant" && existing.parent === message.parent)
+            );
+            return {
+              messages: message && !alreadyPresent ? [...entry.messages, message] : entry.messages,
+              selectedMessage: message && !alreadyPresent ? message : entry.selectedMessage,
+              currentMessage: null,
+              isStreaming: false,
+              abortController: null,
+              activeRequestId: null,
+              activeRequestParentId: null,
+              activeRequestModelType: null,
+              error,
+            };
+          });
+          get().setConversationGenerating(targetConv, false);
+          return true;
+        };
 
         if (currentConversationId && (actualTrimmed || actualHasFiles)) {
           useSidebarStore.getState().moveConversationToTop(currentConversationId);
         }
 
-        let fullContent = '';
-        let fullThinking = '';
-        let streamStartTime = Date.now();
+        let workingMessage: Message = {
+          role: "assistant",
+          content: "",
+          thinking: "",
+          parent: tempId,
+          created_at: new Date().toISOString(),
+          type: "text",
+          phases: [],
+          thinkingSegments: [],
+          tool_calls: [],
+        };
+        let isLocalAgentRun = false;
+        const streamStartTime = Date.now();
         let flushRaf: number | null = null;
         const cancelPendingFlush = () => {
           if (flushRaf !== null) {
@@ -1287,6 +1288,7 @@ const useChatStore = create<ChatState>()(
             topP,
             systemPrompt,
             reasoningLevel,
+            chatMode,
           } = get();
 
           const isUsingSelectedModel = extractModelKey(modelToUse) === extractModelKey(selectedModel);
@@ -1315,7 +1317,7 @@ const useChatStore = create<ChatState>()(
 
           let parentIdToUse = actualParentId;
           if (parentIdToUse?.startsWith("virtual-failed-")) {
-            const virtualMsg = get().messages.find((m) => m.uuid === parentIdToUse);
+            const virtualMsg = originMessages.find((m) => m.uuid === parentIdToUse);
             parentIdToUse = virtualMsg?.parent || undefined;
           }
 
@@ -1361,75 +1363,23 @@ const useChatStore = create<ChatState>()(
             temperature,
             top_p: topP,
             system_prompt: systemPrompt || undefined,
-            chat_mode: get().chatMode,
+            chat_mode: chatMode,
             ...(targetModelSpec.isReasoning && resolvedReasoningLevel
               ? { reasoning_level: resolvedReasoningLevel }
               : {}),
             ...(selectedVmUuid ? { vm_uuid: selectedVmUuid } : {}),
           };
 
-          fullContent = '';
-          fullThinking = '';
           let lastFlushTime = 0;
-          const FLUSH_INTERVAL_MS = 35; // ~28fps throttle for high-frequency chunk updates
-
-          let workingMessage: Message = {
-            role: "assistant",
-            content: "",
-            thinking: "",
-            parent: tempId,
-            created_at: new Date().toISOString(),
-            type: 'text',
-            phases: [],
-            thinkingSegments: [],
-            tool_calls: [],
-          };
+          const FLUSH_INTERVAL_MS = 35;
 
           const flushWorkingMessage = (force = false) => {
             cancelPendingFlush();
             const now = Date.now();
-            const targetConv = returnedConversationId || currentConversationId || effectiveConvId;
-            const updatedWorkingMsg: Message = {
-              ...workingMessage,
-              parent: returnedUserMessageId || workingMessage.parent,
-            };
-
-            const applyStateUpdate = () => {
-              const currentConvId = get().conversationId;
-              const currentCache = get().conversationCache;
-              const targetCache = currentCache[targetConv] || {
-                messages: get().conversationId === targetConv ? get().messages : [],
-                selectedMessage: null,
-                activeRequestId: returnedRequestId || null,
-                activeRequestParentId: returnedUserMessageId || null,
-                activeRequestModelType: 'text' as const,
-                isStreaming: true,
-                updatedAt: Date.now(),
-              };
-
-              const nextCache = {
-                ...currentCache,
-                [targetConv]: {
-                  ...targetCache,
-                  currentMessage: updatedWorkingMsg,
-                  isStreaming: true,
-                  updatedAt: Date.now(),
-                }
-              };
-
-              if (currentConvId === targetConv) {
-                set({
-                  conversationCache: nextCache,
-                  currentMessage: updatedWorkingMsg,
-                  isStreaming: true,
-                  useModelStartingLoading: false,
-                });
-              } else {
-                set({
-                  conversationCache: nextCache,
-                });
-              }
-            };
+            const applyStateUpdate = () => updateTurn(() => ({
+              currentMessage: { ...workingMessage },
+              isStreaming: true,
+            }));
 
             if (!force && now - lastFlushTime < FLUSH_INTERVAL_MS) {
               if (typeof requestAnimationFrame === 'function') {
@@ -1447,6 +1397,7 @@ const useChatStore = create<ChatState>()(
 
           let desktopTabOpenedForTurn = false;
           const ensureDesktopPanelOpen = () => {
+            if (!isVisible(get())) return;
             try {
               const tabsStore = useWorkspaceTabsStore.getState();
               const desktopTab = tabsStore.splitTabs.find(t => t.type === "desktop");
@@ -1457,13 +1408,8 @@ const useChatStore = create<ChatState>()(
             } catch {}
           };
 
-          set({
-            currentMessage: {
-              ...workingMessage,
-            },
-          });
+          updateTurn(() => ({ currentMessage: { ...workingMessage } }));
 
-          let isLocalAgentRun = false;
           let acceptedConvId: string;
           let acceptedReqId: string;
           let acceptedUserMsgId: string | null = null;
@@ -1513,7 +1459,7 @@ const useChatStore = create<ChatState>()(
               throw apiErr;
             }
 
-            acceptedConvId = createBody.conversation_id || currentConversationId || effectiveConvId;
+            acceptedConvId = createBody.conversation_id || currentConversationId || targetConv;
             acceptedReqId = createBody.request_id;
             acceptedUserMsgId = createBody.user_message_uuid || null;
 
@@ -1522,94 +1468,80 @@ const useChatStore = create<ChatState>()(
             }
           }
 
-          if (branchForRequest) {
-            // The server accepted the branch; the chat now owns its checkout.
+          if (branchForRequest && useChatBranchStore.getState().pending === branchForRequest) {
             useChatBranchStore.getState().setPending(null);
-            branchForRequest = null;
           }
 
-          if (!currentConversationId && returnedConversationId !== acceptedConvId) {
-            const oldId = returnedConversationId || effectiveConvId;
-            returnedConversationId = acceptedConvId;
+          if (targetConv !== acceptedConvId) {
+            const oldId = targetConv;
+            const visible = isVisible(get());
+            const entry = get().conversationCache[oldId];
+            get().setConversationGenerating(oldId, false);
+            targetConv = acceptedConvId;
+            set(state => {
+              const conversationCache = { ...state.conversationCache };
+              delete conversationCache[oldId];
+              if (entry) conversationCache[acceptedConvId] = entry;
+              return {
+                conversationCache,
+                ...(visible ? { conversationId: acceptedConvId, skipFetchConversationId: acceptedConvId } : {}),
+              };
+            });
             linkToActiveProject(acceptedConvId);
-            if (oldId && oldId !== acceptedConvId) {
-              get().setConversationGenerating(oldId, false);
-            }
-            get().setConversationGenerating(acceptedConvId, true);
-            if (get().conversationId === oldId || !get().conversationId) {
-              set({
-                conversationId: acceptedConvId,
-                skipFetchConversationId: acceptedConvId,
-              });
-            }
             const sidebar = useSidebarStore.getState();
-            const existingIndex = sidebar.conversations.findIndex(c => c.uuid === acceptedConvId);
             const previewTitle = actualTrimmed.slice(0, 40) || i18n.t("chat:store.newConversation");
-            if (existingIndex < 0) {
+            if (!sidebar.conversations.some(c => c.uuid === acceptedConvId)) {
               sidebar.setConversationTitle(acceptedConvId, previewTitle);
             }
-            try {
-              useWorkspaceTabsStore.getState().openChatTab(acceptedConvId, previewTitle);
-            } catch {}
-            const resolver = get().newConversationResolver;
-            if (resolver) {
-              resolver(acceptedConvId);
-              set({ newConversationResolver: null });
+            if (visible) {
+              try {
+                useWorkspaceTabsStore.getState().openChatTab(acceptedConvId, previewTitle);
+              } catch {}
+              const resolver = get().newConversationResolver;
+              if (resolver) {
+                resolver(acceptedConvId);
+                set({ newConversationResolver: null });
+              }
             }
-          } else {
-            returnedConversationId = acceptedConvId;
-            get().setConversationGenerating(acceptedConvId, true);
           }
 
           returnedRequestId = acceptedReqId;
-          set({ activeRequestId: acceptedReqId, activeRequestModelType: 'text' });
-
-          if (acceptedUserMsgId) {
-            returnedUserMessageId = acceptedUserMsgId;
-            workingMessage.parent = acceptedUserMsgId;
-            set(state => {
-              const updatedMessages = state.messages.map(m =>
-                m.uuid === tempId ? { ...m, uuid: acceptedUserMsgId, clientKey: m.clientKey ?? m.uuid } : m
-              );
-              const updatedCache = { ...state.conversationCache };
-              if (updatedCache[acceptedConvId]) {
-                updatedCache[acceptedConvId] = {
-                  ...updatedCache[acceptedConvId],
-                  messages: updatedMessages,
-                  activeRequestId: acceptedReqId,
-                  activeRequestParentId: acceptedUserMsgId,
-                  activeRequestModelType: 'text',
-                  selectedMessage: state.selectedMessage?.uuid === tempId
-                    ? { ...state.selectedMessage, uuid: acceptedUserMsgId }
-                    : state.selectedMessage,
-                };
-              }
-              return {
-                messages: updatedMessages,
-                conversationCache: updatedCache,
-                selectedMessage: state.selectedMessage?.uuid === tempId
-                  ? { ...state.selectedMessage, uuid: acceptedUserMsgId }
-                  : state.selectedMessage,
-                currentMessage: state.currentMessage ? { ...state.currentMessage, parent: acceptedUserMsgId } : null,
-                activeRequestParentId: acceptedUserMsgId,
-              };
-            });
-          }
+          returnedUserMessageId = acceptedUserMsgId || tempId;
+          workingMessage = { ...workingMessage, parent: returnedUserMessageId };
+          const replaceProvisionalId = (message: Message): Message =>
+            acceptedUserMsgId && message.uuid === tempId
+              ? { ...message, uuid: acceptedUserMsgId, clientKey: message.clientKey ?? message.uuid }
+              : message;
+          updateTurn(entry => ({
+            messages: entry.messages.map(replaceProvisionalId),
+            selectedMessage: entry.selectedMessage ? replaceProvisionalId(entry.selectedMessage) : null,
+            currentMessage: { ...workingMessage },
+            activeRequestId: acceptedReqId,
+            activeRequestParentId: acceptedUserMsgId,
+            activeRequestModelType: "text",
+          }));
+          get().setConversationGenerating(acceptedConvId, true);
 
           const streamResult = await new Promise<{ status: "completed" | "failed" | "canceled"; payload: any }>((resolve, reject) => {
             let settled = false;
+            let subscription: RequestStreamSubscription | undefined;
             const cleanupAbort = () => {
               streamController.signal.removeEventListener("abort", onAbort);
             };
             const onAbort = () => {
               if (settled) return;
               settled = true;
-              subscription.close();
+              subscription?.close();
               cleanupAbort();
               const abortErr: any = new Error("Generation canceled by user.");
               abortErr.name = "AbortError";
               reject(abortErr);
             };
+            if (streamController.signal.aborted) {
+              if (isLocalAgentRun) void desktopBridge.localAgent.cancelRun(acceptedReqId).catch(() => {});
+              onAbort();
+              return;
+            }
             streamController.signal.addEventListener("abort", onAbort);
 
             const handleSnapshot = (requestData: any) => {
@@ -1618,16 +1550,12 @@ const useChatStore = create<ChatState>()(
                 ensureDesktopPanelOpen();
               }
               workingMessage = mergeRequestUpdateMessage(workingMessage, requestData);
-              fullContent = workingMessage.content || "";
-              fullThinking = workingMessage.thinking || "";
               flushWorkingMessage(true);
             };
             const handleDelta = (deltaData: any) => {
               if (settled) return false;
               const res = applyRequestStreamDelta(workingMessage, deltaData);
               workingMessage = res.message;
-              fullContent = workingMessage.content || "";
-              fullThinking = workingMessage.thinking || "";
               flushWorkingMessage(false);
               return res.needsSync;
             };
@@ -1639,32 +1567,28 @@ const useChatStore = create<ChatState>()(
               if (settled) return;
               settled = true;
               cleanupAbort();
+              subscription?.close();
               if (requestData && (requestData.partial_content || requestData.partial_thinking || requestData.tool_calls?.length || requestData.phases?.length)) {
                 workingMessage = mergeRequestUpdateMessage(workingMessage, requestData);
-                fullContent = workingMessage.content || "";
-                fullThinking = workingMessage.thinking || "";
                 flushWorkingMessage(true);
               }
               resolve({ status, payload: requestData });
             };
 
-            const subscription = isLocalAgentRun
-              ? subscribeToLocalAgentRun({
-                  requestId: acceptedReqId,
-                  onSnapshot: handleSnapshot,
-                  onDelta: handleDelta,
-                  onTitle: handleTitle,
-                  onTerminal: handleTerminal,
-                })
+            const callbacks = {
+              onSnapshot: handleSnapshot,
+              onDelta: handleDelta,
+              onTitle: handleTitle,
+              onTerminal: handleTerminal,
+            };
+            subscription = isLocalAgentRun
+              ? subscribeToLocalAgentRun({ ...callbacks, requestId: acceptedReqId })
               : subscribeToRequest({
+                  ...callbacks,
                   requestId: acceptedReqId,
                   token: token || "",
                   apiUrl: env.API_URL,
                   headers: workspaceHeaders(),
-                  onSnapshot: handleSnapshot,
-                  onDelta: handleDelta,
-                  onTitle: handleTitle,
-                  onTerminal: handleTerminal,
                 });
           });
 
@@ -1684,227 +1608,70 @@ const useChatStore = create<ChatState>()(
             throw abortErr;
           }
 
-          get().setConversationGenerating(acceptedConvId, false);
-          set(state => ({
-            isActivelyGenerating: false,
-            abortController: null,
-            activeRequestId: state.conversationId === acceptedConvId ? null : state.activeRequestId,
-            activeRequestParentId: state.conversationId === acceptedConvId ? null : state.activeRequestParentId,
-            activeRequestModelType: state.conversationId === acceptedConvId ? null : state.activeRequestModelType,
-            toolTimeouts: {},
-          }));
-
-          // Hydrate the final persisted assistant message (file_diff, content_blocks, images, exact UUID)
-          await get().fetchConversation(acceptedConvId, { silent: true });
+          await get().fetchConversation(acceptedConvId, { silent: true, completedController: streamController });
+          finishTurn();
 
           if (returnedTitle) {
             useSidebarStore.getState().setConversationTitle(acceptedConvId, returnedTitle);
           }
-
-          const resolvedConversationId = returnedConversationId || currentConversationId || effectiveConvId;
-          if (!resolvedConversationId) {
-            throw new Error(i18n.t("chat:store.conversationCreationFailed"));
-          }
-
-          linkToActiveProject(resolvedConversationId);
-
-          return resolvedConversationId;
+          linkToActiveProject(acceptedConvId);
+          return acceptedConvId;
         } catch (e: any) {
           const resolver = get().newConversationResolver;
-          if (resolver) {
+          if (resolver && isVisible(get())) {
             resolver("");
             set({ newConversationResolver: null });
           }
           cancelPendingFlush();
-          const resolvedConversationId = returnedConversationId || currentConversationId || effectiveConvId || get().conversationId;
-          if (resolvedConversationId) {
-            get().setConversationGenerating(resolvedConversationId, false);
-          }
 
           const errorMessage = e?.error?.message || e?.message || i18n.t("chat:store.sendMessageFailed");
           const isCancelAbort = e?.name === "AbortError" || e?.name === "APIUserAbortError" || errorMessage === "Generation canceled by user.";
           if (!isCancelAbort) {
             notifyInsufficientBalanceIfNeeded?.(e, errorMessage);
           }
-          if (!isCancelAbort && returnedRequestId && resolvedConversationId && await isRequestStillRunning(returnedRequestId, token)) {
-            // Only the connection was lost; the agent keeps working on the server. Do not show a failure
-            // (it would invite a "continue" that starts a second agent next to the first); the finally
-            // block reloads the conversation and the chat view follows the live request from there.
-            reattachConversationId = resolvedConversationId;
-            return resolvedConversationId;
-          }
-          if (isCancelAbort) {
-            const currentMsg = get().currentMessage;
-            const hasPartial = currentMsg && (
-              Boolean(fullContent?.trim()) ||
-              Boolean(fullThinking?.trim()) ||
-              Boolean(currentMsg.tool_calls?.length) ||
-              Boolean(currentMsg.phases?.length) ||
-              Boolean(currentMsg.content?.trim()) ||
-              Boolean(currentMsg.thinking?.trim())
-            );
-
-            let nextMessages = get().messages;
-            let finalMsg: Message | null = null;
-            if (hasPartial && currentMsg) {
-              finalMsg = {
-                uuid: returnedRequestId || currentMsg.uuid || `canceled-${Date.now()}`,
-                role: "assistant",
-                content: fullContent || currentMsg.content || '',
-                thinking: fullThinking || currentMsg.thinking || undefined,
-                thinkingSummary: currentMsg.thinkingSummary,
-                thinkingSegments: currentMsg.thinkingSegments,
-                thinkingTokens: currentMsg.thinkingTokens,
-                totalDurationMs: Date.now() - streamStartTime,
-                phases: currentMsg.phases || undefined,
-                parent: returnedUserMessageId || currentMsg.parent || tempId,
-                created_at: currentMsg.created_at || new Date().toISOString(),
-                model: get().selectedModel || undefined,
-                tag: get().selectedModelIsReasoning && get().reasoningLevel && get().reasoningLevel !== "none" ? get().reasoningLevel : undefined,
-                type: 'text',
-                tool_calls: currentMsg.tool_calls?.length ? currentMsg.tool_calls : undefined,
-              };
-              if (!nextMessages.some(m => m.uuid === finalMsg!.uuid || (m.role === "assistant" && m.parent === finalMsg!.parent))) {
-                nextMessages = [...nextMessages, finalMsg];
-              }
+          if (!isLocalAgentRun && !isCancelAbort && returnedRequestId && await isRequestStillRunning(returnedRequestId, token)) {
+            // The server keeps running after a dropped stream. Reattach to that request.
+            if (finishTurn() && !streamController.signal.aborted) {
+              await get().fetchConversation(targetConv, { silent: true });
             }
-
-            const targetConv = returnedConversationId || currentConversationId || effectiveConvId || get().conversationId;
-            const nextCache = targetConv ? {
-              ...get().conversationCache,
-              [targetConv]: {
-                ...(get().conversationCache[targetConv] || {}),
-                messages: nextMessages,
-                currentMessage: null,
-                isStreaming: false,
-                updatedAt: Date.now(),
-              }
-            } : get().conversationCache;
-
-            set({
-              messages: nextMessages,
-              conversationCache: nextCache,
-              selectedMessage: finalMsg || get().selectedMessage,
-              isStreaming: false,
-              isActivelyGenerating: false,
-              currentMessage: null,
-              useModelStartingLoading: false,
-              abortController: null,
-              activeRequestId: null,
-              activeRequestParentId: null,
-              activeRequestModelType: null,
-              toolTimeouts: {},
-              error: null,
-            });
-            return resolvedConversationId;
+            return targetConv;
           }
 
-          const currentMsg = get().currentMessage;
-          const hasPartialGeneration = currentMsg && (
-            fullContent ||
-            fullThinking ||
-            currentMsg.tool_calls?.length ||
-            currentMsg.phases?.length
-          );
-
-          if (hasPartialGeneration) {
-            const completedMessage: Message = {
-              uuid: returnedRequestId || `failed-${Date.now()}`,
-              role: "assistant",
-              content: fullContent || '',
-              thinking: fullThinking || undefined,
-              thinkingSummary: currentMsg.thinkingSummary,
-              thinkingSegments: currentMsg.thinkingSegments,
-              thinkingTokens: currentMsg.thinkingTokens,
-              totalDurationMs: Date.now() - streamStartTime,
-              phases: currentMsg.phases || undefined,
-              parent: returnedUserMessageId || currentMsg.parent,
-              created_at: currentMsg.created_at || new Date().toISOString(),
-              model: get().selectedModel || undefined,
-              tag: get().selectedModelIsReasoning && get().reasoningLevel && get().reasoningLevel !== "none" ? get().reasoningLevel : undefined,
-              type: 'text',
-              tool_calls: currentMsg.tool_calls?.length ? currentMsg.tool_calls : undefined,
-              error: errorMessage,
-            };
-
-            set(state => ({
-              messages: [...state.messages, completedMessage],
-              isStreaming: false,
-              isActivelyGenerating: false,
-              currentMessage: null,
-              selectedMessage: completedMessage,
-              error: errorMessage,
-              useModelStartingLoading: false,
-              abortController: null,
-              activeRequestId: null,
-              activeRequestParentId: null,
-              activeRequestModelType: null,
-              toolTimeouts: {},
-            }));
-          } else {
-            const failedMessage: Message = {
-              uuid: `error-${Date.now()}`,
-              role: "assistant",
-              content: errorMessage,
-              parent: returnedUserMessageId,
-              created_at: new Date().toISOString(),
-              type: "error",
-            };
-
-            set(state => ({
-              messages: [...state.messages, failedMessage],
-              isStreaming: false,
-              isActivelyGenerating: false,
-              currentMessage: null,
-              selectedMessage: failedMessage,
-              error: errorMessage,
-              useModelStartingLoading: false,
-              abortController: null,
-              activeRequestId: null,
-              activeRequestParentId: null,
-              activeRequestModelType: null,
-              toolTimeouts: {},
-            }));
-          }
-          return null;
+          const hasPartial = workingMessage.content?.trim() || workingMessage.thinking?.trim() ||
+            workingMessage.tool_calls?.length || workingMessage.phases?.length;
+          const result: Message | undefined = hasPartial ? {
+            ...workingMessage,
+            uuid: returnedRequestId || `partial-${tempId}`,
+            totalDurationMs: Date.now() - streamStartTime,
+            phases: workingMessage.phases?.map(phase => ({ ...phase, streaming: false })),
+            model: modelToUse,
+            error: isCancelAbort ? undefined : errorMessage,
+          } : isCancelAbort ? undefined : {
+            uuid: `error-${tempId}`,
+            role: "assistant",
+            content: errorMessage,
+            parent: returnedUserMessageId,
+            created_at: new Date().toISOString(),
+            type: "error",
+          };
+          finishTurn(result, isCancelAbort ? null : errorMessage);
+          return isCancelAbort ? targetConv : null;
         } finally {
-          const finishedConvId = returnedConversationId || currentConversationId || effectiveConvId;
-          if (finishedConvId) {
-            get().setConversationGenerating(finishedConvId, false);
-          }
-          const currentConv = get().conversationId;
-          if (currentConv === finishedConvId || !currentConv) {
-            set({
-              isLoading: false,
-              isStreaming: false,
-              isActivelyGenerating: false,
-              useModelStartingLoading: false,
-              abortController: null,
-            });
-          } else {
-            set({
-              abortController: null,
-              isActivelyGenerating: false,
+          if (targetConv.startsWith("temp-")) {
+            set(state => {
+              const conversationCache = { ...state.conversationCache };
+              delete conversationCache[targetConv];
+              return { conversationCache };
             });
           }
-          try {
-            const sandboxStore = useSandboxProjectsStore.getState();
-            const targetUuid = sandboxStore.workspaceSandbox?.uuid || sandboxStore.currentSandbox?.uuid;
-            if (targetUuid) {
-              sandboxStore.fetchFiles(targetUuid);
-            }
-          } catch (e) {
-            console.error("Failed to fetch files after streaming completion:", e);
-          }
-          if (reattachConversationId && get().conversationId === reattachConversationId) {
-            // Picks up the live request (generating state, partial reply); the chat view then polls it.
-            void get().fetchConversation(reattachConversationId, { silent: true });
+          if (activeProjectId) {
+            void useSandboxProjectsStore.getState().fetchFiles(activeProjectId);
           }
         }
       },
 
       cancelGeneration: async () => {
-        const token = localStorage.getItem("token");
+         const token = localStorage.getItem("token");
         const { activeRequestId, abortController, conversationId, currentMessage } = get();
 
         if (abortController) {
@@ -1943,11 +1710,14 @@ const useChatStore = create<ChatState>()(
         const nextCache = targetConv ? {
           ...get().conversationCache,
           [targetConv]: {
-            ...(get().conversationCache[targetConv] || {}),
+            ...get().conversationCache[targetConv],
             messages: nextMessages,
             currentMessage: null,
             isStreaming: false,
+            abortController: null,
             activeRequestId: null,
+            activeRequestParentId: null,
+            activeRequestModelType: null,
             updatedAt: Date.now(),
           }
         } : get().conversationCache;
@@ -2067,11 +1837,14 @@ const useChatStore = create<ChatState>()(
         const nextCache = targetConv ? {
           ...get().conversationCache,
           [targetConv]: {
-            ...(get().conversationCache[targetConv] || {}),
+            ...get().conversationCache[targetConv],
             messages: nextMessages,
             currentMessage: null,
             isStreaming: false,
+            abortController: null,
             activeRequestId: null,
+            activeRequestParentId: null,
+            activeRequestModelType: null,
             updatedAt: Date.now(),
           }
         } : get().conversationCache;
@@ -2106,6 +1879,8 @@ const useChatStore = create<ChatState>()(
               activeRequestModelType: state.activeRequestModelType,
               isStreaming: state.isStreaming,
               selectedMessage: state.selectedMessage,
+              abortController: state.abortController,
+              error: state.error,
               updatedAt: Date.now(),
             }
           };
@@ -2114,13 +1889,14 @@ const useChatStore = create<ChatState>()(
           conversationCache: updatedCache,
           conversationId: null,
           messages: [],
+          selectedMessage: null,
           currentMessage: null,
           isLoading: false,
           isStreaming: false,
+          isActivelyGenerating: false,
           error: null,
           useModelStartingLoading: false,
           abortController: null,
-          fetchAbortController: null,
           activeRequestId: null,
           activeRequestParentId: null,
           activeRequestModelType: null,
