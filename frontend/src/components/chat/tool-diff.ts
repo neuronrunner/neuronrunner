@@ -10,6 +10,11 @@ export interface ToolDiffInfo {
 const EDIT_PAIRS: ReadonlyArray<[string, string]> = [
   ["find", "replace"],
   ["old_string", "new_string"],
+  ["oldString", "newString"],
+  ["oldText", "newText"],
+  ["old_text", "new_text"],
+  ["before", "after"],
+  ["target", "replacement"],
   ["old_str", "new_str"],
   ["Target", "Replacement"],
   ["TargetContent", "ReplacementContent"],
@@ -20,7 +25,7 @@ const EDIT_PAIRS: ReadonlyArray<[string, string]> = [
 const MAX_WRITE_PREVIEW_LINES = 200;
 const MAX_LCS_CELLS = 250_000;
 
-function parseArgs(raw: StreamToolCall["arguments"]): Record<string, unknown> | null {
+function parseArgs(raw: StreamToolCall["arguments"] | undefined): Record<string, unknown> | null {
   if (!raw) return null;
   if (typeof raw === "object" && !Array.isArray(raw)) {
     return raw as Record<string, unknown>;
@@ -43,6 +48,8 @@ function getFilePath(args: Record<string, unknown> | null): string {
   const candidate =
     args.path ??
     args.file_path ??
+    args.filePath ??
+    args.file ??
     args.filepath ??
     args.Path ??
     args.TargetFile ??
@@ -55,6 +62,10 @@ function getCandidateFilePaths(args: Record<string, unknown> | null): string[] {
   const paths: string[] = [];
   const primary = getFilePath(args);
   if (primary !== "file") paths.push(primary);
+  for (const key of ["old_path", "new_path", "source_path", "destination_path"]) {
+    const path = args[key];
+    if (typeof path === "string" && path.trim()) paths.push(path.trim());
+  }
   if (Array.isArray(args.changes)) {
     for (const entry of args.changes) {
       if (entry && typeof entry === "object") {
@@ -97,15 +108,21 @@ function looksLikeUnifiedDiff(text: string): boolean {
   return (hasHunk || hasFileHeaders) && hasChange;
 }
 
-function collectStringCandidates(value: unknown, out: string[]): void {
+function collectStringCandidates(value: unknown, out: string[], depth = 0): void {
+  if (depth > 4) return;
+  if (Array.isArray(value)) {
+    for (const item of value) collectStringCandidates(item, out, depth + 1);
+    return;
+  }
   if (typeof value === "string") {
     const trimmed = value.trim();
     if (!trimmed) return;
-    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
       try {
         const parsed = JSON.parse(trimmed);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          collectStringCandidates(parsed, out);
+        if (parsed && typeof parsed === "object") {
+          collectStringCandidates(parsed, out, depth + 1);
+          return;
         }
       } catch {
         // Not JSON; fall through to raw string candidate.
@@ -116,11 +133,15 @@ function collectStringCandidates(value: unknown, out: string[]): void {
   }
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const record = value as Record<string, unknown>;
-    for (const key of ["diff", "patch", "output", "result"]) {
-      const inner = record[key];
-      if (typeof inner === "string" && inner.trim()) {
-        out.push(inner);
-      }
+    for (const key of ["diff", "patch", "unified_diff", "metadata", "output", "result", "content", "text"]) {
+      if (record[key] != null) collectStringCandidates(record[key], out, depth + 1);
+    }
+    if (Array.isArray(record.changes)) {
+      const patches = record.changes.flatMap(change => {
+        const patch = change?.diff ?? change?.patch;
+        return typeof patch === "string" && looksLikeUnifiedDiff(patch) ? [patch.trimEnd()] : [];
+      });
+      if (patches.length) out.push(patches.join("\n"));
     }
   }
 }
@@ -139,22 +160,34 @@ function extractDiffFromOutput(tool: StreamToolCall): string | null {
 }
 
 function matchFileDiffFallback(
+  tool: StreamToolCall,
   args: Record<string, unknown> | null,
   fileDiff?: FileDiffData | null,
 ): ToolDiffInfo | null {
-  if (!fileDiff?.files?.length) return null;
-  const candidatePaths = getCandidateFilePaths(args).map((p) => p.replace(/\\/g, "/").replace(/^\/+/, ""));
-  if (candidatePaths.length === 0) return null;
-
-  const matched = fileDiff.files.filter((file) => {
-    const norm = (file.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
-    if (!norm) return false;
-    return candidatePaths.some(
-      (cand) => cand === norm || cand.endsWith(`/${norm}`) || norm.endsWith(`/${cand}`),
-    );
-  });
-
-  if (matched.length === 0) return null;
+  if (tool.status === "error" || !fileDiff?.files?.length) return null;
+  const result = parseArgs(tool.result);
+  const paths = [...getCandidateFilePaths(args), ...getCandidateFilePaths(result)];
+  if (typeof tool.arguments === "string" && !args && !/[\n\r{}]/.test(tool.arguments)) {
+    paths.push(tool.arguments.trim());
+  }
+  const normalize = (path: string) => path.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "");
+  const files = fileDiff.files.filter(file => file?.path).map(file => ({ file, path: normalize(file.path) }));
+  const matched = new Set<(typeof files)[number]["file"]>();
+  for (const path of new Set(paths.map(normalize).filter(Boolean))) {
+    const exact = files.find(file => file.path === path);
+    if (exact) {
+      matched.add(exact.file);
+      continue;
+    }
+    const candidates = files.filter(file => path.endsWith(`/${file.path}`) || file.path.endsWith(`/${path}`));
+    // A full tool path can match both src/app.ts and core/src/app.ts by
+    // suffix. Prefer the more specific one, but don't guess on a tie.
+    const matchLength = (file: (typeof candidates)[number]) => Math.min(path.length, file.path.length);
+    candidates.sort((a, b) => matchLength(b) - matchLength(a));
+    if (candidates.length === 1 || (candidates.length > 1 && matchLength(candidates[0]) > matchLength(candidates[1]))) {
+      matched.add(candidates[0].file);
+    }
+  }
   const parts: string[] = [];
   let additions = 0;
   let deletions = 0;
@@ -229,10 +262,12 @@ function computeLineDiffOps(
 }
 
 function buildHunk(oldText: string, newText: string): string[] {
-  const oldLines = oldText.split(/\r?\n/);
-  const newLines = newText.split(/\r?\n/);
+  const lines = (text: string) => text ? text.replace(/\r?\n$/, "").split(/\r?\n/) : [];
+  const oldLines = lines(oldText);
+  const newLines = lines(newText);
   const ops = computeLineDiffOps(oldLines, newLines);
-  const header = `@@ -1,${oldLines.length} +1,${newLines.length} @@`;
+  if (!ops.some(op => op.type !== " ")) return [];
+  const header = `@@ -${oldLines.length ? 1 : 0},${oldLines.length} +${newLines.length ? 1 : 0},${newLines.length} @@`;
   return [header, ...ops.map((op) => `${op.type}${op.text}`)];
 }
 
@@ -263,34 +298,30 @@ export function extractToolDiff(
 
   const args = parseArgs(tool.arguments);
   if (!args) {
-    return matchFileDiffFallback(null, fileDiff);
+    if (typeof tool.arguments === "string" && looksLikeUnifiedDiff(tool.arguments)) {
+      return { rawDiff: tool.arguments, ...countDiffStats(tool.arguments) };
+    }
+    return matchFileDiffFallback(tool, null, fileDiff);
   }
 
-  for (const key of ["patch", "diff", "input"]) {
-    const candidate = args[key];
-    if (typeof candidate === "string" && looksLikeUnifiedDiff(candidate)) {
-      const trimmed = candidate.trimEnd();
-      return { rawDiff: trimmed, ...countDiffStats(trimmed) };
-    }
-  }
+  const patches: string[] = [];
+  collectStringCandidates({ diff: args.diff, patch: args.patch ?? args.patchText, changes: args.changes }, patches);
+  collectStringCandidates(args.input, patches);
+  const patch = patches.find(looksLikeUnifiedDiff);
+  if (patch) return { rawDiff: patch.trimEnd(), ...countDiffStats(patch) };
 
   const filePath = getFilePath(args);
   const hunks: string[] = [];
+  let multiEdits = args.Edits ?? args.edits ?? args.ReplacementChunks ?? args.replacement_chunks;
+  if (typeof multiEdits === "string") {
+    try { multiEdits = JSON.parse(multiEdits); } catch { multiEdits = null; }
+  }
 
-  const multiEdits = Array.isArray(args.Edits)
-    ? args.Edits
-    : Array.isArray(args.edits)
-      ? args.edits
-      : Array.isArray(args.ReplacementChunks)
-        ? args.ReplacementChunks
-        : Array.isArray(args.replacement_chunks)
-          ? args.replacement_chunks
-          : null;
-
-  if (multiEdits) {
+  if (Array.isArray(multiEdits)) {
     for (const entry of multiEdits) {
-      if (!entry || typeof entry !== "object") continue;
-      const pair = findOldNewPair(entry as Record<string, unknown>);
+      const edit = parseArgs(entry);
+      if (!edit) continue;
+      const pair = findOldNewPair(edit);
       if (pair) {
         hunks.push(...buildHunk(pair[0], pair[1]));
       }
@@ -307,12 +338,15 @@ export function extractToolDiff(
     return { rawDiff, ...countDiffStats(rawDiff) };
   }
 
+  const savedDiff = matchFileDiffFallback(tool, args, fileDiff);
+  if (savedDiff) return savedDiff;
+
   const lowerName = (tool.name || "").toLowerCase();
   if (/write|create_file|str_replace_editor/.test(lowerName)) {
     const content =
       args.content ?? args.Content ?? args.CodeContent ?? args.text ?? args.file_text ?? args.new_content;
     if (typeof content === "string" && content.length > 0) {
-      const lines = content.split(/\r?\n/);
+      const lines = content.replace(/\r?\n$/, "").split(/\r?\n/);
       const truncated = lines.length > MAX_WRITE_PREVIEW_LINES;
       const previewLines = lines.slice(0, MAX_WRITE_PREVIEW_LINES);
       const diffLines = [
@@ -332,5 +366,5 @@ export function extractToolDiff(
     }
   }
 
-  return matchFileDiffFallback(args, fileDiff);
+  return null;
 }

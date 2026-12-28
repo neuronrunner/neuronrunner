@@ -187,3 +187,46 @@ test('extractToolDiff falls back to matching turn fileDiff when tool args omit o
   assert.equal(diff.deletions, 1);
   assert.ok(diff.rawDiff.includes('+c'));
 });
+
+test('equivalent edits have the same preview across agent formats', () => {
+  const edits = [{ Target: 'old', Replacement: 'new' }];
+  for (const [name, args] of [
+    ['edit', { filePath: 'app.ts', oldString: 'old', newString: 'new' }],
+    ['Edit', { file_path: 'app.ts', old_string: 'old', new_string: 'new' }],
+    ['edit_file', { Path: 'app.ts', Edits: JSON.stringify(edits) }],
+    ['edit_file', { Path: 'app.ts', Edits: edits.map(x => JSON.stringify(x)) }],
+    ['file_patch', { path: 'app.ts', find: 'old', replace: 'new' }],
+  ]) {
+    const diff = extractToolDiff({ name, status: 'done', arguments: JSON.stringify(args) });
+    assert.equal(diff?.rawDiff, '--- a/app.ts\n+++ b/app.ts\n@@ -1,1 +1,1 @@\n-old\n+new', name);
+  }
+});
+
+test('uses real agent patches from input, result wrappers and Codex changes', () => {
+  const patch = '@@ -8 +8 @@\n-old\n+new';
+  for (const call of [
+    { arguments: {}, result: JSON.stringify([{ type: "text", text: patch }]) },
+    { arguments: { patchText: patch } }, { arguments: patch },
+    { arguments: { changes: [{ path: 'a.ts', diff: patch }] } },
+    { arguments: {}, result: JSON.stringify({ output: { metadata: { diff: patch } } }) },
+    { arguments: {}, result: JSON.stringify({ content: [{ type: 'text', text: patch }] }) },
+  ]) {
+    assert.equal(extractToolDiff({ name: 'apply_patch', status: 'done', ...call })?.rawDiff, patch);
+  }
+});
+
+test('empty sides and final newlines do not introduce phantom changes', () => {
+  for (const [oldString, newString, additions, deletions] of [['', 'new\n', 1, 0], ['old\n', '', 0, 1]]) {
+    const diff = extractToolDiff({ name: 'edit', arguments: { oldString, newString } });
+    assert.equal(diff.additions, additions);
+    assert.equal(diff.deletions, deletions);
+  }
+});
+
+test('path-only edits use the specific matching file and never guess between ambiguous paths', () => {
+  const fileDiff = { files: ['a/main.ts', 'b/main.ts'].map(path => ({ path, diff: '+' + path })) };
+  const edit = filePath => extractToolDiff({ name: 'edit', status: 'done', arguments: { filePath } }, fileDiff);
+  assert.equal(edit('/workspace/b/main.ts')?.rawDiff, '+b/main.ts');
+  assert.equal(edit('main.ts'), null);
+  assert.equal(edit('/tmp/outside.ts'), null);
+});

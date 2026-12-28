@@ -27,7 +27,6 @@ import {
   LuPin,
   LuLoader as LuLoader2,
   LuServer,
-  LuFolderOpen,
   LuBox,
 } from "react-icons/lu";
 import { useRouter, usePathname } from "@/lib/navigation";
@@ -61,7 +60,7 @@ import {
   removeLocalComputerProject,
   setActiveLocalAgentTarget,
 } from "@/lib/request-stream";
-import { getDesktopBridge, type LocalAgentTarget, type LocalComputerProject } from "@/lib/desktop-bridge";
+import { type LocalAgentTarget, type LocalComputerProject } from "@/lib/desktop-bridge";
 
 interface SidebarProps {
   hideOverlay?: boolean;
@@ -1036,24 +1035,15 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
               ) : isLocalComputerActive ? (
                 <div className="px-2 py-2 text-center space-y-1.5">
                   <p className="text-xs text-muted-foreground">
-                    No local projects added yet
+                    {t("sidebar.noProjects")}
                   </p>
                   <button
                     type="button"
-                    onClick={async () => {
-                      const bridge = getDesktopBridge();
-                      if (!bridge) return;
-                      const picked = await bridge.localRuntime.pickFolder();
-                      if (picked.ok && picked.path) {
-                        await useSandboxProjectsStore
-                          .getState()
-                          .createLocalEnvironment(picked.path, currentWorkspace?.uuid);
-                      }
-                    }}
+                    onClick={() => setCreateProjectDialogOpen(true)}
                     className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted transition-colors"
                   >
-                    <LuFolderOpen className="h-3.5 w-3.5 text-emerald-500" />
-                    <span>Add Folder</span>
+                    <LuPlus className="h-3.5 w-3.5 text-emerald-500" />
+                    <span>{t("sidebar.createProject")}</span>
                   </button>
                 </div>
               ) : (

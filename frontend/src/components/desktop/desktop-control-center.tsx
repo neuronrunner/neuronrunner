@@ -78,10 +78,11 @@ export default function DesktopControlCenter({
   // Local runtime state
   const [localStatus, setLocalStatus] = useState<LocalRuntimeStatus | null>(null);
   const [localBusy, setLocalBusy] = useState(false);
-  const { dockerInstalling, dockerInstallProgress, runDockerSetup } = useDesktopDockerSetup(open && Boolean(bridge));
+  const { dockerInstalling, dockerSetupAction, dockerInstallProgress, runDockerSetup } = useDesktopDockerSetup(open && Boolean(bridge));
   const [newContainerName, setNewContainerName] = useState("");
   const [newContainerImage, setNewContainerImage] = useState("");
   const [newContainerFolder, setNewContainerFolder] = useState("");
+  const [newContainerGpu, setNewContainerGpu] = useState(true);
   const [localContainerBusy, setLocalContainerBusy] = useState<string | null>(null);
   const [renamingContainer, setRenamingContainer] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -291,6 +292,7 @@ export default function DesktopControlCenter({
         name: newContainerName.trim(),
         image: newContainerImage.trim() || "auto",
         workspacePath: newContainerFolder.trim() || undefined,
+        gpuMode: newContainerGpu ? "auto" : "off",
       });
       if (!res.ok) {
         toaster.create({
@@ -303,6 +305,7 @@ export default function DesktopControlCenter({
       setNewContainerFolder("");
       toaster.create({
         title: `Created container ${res.container?.containerName || ""}`,
+        description: res.gpuWarning,
         type: "success",
       });
       notifyLocalContainersChanged();
@@ -824,20 +827,20 @@ export default function DesktopControlCenter({
                             >
                               {localStatus.dockerAvailable
                                 ? `${localStatus.dockerRuntime}${localStatus.dockerVersion ? ` ${localStatus.dockerVersion}` : ""}`
-                                : localStatus.dockerInstallState === "daemon_stopped"
-                                  ? "Stopped"
-                                  : localStatus.dockerInstallState === "permission_denied"
-                                    ? "Permissions needed"
+                                : localStatus.dockerInstallState === "permission_denied" || localStatus.dockerPermissionDenied
+                                  ? "Permissions needed"
+                                  : localStatus.dockerInstallState === "daemon_stopped" || localStatus.dockerCliInstalled
+                                    ? "Stopped"
                                     : "Not installed"}
                             </span>
                           </div>
                           <p className="text-[11px] text-muted-foreground mt-0.5">
                             {localStatus.dockerAvailable
                               ? "Ready to run isolated local Docker containers."
-                              : localStatus.dockerInstallState === "daemon_stopped"
-                                ? "Docker is installed, but the daemon is not running."
-                                : localStatus.dockerInstallState === "permission_denied"
-                                  ? "Your user needs access to the Docker socket."
+                              : localStatus.dockerInstallState === "permission_denied" || localStatus.dockerPermissionDenied
+                                ? "Your user needs access to the Docker socket."
+                                : localStatus.dockerInstallState === "daemon_stopped" || localStatus.dockerCliInstalled
+                                  ? "Docker is installed, but the daemon is not running."
                                   : "Optional — install Docker to run isolated local containers."}
                           </p>
                         </div>
@@ -853,17 +856,23 @@ export default function DesktopControlCenter({
                             >
                               {dockerInstalling ? (
                                 <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                              ) : localStatus.dockerInstallState === "daemon_stopped" ? (
+                              ) : localStatus.dockerInstallState === "daemon_stopped" ||
+                                localStatus.dockerInstallState === "permission_denied" ||
+                                localStatus.dockerCliInstalled ? (
                                 <Play className="h-3.5 w-3.5 mr-1.5" />
                               ) : (
                                 <Download className="h-3.5 w-3.5 mr-1.5" />
                               )}
                               {dockerInstalling
-                                ? "Starting…"
-                                : localStatus.dockerInstallState === "daemon_stopped"
-                                  ? "Start Docker"
-                                  : localStatus.dockerInstallState === "permission_denied"
-                                    ? "Fix Permissions"
+                                ? dockerSetupAction === "start"
+                                  ? "Starting…"
+                                  : dockerSetupAction === "permissions"
+                                    ? "Configuring…"
+                                    : "Installing…"
+                                : localStatus.dockerInstallState === "permission_denied" || localStatus.dockerPermissionDenied
+                                  ? "Fix Permissions"
+                                  : localStatus.dockerInstallState === "daemon_stopped" || localStatus.dockerCliInstalled
+                                    ? "Start Docker"
                                     : "Install Docker"}
                             </Button>
                             <Button
@@ -1006,6 +1015,14 @@ export default function DesktopControlCenter({
                                     <span className="font-mono text-[10px] text-muted-foreground">
                                       ({c.containerName})
                                     </span>
+                                    {c.gpuEnabled && (
+                                      <span
+                                        className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-500"
+                                        title={`GPU passthrough (${c.gpuProvider || "enabled"})`}
+                                      >
+                                        GPU
+                                      </span>
+                                    )}
                                   </div>
                                 )}
                                 <div className="truncate font-mono text-[10.5px] text-muted-foreground">
@@ -1088,6 +1105,30 @@ export default function DesktopControlCenter({
                             onChange={(e) => setNewContainerImage(e.target.value)}
                           />
                         </div>
+                        {bridge.platform !== "darwin" && (
+                          <label className="flex items-center justify-between gap-2 rounded border border-border/50 bg-background/40 px-2.5 py-1.5 text-xs cursor-pointer">
+                            <span className="flex items-center gap-2 min-w-0">
+                              <span className="font-medium text-foreground">GPU passthrough (Auto)</span>
+                              {localStatus.gpuCapability && (
+                                <span
+                                  className={`truncate rounded-full px-1.5 py-0.5 text-[10px] ${
+                                    localStatus.gpuCapability.supported
+                                      ? "bg-emerald-500/15 text-emerald-500"
+                                      : "bg-muted text-muted-foreground"
+                                  }`}
+                                >
+                                  {localStatus.gpuCapability.label}
+                                </span>
+                              )}
+                            </span>
+                            <input
+                              type="checkbox"
+                              checked={newContainerGpu}
+                              onChange={(e) => setNewContainerGpu(e.target.checked)}
+                              className="h-3.5 w-3.5 shrink-0 accent-primary"
+                            />
+                          </label>
+                        )}
                         <div className="flex items-center gap-2">
                           <Input
                             placeholder="Optional host folder to mount as /workspace"

@@ -28,7 +28,7 @@ export default function DesktopChrome() {
   const [activePortCount, setActivePortCount] = useState(0);
   const [liveViewerCount, setLiveViewerCount] = useState(0);
   const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
-  const { dockerInstalling, dockerInstallProgress } = useDesktopDockerSetup(Boolean(bridge));
+  const { dockerInstalling, dockerSetupAction, dockerInstallProgress } = useDesktopDockerSetup(Boolean(bridge));
 
   const refreshSummary = useCallback(async () => {
     if (!bridge) return;
@@ -160,7 +160,11 @@ export default function DesktopChrome() {
             >
               <Loader2 className="h-3 w-3 animate-spin" />
               <span>
-                Installing Docker
+                {dockerSetupAction === "start"
+                  ? "Starting Docker"
+                  : dockerSetupAction === "permissions"
+                    ? "Configuring Docker"
+                    : "Installing Docker"}
                 {dockerInstallProgress ? ` ${dockerInstallProgress.percent}%` : "…"}
               </span>
             </button>

@@ -510,6 +510,28 @@
     "teamWorkspace": "Ekip çalışma alanınız"
   },
   "projects": {
+    "transfer": {
+      "linkedWorktree": "Bu klasör bağlı bir Git worktree. Depoyu başka bir makineye kopyalamak için ana checkout’u açın.",
+      "title": "Projeyi makineye kopyala",
+      "computer": "Bu Bilgisayar",
+      "remote": "Uzak VM",
+      "destination": "Hedef makine",
+      "chooseMachine": "Makine seçin",
+      "loadingMachines": "Makineler yükleniyor…",
+      "noMachines": "Uygun hedef yok. Kopyalamak için bir Docker kapsayıcısı veya uzak VM başlatın.",
+      "pickFolder": "Hedef klasörü seç",
+      "folderError": "Klasör seçici açılamadı.",
+      "folderName": "Yeni proje klasörünün adı",
+      "nameHint": "Harf veya rakamla başlayın. Nokta, tire ve alt çizgi de kullanabilirsiniz.",
+      "scope": "Kayıtlı dosyalar ve Git geçmişi yeni bir klasöre kopyalanır. Yerel .env dosyaları, bağımlılık önbellekleri, Git kancaları ve sohbet geçmişi kaynakta kalır.",
+      "export": "Kaynak proje okunuyor…",
+      "import": "Hedefe yazılıyor…",
+      "copy": "Projeyi kopyala",
+      "done": "Proje {{machine}} hedefine kopyalandı",
+      "failed": "Proje kopyalanamadı.",
+      "close": "Kapat",
+      "openFolder": "Docker projesi olarak aç"
+    },
     "selector": {
       "chooseProjectAria": "Proje seç: {{name}}",
       "noProject": "Proje yok",
@@ -830,6 +852,9 @@
       "browse": "Gözat",
       "cpuLimit": "CPU sınırı",
       "memoryLimit": "RAM sınırı",
+      "gpuPassthrough": "GPU passthrough",
+      "gpuAutoHint": "Destekleniyorsa host GPU'yu otomatik aktarır (desteklenmiyorsa CPU moduna düşer).",
+      "gpuDisabledHint": "Container host GPU erişimi olmadan yalnızca CPU ile çalışır.",
       "portsLabel": "Localhost portları (isteğe bağlı, sadece 127.0.0.1)",
       "useLocalInstead": "Yerel Docker Kullan",
       "creating": "Container oluşturuluyor…",
@@ -855,6 +880,10 @@
       "installDockerAuto": "Docker'ı Kur",
       "startDocker": "Docker'ı Başlat",
       "fixPermissions": "İzinleri Düzelt",
+      "startingDocker": "Docker başlatılıyor…",
+      "startingDockerShort": "Başlatılıyor…",
+      "fixingPermissions": "Docker izinleri ayarlanıyor…",
+      "fixingPermissionsShort": "Ayarlanıyor…",
       "installingDocker": "Docker kuruluyor…",
       "installingDockerShort": "Kuruluyor…"
     }

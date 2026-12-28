@@ -6,6 +6,7 @@ import { LuArrowLeft, LuArrowRight, LuArrowUpRight, LuCheck, LuCircleAlert, LuCo
 import { API_BASE, authedAxios } from "@/lib/axios";
 import { parsePreviewAddress, previewError, RESERVED_WORKSPACE_PORTS } from "@/lib/browser-preview";
 import useSandboxProjectsStore from "@/stores/sandbox-projects";
+import useWorkspaceTabsStore from "@/stores/workspace-tabs";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -37,12 +38,23 @@ export function BrowserTabView({ isActive = true }: { isActive?: boolean }) {
     window.addEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
     return () => window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
   }, []);
-  const isLocalComputer = Boolean(
-    activeLocalTarget && (activeLocalTarget.kind === "local" || activeLocalTarget.kind === "folder"),
+  const isLocalTarget = Boolean(
+    activeLocalTarget &&
+      (activeLocalTarget.kind === "local" ||
+        activeLocalTarget.kind === "folder" ||
+        activeLocalTarget.kind === "docker"),
+  );
+  const pendingBrowserNavigation = useWorkspaceTabsStore((state) => state.pendingBrowserNavigation);
+  const consumePendingBrowserNavigation = useWorkspaceTabsStore(
+    (state) => state.consumePendingBrowserNavigation,
   );
   const [address, setAddress] = useState("http://localhost:3000");
   const [history, setHistory] = useState<Page[]>([]);
   const [index, setIndex] = useState(-1);
+  const historyRef = useRef<Page[]>([]);
+  const indexRef = useRef(-1);
+  historyRef.current = history;
+  indexRef.current = index;
   const [ports, setPorts] = useState<number[]>([]);
   const [portsScanned, setPortsScanned] = useState(false);
   const [discovering, setDiscovering] = useState(false);
@@ -66,7 +78,7 @@ export function BrowserTabView({ isActive = true }: { isActive?: boolean }) {
   useEffect(() => () => { navigation.current += 1; discovery.current += 1; }, []);
 
   useEffect(() => {
-    if (isLocalComputer || !isActive || !page?.workspacePort || !workspaceUuid) return;
+    if (isLocalTarget || !isActive || !page?.workspacePort || !workspaceUuid) return;
     const ping = () => {
       if (document.visibilityState === "visible") {
         void authedAxios.post(`${API_BASE}/sandbox/sandboxes/${workspaceUuid}/ping/`).catch(() => {});
@@ -75,7 +87,7 @@ export function BrowserTabView({ isActive = true }: { isActive?: boolean }) {
     const timer = window.setInterval(ping, 45000);
     document.addEventListener("visibilitychange", ping);
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", ping); };
-  }, [isActive, page?.workspacePort, workspaceUuid]);
+  }, [isLocalTarget, isActive, page?.workspacePort, workspaceUuid]);
 
   // Loading is advisory: cross-origin pages do not expose HTTP errors to an iframe.
   useEffect(() => {
@@ -84,14 +96,14 @@ export function BrowserTabView({ isActive = true }: { isActive?: boolean }) {
     return () => window.clearTimeout(timer);
   }, [loading, reload, page?.url]);
 
-  const navigate = async (nextAddress: string) => {
+  const navigate = useCallback(async (nextAddress: string) => {
     const attempt = ++navigation.current;
     setBusy(true); setError(""); setCopied(false);
     try {
       const target = parsePreviewAddress(nextAddress);
       let nextPage: Page;
       if (target.kind === "workspace") {
-        if (isLocalComputer) {
+        if (isLocalTarget) {
           const localUrl = `http://localhost:${target.port}${target.path}`;
           nextPage = { address: localUrl, url: localUrl, workspacePort: target.port };
         } else {
@@ -107,17 +119,30 @@ export function BrowserTabView({ isActive = true }: { isActive?: boolean }) {
         nextPage = { address: target.url, url: target.url };
       }
       if (attempt !== navigation.current) return;
-      setHistory([...history.slice(0, index + 1), nextPage]);
-      setIndex(index + 1); setAddress(nextPage.address); setLoading(true); setReload(value => value + 1);
+      const baseHistory = historyRef.current.slice(0, indexRef.current + 1);
+      const nextHistory = [...baseHistory, nextPage];
+      const nextIndex = nextHistory.length - 1;
+      historyRef.current = nextHistory;
+      indexRef.current = nextIndex;
+      setHistory(nextHistory);
+      setIndex(nextIndex); setAddress(nextPage.address); setLoading(true); setReload(value => value + 1);
     } catch (failure) {
       if (attempt === navigation.current) setError(previewError(failure));
     } finally {
       if (attempt === navigation.current) setBusy(false);
     }
-  };
+  }, [isLocalTarget, workspaceUuid, t]);
+
+  useEffect(() => {
+    if (!pendingBrowserNavigation?.url) return;
+    const { url, nonce } = pendingBrowserNavigation;
+    consumePendingBrowserNavigation(nonce);
+    setAddress(url);
+    void navigate(url);
+  }, [pendingBrowserNavigation, consumePendingBrowserNavigation, navigate]);
 
   const discoverPorts = useCallback(async () => {
-    if (isLocalComputer || !workspaceUuid) return;
+    if (isLocalTarget || !workspaceUuid) return;
     const attempt = ++discovery.current;
     const workspace = workspaceUuid;
     setError(""); setDiscovering(true);
@@ -133,7 +158,7 @@ export function BrowserTabView({ isActive = true }: { isActive?: boolean }) {
     } finally {
       if (attempt === discovery.current && useSandboxProjectsStore.getState().workspaceSandbox?.uuid === workspace) setDiscovering(false);
     }
-  }, [workspaceUuid]);
+  }, [isLocalTarget, workspaceUuid]);
 
   useEffect(() => {
     if (isActive) void discoverPorts();
@@ -213,7 +238,7 @@ export function BrowserTabView({ isActive = true }: { isActive?: boolean }) {
             <div className="mt-4 w-full max-w-sm">
               <p className="mb-2 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">{t("browserView.quickStart")}</p>
               <div className="grid grid-cols-2 gap-1.5">
-                {shortcuts.map(({ port, name, description }) => <button key={port} type="button" title={description} disabled={busy || !workspaceUuid} onClick={() => void navigate(`http://localhost:${port}`)} className="group flex h-8 min-w-0 items-center gap-1.5 rounded-md border border-border/60 bg-card/50 px-2 text-left transition-colors hover:border-primary/30 hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-45">
+                {shortcuts.map(({ port, name, description }) => <button key={port} type="button" title={description} disabled={busy || (!isLocalTarget && !workspaceUuid)} onClick={() => void navigate(`http://localhost:${port}`)} className="group flex h-8 min-w-0 items-center gap-1.5 rounded-md border border-border/60 bg-card/50 px-2 text-left transition-colors hover:border-primary/30 hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-45">
                   <LuTerminal className="h-3 w-3 shrink-0 text-muted-foreground transition-colors group-hover:text-primary" />
                   <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground">{name}</span>
                   <span className="shrink-0 font-mono text-[10px] text-muted-foreground">:{port}</span>

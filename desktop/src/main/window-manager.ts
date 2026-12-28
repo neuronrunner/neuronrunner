@@ -14,6 +14,12 @@ const DEFAULT_BOUNDS: Rectangle = {
   height: 840,
 };
 
+const ALLOWED_OAUTH_POPUP_FRAMES = new Set([
+  "neuronrunner_mcp_oauth",
+  "neuronrunner_github_connection",
+  "neuronrunner_gitlab_connection",
+]);
+
 export function isAllowedExternalUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -21,6 +27,29 @@ export function isAllowedExternalUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function isAllowedOAuthPopupNavigation(rawUrl: string, loopbackOrigin: string): boolean {
+  if (!rawUrl || rawUrl === "about:blank") return true;
+  if (isSameLoopbackOrigin(rawUrl, loopbackOrigin)) return true;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "https:") return true;
+    if (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "::1")
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isOAuthPopupRequest(rawUrl: string, frameName: string): boolean {
+  if (!ALLOWED_OAUTH_POPUP_FRAMES.has(frameName)) return false;
+  return !rawUrl || rawUrl === "about:blank" || /^https:\/\//i.test(rawUrl);
 }
 
 export function isSameLoopbackOrigin(rawUrl: string, loopbackOrigin: string): boolean {
@@ -107,8 +136,23 @@ export class WindowManager {
     this.saveState(win);
   }
 
+  private attachOAuthPopupSecurity(childWin: BrowserWindow): void {
+    childWin.webContents.setWindowOpenHandler(({ url }) => {
+      if (isAllowedExternalUrl(url)) {
+        void shell.openExternal(url);
+      }
+      return { action: "deny" };
+    });
+
+    childWin.webContents.on("will-navigate", (event, url) => {
+      const origin = this.getLoopbackOrigin();
+      if (isAllowedOAuthPopupNavigation(url, origin)) return;
+      event.preventDefault();
+    });
+  }
+
   private attachSecurityAndContextMenu(win: BrowserWindow): void {
-    win.webContents.setWindowOpenHandler(({ url }) => {
+    win.webContents.setWindowOpenHandler(({ url, frameName }) => {
       const origin = this.getLoopbackOrigin();
       if (isSameLoopbackOrigin(url, origin)) {
         return {
@@ -125,14 +169,35 @@ export class WindowManager {
           },
         };
       }
+      if (isOAuthPopupRequest(url, frameName)) {
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: {
+            width: 580,
+            height: 760,
+            backgroundColor: "#050508",
+            autoHideMenuBar: true,
+            webPreferences: {
+              // Never attach preload IPC to third-party OAuth provider pages
+              contextIsolation: true,
+              nodeIntegration: false,
+              sandbox: true,
+            },
+          },
+        };
+      }
       if (isAllowedExternalUrl(url)) {
         void shell.openExternal(url);
       }
       return { action: "deny" };
     });
 
-    win.webContents.on("did-create-window", (childWin) => {
-      this.attachSecurityAndContextMenu(childWin);
+    win.webContents.on("did-create-window", (childWin, details) => {
+      if (isOAuthPopupRequest(details.url, details.frameName)) {
+        this.attachOAuthPopupSecurity(childWin);
+      } else {
+        this.attachSecurityAndContextMenu(childWin);
+      }
     });
 
     win.webContents.on("will-navigate", (event, url) => {

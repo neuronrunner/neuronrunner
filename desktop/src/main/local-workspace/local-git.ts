@@ -3,23 +3,115 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { resolveSafeLocalPath } from "./local-fs";
+import { parseDockerFsUri, resolveSafeLocalPath } from "./local-fs";
+import { buildDockerPath } from "../local-runtime/docker-runtime";
 
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
 const GIT_TIMEOUT_MS = 15_000;
+const GIT_CLONE_TIMEOUT_MS = 180_000;
 const HISTORY_PAGE_SIZE = 30;
 const MAX_DIFF_CHARS = 250_000;
+
+const BLOCKED_INIT_SUBTREES = [
+  "/bin",
+  "/boot",
+  "/dev",
+  "/etc",
+  "/lib",
+  "/lib64",
+  "/proc",
+  "/root",
+  "/run",
+  "/sbin",
+  "/sys",
+  "/usr",
+  "/var",
+  "/System",
+];
+
+function buildGitPath(basePath = process.env.PATH || ""): string {
+  const sep = process.platform === "win32" ? ";" : ":";
+  const extra =
+    process.platform === "win32"
+      ? []
+      : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", path.join(os.homedir(), ".local", "bin")];
+  const seen = new Set<string>();
+  return [...extra, ...basePath.split(sep).filter(Boolean)]
+    .filter((entry) => {
+      if (seen.has(entry)) return false;
+      seen.add(entry);
+      return true;
+    })
+    .join(sep);
+}
 
 function toPosix(p: string): string {
   return p.replace(/\\/g, "/");
 }
 
-function runGit(cwd: string, args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string; code: number }> {
+function assertSafeLocalProjectDestination(rawPath: string): string {
+  const trimmed = (rawPath || "").trim();
+  if (!trimmed) {
+    throw new Error("Project folder path is required.");
+  }
+  const resolved = resolveSafeLocalPath(trimmed);
+  const parsed = path.parse(resolved);
+  const home = path.resolve(os.homedir());
+  const normalizedLower = resolved.toLowerCase();
+  const isBlockedSubtree = BLOCKED_INIT_SUBTREES.some(
+    (blocked) => resolved === blocked || resolved.startsWith(`${blocked}${path.sep}`),
+  );
+  if (
+    resolved === parsed.root ||
+    resolved === home ||
+    isBlockedSubtree ||
+    /^[a-z]:\\?$/i.test(resolved) ||
+    normalizedLower === "c:\\windows" ||
+    normalizedLower.startsWith("c:\\windows\\")
+  ) {
+    throw new Error("Choose a project folder inside your user directory rather than a system or home root.");
+  }
+  return resolved;
+}
+
+function assertSafeCloneUrl(rawUrl: string): string {
+  const clean = (rawUrl || "").trim();
+  if (!clean || clean.startsWith("-") || /[\0\r\n\s]/.test(clean)) {
+    throw new Error("Invalid repository URL.");
+  }
+  if (/^https:\/\//i.test(clean)) {
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol !== "https:" || !parsed.hostname) {
+        throw new Error("Invalid HTTPS repository URL.");
+      }
+      return clean;
+    } catch {
+      throw new Error("Invalid HTTPS repository URL.");
+    }
+  }
+  if (/^git@[A-Za-z0-9._-]+:[A-Za-z0-9._/@-]+(?:\.git)?$/.test(clean)) {
+    return clean;
+  }
+  throw new Error("Only HTTPS or SSH Git repository URLs are supported.");
+}
+
+function runGit(
+  cwd: string,
+  args: string[],
+  options?: { timeoutMs?: number; nonInteractive?: boolean; extraEnv?: NodeJS.ProcessEnv },
+): Promise<{ ok: boolean; stdout: string; stderr: string; code: number }> {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...(options?.extraEnv || {}),
+    PATH: buildGitPath(process.env.PATH || ""),
+    ...(options?.nonInteractive ? { GIT_TERMINAL_PROMPT: "0" } : {}),
+  };
   return new Promise((resolve) => {
     execFile(
       "git",
       ["-c", "core.quotepath=false", ...args],
-      { cwd, maxBuffer: GIT_MAX_BUFFER, timeout: GIT_TIMEOUT_MS },
+      { cwd, env, maxBuffer: GIT_MAX_BUFFER, timeout: options?.timeoutMs ?? GIT_TIMEOUT_MS },
       (err, stdout, stderr) => {
         if (err) {
           const code = typeof (err as any).code === "number" ? (err as any).code : 1;
@@ -118,7 +210,87 @@ function parseCommitLog(raw: string) {
   return commits;
 }
 
+export interface LocalGitSyncCredentials {
+  apiUrl: string;
+  token: string;
+}
+
 export class LocalWorkspaceGit {
+  private readonly getSyncCredentials?: () => LocalGitSyncCredentials | null;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(options?: {
+    getSyncCredentials?: () => LocalGitSyncCredentials | null;
+    fetchImpl?: typeof fetch;
+  }) {
+    this.getSyncCredentials = options?.getSyncCredentials;
+    this.fetchImpl = options?.fetchImpl ?? fetch;
+  }
+
+  private async resolveCloudCloneAuthHeader(
+    repoUrl: string,
+    providerHint?: string,
+  ): Promise<{ env: NodeJS.ProcessEnv; secretToken?: string; encodedBasic?: string } | null> {
+    if (!this.getSyncCredentials || !/^https:\/\//i.test(repoUrl)) return null;
+    const creds = this.getSyncCredentials();
+    if (!creds?.apiUrl || !creds?.token) return null;
+
+    let parsed: URL;
+    try {
+      parsed = new URL(repoUrl);
+    } catch {
+      return null;
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    const provider =
+      providerHint === "github" || providerHint === "gitlab"
+        ? providerHint
+        : host === "github.com"
+          ? "github"
+          : host.includes("gitlab")
+            ? "gitlab"
+            : null;
+    if (!provider) return null;
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const endpoint = `${creds.apiUrl.replace(/\/+$/, "")}/sandbox/git/local-clone-credentials/`;
+      const response = await this.fetchImpl(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${creds.token}`,
+        },
+        body: JSON.stringify({ provider, repo_url: repoUrl }),
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+
+      if (!response.ok) return null;
+      const data = (await response.json()) as {
+        connected?: boolean;
+        username?: string;
+        token?: string;
+      };
+      if (!data?.connected || !data.token) return null;
+      const username = data.username || (provider === "gitlab" ? "oauth2" : "x-access-token");
+      const basic = Buffer.from(`${username}:${data.token}`, "utf8").toString("base64");
+      return {
+        secretToken: data.token,
+        encodedBasic: basic,
+        env: {
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: `http.${parsed.origin}/.extraHeader`,
+          GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`,
+        },
+      };
+    } catch {
+      // Fall back silently to local Git credentials
+      return null;
+    }
+  }
+
   async discoverRepositories(rootPath?: string | null) {
     const root = resolveSafeLocalPath(rootPath || os.homedir());
     const found = new Map<string, { path: string; name: string; github_repository: string | null; remote_url: string | null }>();
@@ -381,5 +553,230 @@ export class LocalWorkspaceGit {
     const res = await runGit(repoRoot, ["pull"]);
     if (!res.ok) throw new Error(res.stderr.trim() || "Pull failed.");
     return this.getStatus(repoRoot);
+  }
+
+  async initRepository(targetPath: string, options?: { defaultBranch?: string }) {
+    const resolved = assertSafeLocalProjectDestination(targetPath);
+    const branch = options?.defaultBranch ? assertSafeRefName(options.defaultBranch, "branch") : "main";
+
+    if (fs.existsSync(resolved)) {
+      const st = await fsp.stat(resolved);
+      if (!st.isDirectory()) {
+        throw new Error("A file already exists at that path.");
+      }
+      const existing = await fsp.readdir(resolved);
+      if (existing.length > 0) {
+        throw new Error(
+          fs.existsSync(path.join(resolved, ".git"))
+            ? "This folder is already a Git repository. Use 'Existing folder' to add it."
+            : "This folder already exists and is not empty. Choose a new folder name or use 'Existing folder'.",
+        );
+      }
+    } else {
+      await fsp.mkdir(resolved, { recursive: true });
+    }
+
+    let initRes = await runGit(resolved, ["init", "-b", branch]);
+    if (!initRes.ok) {
+      // Fallback for older Git versions without `init -b`
+      initRes = await runGit(resolved, ["init"]);
+      if (initRes.ok) {
+        await runGit(resolved, ["symbolic-ref", "HEAD", `refs/heads/${branch}`]);
+      }
+    }
+    if (!initRes.ok) {
+      throw new Error(initRes.stderr.trim() || initRes.stdout.trim() || "Failed to initialize Git repository.");
+    }
+
+    const posix = toPosix(resolved);
+    return {
+      path: posix,
+      name: path.basename(resolved) || posix,
+      branch,
+    };
+  }
+
+  async cloneRepository(input: { url: string; path: string; branch?: string; provider?: string }) {
+    const url = assertSafeCloneUrl(input.url);
+    const resolved = assertSafeLocalProjectDestination(input.path);
+    const requestedBranch = input.branch?.trim() ? assertSafeRefName(input.branch.trim(), "branch") : undefined;
+
+    const existedBefore = fs.existsSync(resolved);
+    if (existedBefore) {
+      const st = await fsp.stat(resolved);
+      if (!st.isDirectory()) {
+        throw new Error("A file already exists at the destination path.");
+      }
+      const existing = await fsp.readdir(resolved);
+      if (existing.length > 0) {
+        throw new Error("Destination folder already exists and is not empty.");
+      }
+    }
+
+    const cleanupPartialClone = async () => {
+      if (existedBefore || !fs.existsSync(resolved)) return;
+      try {
+        await fsp.rm(resolved, { recursive: true, force: true });
+      } catch {
+        // non-fatal
+      }
+    };
+
+    const parentDir = path.dirname(resolved);
+    await fsp.mkdir(parentDir, { recursive: true });
+
+    const auth = await this.resolveCloudCloneAuthHeader(url, input.provider);
+    const cloneArgs = requestedBranch
+      ? ["clone", "--branch", requestedBranch, "--", url, resolved]
+      : ["clone", "--", url, resolved];
+
+    let cloneRes = await runGit(parentDir, cloneArgs, {
+      timeoutMs: GIT_CLONE_TIMEOUT_MS,
+      nonInteractive: true,
+      extraEnv: auth?.env,
+    });
+
+    // If the requested branch doesn't exist on remote, retry cloning the repository's default branch
+    if (!cloneRes.ok && requestedBranch && /remote branch .* not found/i.test(cloneRes.stderr)) {
+      await cleanupPartialClone();
+      cloneRes = await runGit(parentDir, ["clone", "--", url, resolved], {
+        timeoutMs: GIT_CLONE_TIMEOUT_MS,
+        nonInteractive: true,
+        extraEnv: auth?.env,
+      });
+    }
+
+    // If the connected account token failed (e.g. different repo owner/org), fall back to local system Git credentials
+    if (
+      !cloneRes.ok &&
+      auth &&
+      /authentication failed|could not read username|repository not found|403/i.test(cloneRes.stderr)
+    ) {
+      await cleanupPartialClone();
+      cloneRes = await runGit(parentDir, cloneArgs, {
+        timeoutMs: GIT_CLONE_TIMEOUT_MS,
+        nonInteractive: true,
+      });
+    }
+
+    if (!cloneRes.ok) {
+      await cleanupPartialClone();
+      let rawErr = (cloneRes.stderr || cloneRes.stdout || "").trim();
+      if (auth?.secretToken) {
+        rawErr = rawErr.split(auth.secretToken).join("***");
+      }
+      if (auth?.encodedBasic) {
+        rawErr = rawErr.split(auth.encodedBasic).join("***");
+      }
+      if (/authentication failed|could not read username|permission denied \(publickey\)|repository not found/i.test(rawErr)) {
+        throw new Error(
+          "Could not clone repository (authentication required). Connect your GitHub/GitLab account above, or sign in locally with Git/GitHub CLI (gh auth login) and try again.",
+        );
+      }
+      throw new Error(rawErr || "Failed to clone repository.");
+    }
+
+    const branchRes = await runGit(resolved, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    const resolvedBranch = branchRes.ok && branchRes.stdout.trim() ? branchRes.stdout.trim() : requestedBranch || "main";
+    const posix = toPosix(resolved);
+    return {
+      path: posix,
+      name: path.basename(resolved) || posix,
+      branch: resolvedBranch,
+      remote_url: url,
+    };
+  }
+
+  private async runDockerGit(containerName: string, containerDir: string, args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+    return new Promise((resolve) => {
+      execFile(
+        "docker",
+        ["exec", "-w", containerDir, containerName, "git", ...args],
+        {
+          encoding: "utf8",
+          timeout: GIT_TIMEOUT_MS,
+          maxBuffer: GIT_MAX_BUFFER,
+          env: { ...process.env, PATH: buildDockerPath(process.env.PATH || ""), GIT_TERMINAL_PROMPT: "0" },
+        },
+        (error, stdout, stderr) => {
+          resolve({ ok: !error, stdout: stdout || "", stderr: stderr || (error ? error.message : "") });
+        },
+      );
+    });
+  }
+
+  /**
+   * Returns HEAD file content and unified diff for any host or Docker file path so
+   * the Monaco editor can render VS Code-style git gutter markers and DiffEditor.
+   */
+  async getFileHeadAndDiff(rawFilePath: string): Promise<{
+    isGitRepo: boolean;
+    isUntracked: boolean;
+    originalContent: string | null;
+    diff: string;
+    repoRoot?: string;
+    relativePath?: string;
+  }> {
+    if (!rawFilePath || !rawFilePath.trim()) {
+      return { isGitRepo: false, isUntracked: false, originalContent: null, diff: "" };
+    }
+
+    const dockerTarget = parseDockerFsUri(rawFilePath);
+    if (dockerTarget) {
+      const fileDir = path.posix.dirname(dockerTarget.innerPath);
+      const top = await this.runDockerGit(dockerTarget.containerName, fileDir, ["rev-parse", "--show-toplevel"]);
+      if (!top.ok || !top.stdout.trim()) {
+        return { isGitRepo: false, isUntracked: false, originalContent: null, diff: "" };
+      }
+      const repoRoot = top.stdout.trim();
+      const relPath = path.posix.relative(repoRoot, dockerTarget.innerPath);
+      if (!relPath || relPath.startsWith("..") || relPath.split("/").includes(".git")) {
+        return { isGitRepo: false, isUntracked: false, originalContent: null, diff: "" };
+      }
+      const [trackedRes, headRes, diffRes] = await Promise.all([
+        this.runDockerGit(dockerTarget.containerName, repoRoot, ["ls-files", "--", relPath]),
+        this.runDockerGit(dockerTarget.containerName, repoRoot, ["show", `HEAD:${relPath}`]),
+        this.runDockerGit(dockerTarget.containerName, repoRoot, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--", relPath]),
+      ]);
+      const isUntracked = !trackedRes.stdout.trim() && !headRes.ok;
+      return {
+        isGitRepo: true,
+        isUntracked,
+        originalContent: headRes.ok ? headRes.stdout : isUntracked ? "" : null,
+        diff: (diffRes.stdout || "").slice(0, MAX_DIFF_CHARS),
+        repoRoot,
+        relativePath: relPath,
+      };
+    }
+
+    const resolved = resolveSafeLocalPath(rawFilePath);
+    if (!fs.existsSync(resolved)) {
+      return { isGitRepo: false, isUntracked: false, originalContent: null, diff: "" };
+    }
+    const fileDir = path.dirname(resolved);
+    const top = await runGit(fileDir, ["rev-parse", "--show-toplevel"]);
+    if (!top.ok || !top.stdout.trim()) {
+      return { isGitRepo: false, isUntracked: false, originalContent: null, diff: "" };
+    }
+    const repoRoot = path.resolve(top.stdout.trim());
+    const relPath = toPosix(path.relative(repoRoot, resolved));
+    if (!relPath || relPath.startsWith("..") || relPath.split("/").includes(".git")) {
+      return { isGitRepo: false, isUntracked: false, originalContent: null, diff: "" };
+    }
+
+    const [trackedRes, headRes, diffRes] = await Promise.all([
+      runGit(repoRoot, ["ls-files", "--", relPath]),
+      runGit(repoRoot, ["show", `HEAD:${relPath}`]),
+      runGit(repoRoot, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--", relPath]),
+    ]);
+    const isUntracked = !trackedRes.stdout.trim() && !headRes.ok;
+    return {
+      isGitRepo: true,
+      isUntracked,
+      originalContent: headRes.ok ? headRes.stdout : isUntracked ? "" : null,
+      diff: (diffRes.stdout || "").slice(0, MAX_DIFF_CHARS),
+      repoRoot: toPosix(repoRoot),
+      relativePath: relPath,
+    };
   }
 }

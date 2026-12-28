@@ -1293,6 +1293,9 @@ def _normalize_opencode_event(event: dict) -> list[dict]:
         name = _normalize_byos_tool_name(part.get('tool') or 'tool')
         call_id = str(part.get('id') or part.get('partID') or '')
         tool_input = state.get('input') if isinstance(state.get('input'), dict) else {}
+        metadata = state.get('metadata')
+        if isinstance(metadata, dict) and isinstance(metadata.get('diff'), str) and metadata['diff']:
+            tool_input = {**tool_input, 'diff': metadata['diff']}
         out.append({
             'kind': 'tool_call',
             'id': call_id,
@@ -1960,6 +1963,14 @@ def stream_byos_cli(
                             if call_id in tool_calls_by_id:
                                 existing_tc = tool_calls_by_id[call_id]
                                 if new_args not in ('{}', '', existing_tc['function']['arguments']):
+                                    # Some CLIs repeat only the path when the edit finishes.
+                                    try:
+                                        previous = json.loads(existing_tc['function']['arguments'])
+                                        update = json.loads(new_args)
+                                        if isinstance(previous, dict) and isinstance(update, dict):
+                                            new_args = json.dumps({**previous, **update}, ensure_ascii=False)
+                                    except (TypeError, ValueError):
+                                        pass
                                     existing_tc['function']['arguments'] = new_args
                                     yield sse_event('tool_call', existing_tc)
                                     combined = '\n\n'.join(all_thinking_parts + [full_thinking]) if (all_thinking_parts or full_thinking) else ''

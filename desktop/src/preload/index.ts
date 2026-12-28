@@ -49,6 +49,7 @@ const desktopBridge: DesktopBridgeAPI = {
 
   oauth: {
     start: (provider, options) => ipcRenderer.invoke("nr:oauth:start", provider, options),
+    startMcp: (input) => ipcRenderer.invoke("nr:oauth:startMcp", input),
   },
 
   notifications: {
@@ -97,6 +98,8 @@ const desktopBridge: DesktopBridgeAPI = {
       ipcRenderer.invoke("nr:local:renameContainer", containerName, newName),
     getDesktopUrl: (containerName: string) =>
       ipcRenderer.invoke("nr:local:getDesktopUrl", containerName),
+    resizeDesktop: (containerName: string, width: number, height: number) =>
+      ipcRenderer.invoke("nr:local:resizeDesktop", containerName, width, height),
     getMetrics: (target?: LocalAgentTarget | null) =>
       ipcRenderer.invoke("nr:local:getMetrics", target),
     pickFolder: () => ipcRenderer.invoke("nr:local:pickFolder"),
@@ -114,6 +117,7 @@ const desktopBridge: DesktopBridgeAPI = {
   },
 
   localFs: {
+    getFileHost: () => ipcRenderer.invoke("nr:localFs:getFileHost"),
     list: (rootPath?: string | null) => ipcRenderer.invoke("nr:localFs:list", rootPath),
     read: (filePath: string) => ipcRenderer.invoke("nr:localFs:read", filePath),
     readBase64: (filePath: string) => ipcRenderer.invoke("nr:localFs:readBase64", filePath),
@@ -124,6 +128,7 @@ const desktopBridge: DesktopBridgeAPI = {
     rename: (oldPath: string, newPath: string) => ipcRenderer.invoke("nr:localFs:rename", oldPath, newPath),
     remove: (targetPath: string) => ipcRenderer.invoke("nr:localFs:remove", targetPath),
     reveal: (targetPath: string) => ipcRenderer.invoke("nr:localFs:reveal", targetPath),
+    lintFile: (filePath: string) => ipcRenderer.invoke("nr:localFs:lintFile", filePath),
   },
 
   localGit: {

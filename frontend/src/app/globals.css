@@ -7,6 +7,7 @@
     --app-header-height: 0px;
     --app-sidebar-width: 310px;
     --workspace-bar-height: 2.5rem;
+    --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --background: #f9fafb;
     --foreground: #09090b;
     --card: #ffffff;
@@ -88,12 +89,6 @@
     padding-left: 0 !important;
     padding-right: 0 !important;
     overflow-x: hidden !important;
-  }
-
-  /* Workspace shell is full viewport height (100dvh); root gutter is not needed */
-  html:has(.app-shell--workspace) {
-    scrollbar-gutter: auto;
-    overflow: hidden;
   }
 }
 
@@ -207,6 +202,18 @@ html.nr-desktop-app .desktop-header-right-inset > .desktop-drag-backdrop {
 .app-shell--page-no-header .app-shell__viewport {
   min-height: 100dvh;
   padding-top: 0;
+}
+
+/* Workspace shell is full viewport height (100dvh); keep outside @layer base so
+   Tailwind never purges the :has() selector and never leaves a root scrollbar gutter
+   strip along the right edge of the viewport. */
+html:has(.app-shell--workspace) {
+  scrollbar-gutter: auto;
+  overflow: hidden;
+}
+
+html.nr-desktop-app:has(.app-shell--page-no-header) {
+  scrollbar-gutter: auto;
 }
 
 .app-shell--workspace {
@@ -563,6 +570,17 @@ textarea::placeholder {
   overflow-x: hidden;
 }
 
+/* In the Desktop app, keep subpage scrollbars and scrolled content below the
+   44px top-right window controls so the scrollbar doesn't run past the close
+   button and scrolled content never slides behind the window controls. */
+html.nr-desktop-app .workspace-scroll {
+  margin-top: 2.75rem;
+}
+
+html.nr-desktop-app .workspace-scroll > div {
+  padding-top: 1rem;
+}
+
 @supports not selector(::-webkit-scrollbar) {
   #chat-scroll-container,
   .workspace-scroll {
@@ -891,7 +909,7 @@ textarea::placeholder {
   @apply mt-2 max-w-xs text-xs leading-5 text-muted-foreground;
 }
 
-/* Monaco editor widget overrides */
+/* Monaco editor widget overrides & VS Code-style Git gutter indicators */
 .monaco-editor .overflowingContentWidgets {
   position: fixed !important;
   z-index: 10005 !important;
@@ -903,6 +921,33 @@ textarea::placeholder {
 .monaco-editor .parameter-hints-widget {
   z-index: 10005 !important;
   max-width: 90vw !important;
+}
+
+.monaco-editor .nr-git-gutter-added {
+  border-left: 3px solid #22c55e;
+  margin-left: 3px;
+}
+
+.monaco-editor .nr-git-gutter-modified {
+  border-left: 3px solid #3b82f6;
+  margin-left: 3px;
+}
+
+.monaco-editor .nr-git-gutter-deleted {
+  position: relative;
+}
+
+.monaco-editor .nr-git-gutter-deleted::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  bottom: -4px;
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid #ef4444;
+  z-index: 5;
 }
 
 /* Terminal cursor visibility in light & dark themes */

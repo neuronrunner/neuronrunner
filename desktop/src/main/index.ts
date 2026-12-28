@@ -49,6 +49,7 @@ let oauthManager: OAuthFlowManager | null = null;
 let cloudSyncManager: CloudSyncManager | null = null;
 let localAgentManager: LocalAgentManager | null = null;
 let localTerminalManager: LocalTerminalManager | null = null;
+let localRuntimeManager: LocalDockerRuntime | null = null;
 let appUpdaterManager: AppUpdaterManager | null = null;
 
 function buildAppMenu(windows: WindowManager): void {
@@ -160,6 +161,7 @@ app.whenReady().then(async () => {
   const localRuntime = new LocalDockerRuntime({
     coreRootDir: path.resolve(appRootDir, ".."),
   });
+  localRuntimeManager = localRuntime;
 
   staticServer = new LoopbackStaticServer({
     rendererDir,
@@ -245,7 +247,7 @@ app.whenReady().then(async () => {
   });
 
   const localFs = new LocalWorkspaceFs();
-  const localGit = new LocalWorkspaceGit();
+  const localGit = new LocalWorkspaceGit({ getSyncCredentials });
   localTerminalManager = new LocalTerminalManager((ev) => {
     windowManager?.sendToAll("nr:event:localTerminalEvent", ev);
   });
@@ -291,6 +293,7 @@ app.on("before-quit", (event) => {
   cloudSyncManager?.dispose();
   appUpdaterManager?.dispose();
   localTerminalManager?.closeAll();
+  localRuntimeManager?.dispose();
   void Promise.allSettled([
     localAgentManager ? localAgentManager.stopAll() : Promise.resolve(),
     portForwards ? portForwards.stopAll() : Promise.resolve(),

@@ -313,3 +313,59 @@ class EnvironmentModelAndAPITests(TestCase):
             self.assertTrue(res.get("saved"), res)
             self.assertEqual(res.get("skipped_large_files"), ["huge.bin"])
             self.assertLess(res.get("bytes", 999999), 1500)
+
+    def test_local_clone_credentials_returns_connected_user_oauth_token_with_host_guard(self):
+        from types import SimpleNamespace
+        from sandbox import repository_views
+
+        url = "/sandbox/git/local-clone-credentials/"
+
+        # Host mismatch must be rejected
+        bad = self.client.post(
+            url,
+            {"provider": "github", "repo_url": "https://evil.example.com/org/repo.git"},
+            format="json",
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        # Unconnected user gets connected=False (never leaks global GITHUB_TOKEN)
+        with patch.object(repository_views, "get_github_connection", return_value=None):
+            disconnected = self.client.post(
+                url,
+                {"provider": "github", "repo_url": "https://github.com/org/private.git"},
+                format="json",
+            )
+        self.assertEqual(disconnected.status_code, 200)
+        self.assertEqual(disconnected.data, {"connected": False})
+        self.assertEqual(disconnected["Cache-Control"], "no-store")
+
+        # Connected GitHub user gets own OAuth token with no-store header
+        fake_gh = SimpleNamespace(extra_data={"access_token": "gho_user_token_999"})
+        with patch.object(repository_views, "get_github_connection", return_value=fake_gh):
+            ok = self.client.post(
+                url,
+                {"provider": "github", "repo_url": "https://github.com/org/private.git"},
+                format="json",
+            )
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(
+            ok.data,
+            {"connected": True, "username": "x-access-token", "token": "gho_user_token_999"},
+        )
+        self.assertEqual(ok["Cache-Control"], "no-store")
+
+        # Connected GitLab user gets fresh OAuth token for configured GitLab host
+        fake_gl = SimpleNamespace(extra_data={"access_token": "glpat_user_token_123"})
+        with patch("authentication.gitlab_connection.get_gitlab_connection", return_value=fake_gl), \
+                patch("authentication.gitlab_connection.fresh_gitlab_token", return_value="glpat_user_token_123"):
+            gl_ok = self.client.post(
+                url,
+                {"provider": "gitlab", "repo_url": "https://gitlab.com/group/private.git"},
+                format="json",
+            )
+        self.assertEqual(gl_ok.status_code, 200)
+        self.assertEqual(
+            gl_ok.data,
+            {"connected": True, "username": "oauth2", "token": "glpat_user_token_123"},
+        )
+        self.assertEqual(gl_ok["Cache-Control"], "no-store")

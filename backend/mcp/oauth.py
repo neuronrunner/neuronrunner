@@ -61,8 +61,13 @@ def _origin(value):
     return f'{parsed.scheme}://{parsed.netloc}'
 
 
-def app_origin(request):
-    origin = request.headers.get('Origin') or _origin(settings.FRONTEND_BASE_URL)
+def app_origin(request, flow='web'):
+    raw_origin = request.headers.get('Origin')
+    if flow == 'mobile' and raw_origin:
+        parsed_raw = urlsplit(raw_origin)
+        if parsed_raw.scheme == 'http' and parsed_raw.hostname in ('127.0.0.1', 'localhost'):
+            raw_origin = None
+    origin = raw_origin or _origin(settings.FRONTEND_BASE_URL)
     allowed = {_origin(settings.FRONTEND_BASE_URL), *getattr(settings, 'CORS_ALLOWED_ORIGINS', [])}
     if origin not in allowed or urlsplit(origin).scheme not in ('https', 'http') or origin != _origin(origin):
         raise OAuthError('This application origin cannot start an MCP connection.')
@@ -164,7 +169,14 @@ def discover_oauth(server_url):
 def _client_info(request, config, supplied):
     metadata = config['metadata']
     redirect = config['redirect_uri']
-    registered = getattr(settings, 'MCP_OAUTH_CLIENTS', {}).get(config['server_url'], {})
+    clients = getattr(settings, 'MCP_OAUTH_CLIENTS', {}) or {}
+    server_url = config['server_url']
+    registered = (
+        clients.get(server_url)
+        or clients.get(server_url.rstrip('/'))
+        or clients.get(server_url.rstrip('/') + '/')
+        or {}
+    )
     # Credentials supplied by an operator or the current user always take priority.
     configured = {**registered, **{key: value for key, value in supplied.items() if value}}
     if configured.get('client_id'):
@@ -244,7 +256,7 @@ def start_oauth(server, request):
     flow = request.data.get('flow') or 'web'
     if flow not in ('web', 'mobile'):
         raise OAuthError('Invalid OAuth flow.')
-    origin = app_origin(request)
+    origin = app_origin(request, flow=flow)
     config = discover_oauth(server.url)
     config['redirect_uri'] = origin + CALLBACK_PATH
     supplied = {key: request.data.get(key, '') for key in ('client_id', 'client_secret')}

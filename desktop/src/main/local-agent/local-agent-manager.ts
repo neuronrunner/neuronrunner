@@ -619,8 +619,20 @@ export function resolveBridgeUrlForTarget(apiUrl: string, targetKind: LocalAgent
 
 export function normalizeLocalToolName(name: string): string {
   const trimmed = String(name || "").trim();
-  const prefix = "mcp__neuronrunner__";
-  return trimmed.startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
+  const lower = trimmed.toLowerCase();
+  for (const prefix of [
+    "mcp__neuronrunner__",
+    "neuronrunner__",
+    "mcp_neuronrunner_",
+    "neuronrunner_",
+    "neuronrunner:",
+    "neuronrunner/",
+  ]) {
+    if (lower.startsWith(prefix)) {
+      return trimmed.slice(prefix.length);
+    }
+  }
+  return trimmed;
 }
 
 export function parseCliStreamLine(line: string, provider: string): ParsedCliLine | null {
@@ -657,7 +669,10 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
             toolCall: {
               id: String(part.id || part.partID || crypto.randomUUID()),
               name: normalizeLocalToolName(String(part.tool || "tool")),
-              arguments: state.input && typeof state.input === "object" ? state.input : {},
+              arguments: {
+                ...(state.input && typeof state.input === "object" ? state.input : {}),
+                ...(typeof state.metadata?.diff === "string" && state.metadata.diff ? { diff: state.metadata.diff } : {}),
+              },
               status: isErr ? "failed" : state.status === "completed" ? "completed" : "running",
               result: isErr ? String(state.error || "Tool failed.") : state.output ? String(state.output) : undefined,
             },
@@ -697,7 +712,8 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
             toolCall: {
               id: String(su.tool_id || info.id || `agy_step_${su.step_index ?? 0}`),
               name: normalizeLocalToolName(String(su.tool_name || info.name || "tool")),
-              arguments: info.parameters && typeof info.parameters === "object" ? info.parameters : {},
+              ...(info.parameters && typeof info.parameters === "object" && Object.keys(info.parameters).length
+                ? { arguments: info.parameters } : {}),
               status: stateUpper === "DONE" ? (info.error ? "failed" : "completed") : "running",
               result: info.output || info.error ? String(info.output || info.error) : undefined,
             },
@@ -756,6 +772,14 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
         const item = obj.item as Record<string, any>;
         if (typeof item.text === "string") {
           return { contentDelta: item.text, externalSessionId: sessionId };
+        }
+        if (item.type === "file_change") {
+          const changes = Array.isArray(item.changes) ? item.changes : [];
+          const status = item.status === "failed" ? "error" : item.status === "completed" || obj.type === "item.completed" ? "done" : "calling";
+          return {
+            toolCall: { id: String(item.id || crypto.randomUUID()), name: "file_write", arguments: { changes }, status },
+            externalSessionId: sessionId,
+          };
         }
         if (item.type === "command_execution") {
           return {
@@ -1579,7 +1603,14 @@ export class LocalAgentManager {
       if (parsed.toolCall) {
         const idx = run.toolCalls.findIndex((t) => t.id === parsed.toolCall!.id);
         if (idx >= 0) {
-          run.toolCalls[idx] = { ...run.toolCalls[idx], ...parsed.toolCall };
+          const previous = run.toolCalls[idx];
+          const update = parsed.toolCall;
+          // Completion events may contain only the path, without the original edits.
+          run.toolCalls[idx] = {
+            ...previous, ...update,
+            ...(previous.arguments && typeof previous.arguments === "object" && update.arguments && typeof update.arguments === "object"
+              ? { arguments: { ...previous.arguments, ...update.arguments } } : {}),
+          };
         } else {
           run.toolCalls.push(parsed.toolCall);
         }

@@ -160,3 +160,69 @@ test("ChatWorkspace dynamically updates scroll content paddingBottom via ResizeO
   assert.match(workspaceSource, /observer\.observe\(promptEl\)/);
   assert.match(workspaceSource, /ref=\{bottomGradientRef\}/);
 });
+
+test("Local Computer uses Create project dialog parity, Docker auto-starts on click, and All Machines is removed", () => {
+  const sidebarSource = fs.readFileSync(path.join(srcDir, "components/sidebar.tsx"), "utf8");
+  assert.doesNotMatch(sidebarSource, /Add Folder/);
+  assert.match(sidebarSource, /setCreateProjectDialogOpen\(true\)/);
+
+  const selectorSource = fs.readFileSync(
+    path.join(srcDir, "components/projects/chat-project-selector.tsx"),
+    "utf8",
+  );
+  assert.doesNotMatch(selectorSource, /Add Local Folder/);
+  assert.match(selectorSource, /projects\.selector\.cloneFromGithub/);
+  assert.match(selectorSource, /projects\.selector\.newProject/);
+
+  const createDialogSource = fs.readFileSync(
+    path.join(srcDir, "components/projects/create-project-dialog.tsx"),
+    "utf8",
+  );
+  assert.match(createDialogSource, /"git\/clone"/);
+  assert.match(createDialogSource, /"git\/init"/);
+  assert.match(createDialogSource, /runtime_kind: "local"/);
+
+  const ossSwitcherSource = fs.readFileSync(
+    path.join(srcDir, "extensions/noop/SidebarMachineSwitcher.tsx"),
+    "utf8",
+  );
+  assert.match(ossSwitcherSource, /handleSelectLocalContainer/);
+  assert.doesNotMatch(ossSwitcherSource, /if \(!isRunning \|\| isRenaming\) return;/);
+
+  const cloudSwitcherPath = path.resolve(
+    __dirname,
+    "../../../cloud_frontend/src/components/vm/sidebar-machine-switcher.tsx",
+  );
+  if (fs.existsSync(cloudSwitcherPath)) {
+    const cloudSwitcherSource = fs.readFileSync(cloudSwitcherPath, "utf8");
+    assert.doesNotMatch(cloudSwitcherSource, /vm\.header\.allMachines/);
+    assert.match(cloudSwitcherSource, /handleSelectLocalContainer/);
+    assert.doesNotMatch(cloudSwitcherSource, /if \(!isRunning \|\| isRenaming\) return;/);
+    assert.doesNotMatch(cloudSwitcherSource, /Add local folder/);
+  }
+
+  const chromeSource = fs.readFileSync(
+    path.join(srcDir, "components/desktop/desktop-chrome.tsx"),
+    "utf8",
+  );
+  assert.match(chromeSource, /dockerSetupAction === "start"/);
+  assert.match(chromeSource, /Starting Docker/);
+});
+
+test("normalizeLocalProjectPath supports relative names, POSIX/Windows absolute paths, and rejects traversal", () => {
+  const filename = path.join(srcDir, "lib/project-import.ts");
+  const compiled = ts.transpileModule(fs.readFileSync(filename, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  });
+  const loaded = new Module(filename, module);
+  loaded._compile(compiled.outputText, filename);
+  const { normalizeLocalProjectPath } = loaded.exports;
+
+  assert.equal(normalizeLocalProjectPath("my-app", "/Users/kaan/Projects"), "/Users/kaan/Projects/my-app");
+  assert.equal(normalizeLocalProjectPath("~/code/demo", "/Users/kaan/Projects"), "/Users/kaan/code/demo");
+  assert.equal(normalizeLocalProjectPath("/home/dev/repo"), "/home/dev/repo");
+  assert.equal(normalizeLocalProjectPath("C:\\Users\\kaan\\app"), "C:/Users/kaan/app");
+  assert.equal(normalizeLocalProjectPath("../escape", "/Users/kaan/Projects"), null);
+  assert.equal(normalizeLocalProjectPath("/Users/kaan/.git"), null);
+  assert.equal(normalizeLocalProjectPath("/"), null);
+});

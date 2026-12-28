@@ -29,9 +29,15 @@ import {
 import { toaster } from "@/components/ui/toaster";
 import { formatToolName } from "@/components/chat/tool-status";
 import {
+  extractBrowserTriggerUrl,
+  getToolCallTriggerKey,
+  isDesktopTriggerToolCall,
+} from "@/lib/agent-panel-triggers";
+import {
   applyRequestStreamDelta,
   mergeRequestUpdateMessage,
   normalizeToolCalls,
+  mergeToolArguments,
 } from "@/components/chat/normalize-tool-calls";
 import i18n from "@/i18n";
 
@@ -783,7 +789,8 @@ const useChatStore = create<ChatState>()(
           const existingClientKeys = new Map<string, string>();
           const cached = get().conversationCache[id];
           const isCurrent = get().conversationId === id;
-          for (const existing of (isCurrent ? get().messages : cached?.messages ?? [])) {
+          const existingMessages = isCurrent ? get().messages : cached?.messages ?? [];
+          for (const existing of existingMessages) {
             if (existing.uuid && existing.clientKey) {
               existingClientKeys.set(existing.uuid, existing.clientKey);
             }
@@ -853,6 +860,12 @@ const useChatStore = create<ChatState>()(
                         phases.push({ type: "thinking_done", label: i18n.t("chat:store.done") });
                       }
 
+                      const prevExisting = existingMessages.find((em) => m.uuid && em.uuid === m.uuid);
+                      const normalizedModel = m.model
+                        ? (m.model.includes(":") && m.model.split(":")[0] === m.model.split(":")[1] ? m.model.split(":")[0] : m.model)
+                        : undefined;
+                      const resolvedModel = normalizedModel || prevExisting?.model;
+
                       return {
                         role: m.role,
                         content: m.content,
@@ -865,9 +878,9 @@ const useChatStore = create<ChatState>()(
                         parent: m.parent_uuid || m.parent,
                         created_at: m.created_at,
                         type: m.type || "text",
-                        model: m.model ? (m.model.includes(":") && m.model.split(":")[0] === m.model.split(":")[1] ? m.model.split(":")[0] : m.model) : undefined,
-                        modelDisplayName: m.model_display_name ?? resolveModelDisplayName(m.model),
-                        totalDurationMs: typeof m.duration_ms === "number" ? m.duration_ms : (typeof m.duration_seconds === "number" ? Math.round(m.duration_seconds * 1000) : undefined),
+                        model: resolvedModel,
+                        modelDisplayName: m.model_display_name ?? resolveModelDisplayName(resolvedModel) ?? prevExisting?.modelDisplayName,
+                        totalDurationMs: typeof m.duration_ms === "number" ? m.duration_ms : (typeof m.duration_seconds === "number" ? Math.round(m.duration_seconds * 1000) : prevExisting?.totalDurationMs),
                         tag: (m.tag && m.tag !== m.model) ? m.tag : undefined,
                         error: m.error ?? undefined,
                         file_diff: m.file_diff ?? undefined,
@@ -928,12 +941,25 @@ const useChatStore = create<ChatState>()(
           const partialToolCalls = normalizeToolCalls(activeRequest?.tool_calls, {
             defaultPendingStatus: "calling",
           });
-          if (hasActiveRequest && get().conversationId === id && partialToolCalls.some(tc => tc.name === "desktop" && tc.status === "calling")) {
+          if (hasActiveRequest && get().conversationId === id) {
             try {
+              const currentLocalTarget =
+                typeof getActiveLocalAgentTarget === "function" ? getActiveLocalAgentTarget() : null;
+              const supportsDesktopPanel =
+                !currentLocalTarget || currentLocalTarget.kind === "docker";
               const tabsStore = useWorkspaceTabsStore.getState();
-              const desktopTab = tabsStore.splitTabs.find(t => t.type === "desktop");
-              if (!tabsStore.isSplit || tabsStore.activeSplitTabId !== desktopTab?.id) {
-                tabsStore.openDesktopTab();
+              if (supportsDesktopPanel && partialToolCalls.some((tc) => isDesktopTriggerToolCall(tc) && tc.status === "calling")) {
+                const desktopTab = tabsStore.splitTabs.find((t) => t.type === "desktop");
+                if (!tabsStore.isSplit || tabsStore.activeSplitTabId !== desktopTab?.id) {
+                  tabsStore.openDesktopTab();
+                }
+              }
+              for (const tc of partialToolCalls) {
+                const browserUrl = extractBrowserTriggerUrl(tc);
+                if (browserUrl && tc.status === "calling" && typeof tabsStore.openBrowserTab === "function") {
+                  tabsStore.openBrowserTab(browserUrl);
+                  break;
+                }
               }
             } catch {}
           }
@@ -967,12 +993,6 @@ const useChatStore = create<ChatState>()(
               : prevCurrentPhases[idx];
             return prevMatch?.durationMs !== undefined ? { ...phase, durationMs: prevMatch.durationMs } : phase;
           });
-          const hasToolArgs = (args: unknown): boolean => {
-            if (!args) return false;
-            if (typeof args === "string") return args.trim().length > 0 && args.trim() !== "{}";
-            if (typeof args === "object") return Object.keys(args as Record<string, unknown>).length > 0;
-            return false;
-          };
           const prevCurrentToolCalls = existingCurrent?.tool_calls || [];
           const prevToolById = new Map(prevCurrentToolCalls.map((tc) => [tc.id, tc]));
           const mergedPartialToolCalls = partialToolCalls.map((tc) => {
@@ -980,11 +1000,7 @@ const useChatStore = create<ChatState>()(
             if (!prevTc) return tc;
             return {
               ...tc,
-              arguments: hasToolArgs(tc.arguments)
-                ? tc.arguments
-                : hasToolArgs(prevTc.arguments)
-                  ? prevTc.arguments
-                  : tc.arguments,
+              arguments: mergeToolArguments(prevTc, tc),
               durationMs: tc.durationMs !== undefined ? tc.durationMs : prevTc.durationMs,
             };
           });
@@ -1395,15 +1411,35 @@ const useChatStore = create<ChatState>()(
             applyStateUpdate();
           };
 
-          let desktopTabOpenedForTurn = false;
-          const ensureDesktopPanelOpen = () => {
-            if (!isVisible(get())) return;
+          const openedPanelTriggerKeys = new Set<string>();
+          const supportsDesktopPanel = !activeLocalTarget || activeLocalTarget.kind === "docker";
+          const processAgentPanelTriggers = (toolCalls: unknown) => {
+            if (!isVisible(get()) || !Array.isArray(toolCalls)) return;
             try {
               const tabsStore = useWorkspaceTabsStore.getState();
-              const desktopTab = tabsStore.splitTabs.find(t => t.type === "desktop");
-              if (!desktopTabOpenedForTurn || !tabsStore.isSplit || tabsStore.activeSplitTabId !== desktopTab?.id) {
-                desktopTabOpenedForTurn = true;
-                tabsStore.openDesktopTab();
+              for (let i = 0; i < toolCalls.length; i++) {
+                const tc = toolCalls[i] as any;
+                if (!tc || typeof tc !== "object") continue;
+
+                if (supportsDesktopPanel && isDesktopTriggerToolCall(tc)) {
+                  const key = `desktop:${getToolCallTriggerKey(tc, i)}`;
+                  if (!openedPanelTriggerKeys.has(key)) {
+                    openedPanelTriggerKeys.add(key);
+                    const desktopTab = tabsStore.splitTabs.find((t) => t.type === "desktop");
+                    if (!tabsStore.isSplit || tabsStore.activeSplitTabId !== desktopTab?.id) {
+                      tabsStore.openDesktopTab();
+                    }
+                  }
+                }
+
+                const browserUrl = extractBrowserTriggerUrl(tc);
+                if (browserUrl && typeof tabsStore.openBrowserTab === "function") {
+                  const key = `browser:${getToolCallTriggerKey(tc, i)}:${browserUrl}`;
+                  if (!openedPanelTriggerKeys.has(key)) {
+                    openedPanelTriggerKeys.add(key);
+                    tabsStore.openBrowserTab(browserUrl);
+                  }
+                }
               }
             } catch {}
           };
@@ -1546,16 +1582,16 @@ const useChatStore = create<ChatState>()(
 
             const handleSnapshot = (requestData: any) => {
               if (settled) return;
-              if (Array.isArray(requestData?.tool_calls) && requestData.tool_calls.some((tc: any) => (tc?.name || tc?.function_name || tc?.function?.name) === "desktop")) {
-                ensureDesktopPanelOpen();
-              }
               workingMessage = mergeRequestUpdateMessage(workingMessage, requestData);
+              processAgentPanelTriggers(requestData?.tool_calls);
+              processAgentPanelTriggers(workingMessage.tool_calls);
               flushWorkingMessage(true);
             };
             const handleDelta = (deltaData: any) => {
               if (settled) return false;
               const res = applyRequestStreamDelta(workingMessage, deltaData);
               workingMessage = res.message;
+              processAgentPanelTriggers(workingMessage.tool_calls);
               flushWorkingMessage(false);
               return res.needsSync;
             };

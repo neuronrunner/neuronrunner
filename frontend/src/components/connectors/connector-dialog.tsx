@@ -11,6 +11,7 @@ import { ConnectorIcon } from "./connector-icon";
 import { API_BASE, authedAxios } from "@/lib/axios";
 import { connectorCanConnect, connectorCategoryLabel, connectorError, connectorRemotes, connectorRemoteSuffix, connectorServerName, type Connector, type ConnectorServer } from "@/lib/connectors";
 import { connectMcpOAuth } from "@/lib/mcp-oauth";
+import { getDesktopBridge } from "@/lib/desktop-bridge";
 import useAuthStore from "@/stores/auth";
 import useSigninStore from "@/stores/signin";
 
@@ -76,9 +77,10 @@ export function ConnectorDialog({ connector, server, onClose, onCustom, onSaved,
     event.preventDefault();
     if (!token) { useSigninStore.getState().setOpen(true); return; }
     setBusy(true); setError(""); setVerified(false);
-    const popup = isOAuth ? window.open("about:blank", "neuronrunner_mcp_oauth", "width=580,height=760") : null;
+    const useDesktopNativeOAuth = Boolean(isOAuth && getDesktopBridge()?.oauth?.startMcp);
+    const popup = isOAuth && !useDesktopNativeOAuth ? window.open("about:blank", "neuronrunner_mcp_oauth", "width=580,height=760") : null;
     try {
-      if (isOAuth && !popup) throw new Error(t("dialog.errors.allowPopups"));
+      if (isOAuth && !useDesktopNativeOAuth && !popup) throw new Error(t("dialog.errors.allowPopups"));
       let settings: Record<string, string> = {};
       if (extraSettings.trim()) {
         const parsed: unknown = JSON.parse(extraSettings);
@@ -106,7 +108,7 @@ export function ConnectorDialog({ connector, server, onClose, onCustom, onSaved,
       const response = saved ? await authedAxios.patch<ConnectorServer>(`${API_BASE}/mcp/${saved.uuid}/`, payload) : await authedAxios.post<ConnectorServer>(`${API_BASE}/mcp/`, payload);
       let next = response.data;
       setSaved(next); onSaved(next);
-      if (isOAuth && popup) {
+      if (isOAuth && (popup || useDesktopNativeOAuth)) {
         oauthAbort.current = new AbortController();
         next = await connectMcpOAuth(next, popup, { clientId, clientSecret, signal: oauthAbort.current.signal });
         setSaved(next); onSaved(next); setToolCount(next.tools.length); setVerified(true);
@@ -183,7 +185,16 @@ export function ConnectorDialog({ connector, server, onClose, onCustom, onSaved,
             <p className="text-[11px] leading-5 text-muted-foreground">{t("dialog.oauth.settingsHint")}</p>
             <label className="block space-y-1.5">{t("dialog.oauth.clientId")}<input value={clientId} onChange={(event) => setClientId(event.target.value)} autoComplete="off" className={fieldClass} /></label>
             <label className="block space-y-1.5">{t("dialog.oauth.clientSecret")}<input type="password" value={clientSecret} onChange={(event) => setClientSecret(event.target.value)} autoComplete="off" className={fieldClass} /></label>
-            <label className="block space-y-1.5">{t("dialog.oauth.redirectUrl")}<input readOnly value={`${window.location.origin}/integrations/oauth/callback`} className={`${fieldClass} text-xs`} /></label>
+            <label className="block space-y-1.5">{t("dialog.oauth.redirectUrl")}<input readOnly value={`${(() => {
+              if (getDesktopBridge()) {
+                try {
+                  const apiOrigin = new URL(API_BASE, window.location.origin);
+                  if (apiOrigin.hostname === "api.neuronrunner.com") return "https://neuronrunner.com";
+                  return apiOrigin.origin;
+                } catch { /* fallback */ }
+              }
+              return window.location.origin;
+            })()}/integrations/oauth/callback`} className={`${fieldClass} text-xs`} /></label>
           </div></details>
         </div>}
         {credentialFields.filter((field) => field.name).map((field) => <label key={field.name} className="block space-y-1.5 text-xs font-medium">{field.name}{field.isRequired && <span className="text-muted-foreground"> · {t("dialog.fields.required")}</span>}<input type={field.isSecret || field.name === "Authorization" ? "password" : "text"} autoComplete="off" spellCheck={false} value={credentials[field.name!] ?? ""} onChange={(event) => setCredentials((values) => ({ ...values, [field.name!]: event.target.value }))} placeholder={saved ? t("dialog.fields.keepSavedPlaceholder") : field.default || (field.name === "Authorization" ? "Bearer your-access-token" : t("dialog.fields.enterFieldPlaceholder", { name: field.name }))} className={fieldClass} /><span className="block text-[11px] font-normal leading-relaxed text-muted-foreground">{field.description}</span></label>)}

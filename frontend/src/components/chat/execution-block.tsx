@@ -46,6 +46,7 @@ interface ExecutionBlockProps {
   status: "streaming" | "done" | "error" | "calling";
   isRunning: boolean;
   fileDiff?: FileDiffData;
+  showFileDiffSummary?: boolean;
   messageUuid?: string;
 }
 
@@ -172,7 +173,7 @@ const parseArgs = (
   }
 };
 
-const PRIMARY_KEYS = ["action", "query", "Query", "q", "path", "Path", "TargetFile", "file_path", "filepath", "file", "command", "CommandLine", "cmd", "script", "code", "input", "slug", "name", "url", "Url", "source", "prompt", "element", "target", "selector", "text", "expression", "function", "key"];
+const PRIMARY_KEYS = ["action", "query", "Query", "q", "path", "Path", "TargetFile", "file_path", "filePath", "filepath", "file", "command", "CommandLine", "cmd", "script", "code", "input", "slug", "name", "url", "Url", "source", "prompt", "element", "target", "selector", "text", "expression", "function", "key"];
 
 const getPrimaryArgument = (
   args: string | Record<string, unknown> | undefined
@@ -284,14 +285,14 @@ const formatDuration = (ms?: number): string => {
 };
 
 const isEditTool = (name: string): boolean =>
-  /edit|patch|write|replace|rename|delete|remove|upload|mkdir|create_file/.test(name.toLowerCase());
+  /edit|patch|write|replace|rename|delete|remove|upload|mkdir|create_file|file_change/.test(name.toLowerCase());
 
 export const isReadTool = (name: string): boolean => {
   const lower = (name || "").toLowerCase();
   return lower === "read" || /file_read|read_file|view_file/.test(lower);
 };
 
-const READ_PATH_KEYS = ["Path", "path", "file_path", "filepath", "TargetFile", "target_file", "AbsolutePath", "file"];
+const READ_PATH_KEYS = ["Path", "path", "file_path", "filePath", "filepath", "TargetFile", "target_file", "AbsolutePath", "file"];
 
 export function extractReadFilePath(args: string | Record<string, unknown> | undefined): string {
   const extracted = extractStreamingJsonField(args, READ_PATH_KEYS);
@@ -542,33 +543,6 @@ const formatToolOutput = (tool: StreamToolCall): string => {
     return rawOutput;
   }
 
-  if (isEditTool(tool.name)) {
-    const args = parseArgs(tool.arguments);
-    if (args) {
-      const pairs: [string, string][] = [
-        ["Target", "Replacement"],
-        ["TargetContent", "ReplacementContent"],
-        ["old_string", "new_string"],
-        ["old_str", "new_str"],
-      ];
-      for (const [oldKey, newKey] of pairs) {
-        const oldVal = args[oldKey];
-        const newVal = args[newKey];
-        if (typeof oldVal === "string" && typeof newVal === "string" && (oldVal || newVal)) {
-          const path = String(args.Path ?? args.path ?? args.file_path ?? "file");
-          const oldLines = oldVal.split("\n").map((l) => `-${l}`);
-          const newLines = newVal.split("\n").map((l) => `+${l}`);
-          return [`--- a/${path}`, `+++ b/${path}`, ...oldLines, ...newLines].join("\n");
-        }
-      }
-      const content = args.Content ?? args.content ?? args.CodeContent;
-      if (typeof content === "string" && content) {
-        const path = String(args.Path ?? args.path ?? args.file_path ?? "file");
-        const lines = content.split("\n").slice(0, 120).map((l) => `+${l}`);
-        return [`--- /dev/null`, `+++ b/${path}`, ...lines].join("\n");
-      }
-    }
-  }
   return "";
 };
 
@@ -676,7 +650,7 @@ function ViewImagePreview({ tool, showLabel = false }: { tool: StreamToolCall; s
   </div>;
 }
 
-const ExecutionBlock = memo(function ExecutionBlock({ segments, status, isRunning: running, fileDiff, messageUuid }: ExecutionBlockProps) {
+const ExecutionBlock = memo(function ExecutionBlock({ segments, status, isRunning: running, fileDiff, showFileDiffSummary = true, messageUuid }: ExecutionBlockProps) {
   const { t } = useTranslation("chat");
   const [open, setOpen] = useState(running);
   const userToggled = useRef(false);
@@ -770,7 +744,7 @@ const ExecutionBlock = memo(function ExecutionBlock({ segments, status, isRunnin
           )}
         </div>
       </AnimatedCollapse>
-      {fileDiff && (
+      {showFileDiffSummary && fileDiff && (
         <div className="mt-2">
           <DiffView diff={fileDiff} messageUuid={messageUuid} compact />
         </div>

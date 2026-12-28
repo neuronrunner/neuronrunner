@@ -13,6 +13,7 @@ from .provider_key_views import (
 )
 from .runtime_views import WorkspaceRuntimeDetailView, WorkspaceRuntimesView
 from .repository_views import (
+    LocalCloneCredentialsView,
     RepositoryDiffView,
     RepositoryGithubMetadataView,
     RepositoryHistoryView,
@@ -38,6 +39,7 @@ from .repository_views import (
     RepositoryWorktreeView,
     RepositoryWorktreesView,
     RepositoryWriteView,
+    SandboxEditorLintView,
 )
 from .views import (
     ModelGPUOptionsView,
@@ -158,6 +160,7 @@ urlpatterns = [
     path("sandboxes/<uuid:sandbox_uuid>/git/diff/", SandboxGitDiffView.as_view(), name="sandbox-git-diff"),
     path("sandboxes/<uuid:sandbox_uuid>/git/undo/", SandboxGitUndoView.as_view(), name="sandbox-git-undo"),
     path("sandboxes/<uuid:sandbox_uuid>/git/init/", SandboxGitInitView.as_view(), name="sandbox-git-init"),
+    path("git/local-clone-credentials/", LocalCloneCredentialsView.as_view(), name="sandbox-local-clone-credentials"),
     path("github/repos/", SandboxGithubReposView.as_view(), name="user-github-repos"),
     path("sandboxes/<uuid:sandbox_uuid>/github/repos/", SandboxGithubReposView.as_view(), name="sandbox-github-repos"),
     path("gitlab/repos/", SandboxGitlabReposView.as_view(), name="user-gitlab-repos"),
@@ -165,6 +168,7 @@ urlpatterns = [
 
     # File content & image preview
     path("sandboxes/<uuid:sandbox_uuid>/files/<str:file_id>/content/", SandboxFileContentView.as_view(), name="sandbox-file-content"),
+    path("sandboxes/<uuid:sandbox_uuid>/editor/lint/", SandboxEditorLintView.as_view(), name="sandbox-editor-lint"),
     path("sandboxes/<uuid:sandbox_uuid>/image-preview/", SandboxImagePreviewView.as_view(), name="sandbox-image-preview"),
 
     # Sandbox events

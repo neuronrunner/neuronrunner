@@ -110,6 +110,16 @@ export interface CreatePortForwardInput {
   remotePort?: number;
 }
 
+export type LocalGpuMode = "auto" | "on" | "off";
+
+export interface LocalGpuCapability {
+  supported: boolean;
+  provider: "nvidia" | "amd" | "intel" | "dri" | "none";
+  label: string;
+  reason?: string;
+  devices?: string[];
+}
+
 export interface LocalDockerContainer {
   id: string;
   name: string;
@@ -121,6 +131,8 @@ export interface LocalDockerContainer {
   ports?: string;
   cpuLimit?: number;
   memoryGb?: number;
+  gpuEnabled?: boolean;
+  gpuProvider?: string;
   createdAt?: string;
   managed: boolean;
 }
@@ -137,6 +149,7 @@ export interface CreateLocalContainerInput {
   cpuLimit?: number;
   memoryGb?: number;
   ports?: LocalContainerPortMapping[];
+  gpuMode?: LocalGpuMode;
 }
 
 export interface LocalContainerActionResult {
@@ -144,6 +157,7 @@ export interface LocalContainerActionResult {
   container?: LocalDockerContainer;
   containers?: LocalDockerContainer[];
   error?: string;
+  gpuWarning?: string;
   dockerUnavailable?: boolean;
 }
 
@@ -194,6 +208,7 @@ export interface LocalRuntimeStatus {
     state: string;
   }>;
   managedContainers?: LocalDockerContainer[];
+  gpuCapability?: LocalGpuCapability;
   error?: string;
 }
 
@@ -334,6 +349,33 @@ export interface DesktopAppInfo {
   activeProfileId: string;
 }
 
+export interface EditorDiagnostic {
+  startLine: number;
+  startColumn: number;
+  endLine: number;
+  endColumn: number;
+  severity: "error" | "warning" | "info";
+  message: string;
+  source: string;
+  code?: string;
+}
+
+export interface LocalFileLintResult {
+  ok: boolean;
+  diagnostics: EditorDiagnostic[];
+  tools: string[];
+  error?: string;
+}
+
+export interface LocalGitFileHeadResult {
+  isGitRepo: boolean;
+  isUntracked: boolean;
+  originalContent: string | null;
+  diff: string;
+  repoRoot?: string;
+  relativePath?: string;
+}
+
 export interface LocalFsFileEntry {
   uuid: string;
   path: string;
@@ -415,6 +457,20 @@ export interface DesktopBridgeAPI {
 
   oauth: {
     start: (provider: "google" | "github", options?: { apiUrl?: string; googleClientId?: string }) => Promise<DesktopOAuthResult>;
+    startMcp?: (input: {
+      serverUuid: string;
+      clientId?: string;
+      clientSecret?: string;
+      apiUrl?: string;
+      authToken?: string;
+    }) => Promise<{
+      ok: boolean;
+      authorization_url?: string;
+      state?: string;
+      attempt_id?: string;
+      error?: string;
+      error_code?: string;
+    }>;
   };
 
   notifications: {
@@ -455,6 +511,11 @@ export interface DesktopBridgeAPI {
     removeContainer: (containerName: string) => Promise<LocalContainerActionResult>;
     renameContainer: (containerName: string, newName: string) => Promise<LocalContainerActionResult>;
     getDesktopUrl: (containerName: string) => Promise<{ ok: boolean; url?: string; error?: string }>;
+    resizeDesktop?: (
+      containerName: string,
+      width: number,
+      height: number
+    ) => Promise<{ ok: boolean; width?: number; height?: number; error?: string }>;
     getMetrics: (target?: LocalAgentTarget | null) => Promise<LocalResourceMetrics>;
     pickFolder: () => Promise<{ ok: boolean; path?: string; canceled?: boolean }>;
   };
@@ -470,6 +531,7 @@ export interface DesktopBridgeAPI {
   };
 
   localFs: {
+    getFileHost?: () => Promise<{ homeDirectory: string; deviceId: string }>;
     list: (rootPath?: string | null) => Promise<LocalFsListResult>;
     read: (filePath: string) => Promise<LocalFsReadResult>;
     readBase64: (filePath: string) => Promise<LocalFsReadBase64Result>;
@@ -479,6 +541,7 @@ export interface DesktopBridgeAPI {
     rename: (oldPath: string, newPath: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
     remove: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
     reveal: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
+    lintFile?: (filePath: string) => Promise<LocalFileLintResult>;
   };
 
   localGit: {

@@ -34,7 +34,6 @@ import {
   removeLocalComputerProject,
   setActiveLocalAgentTarget,
 } from "@/lib/request-stream";
-import { getDesktopBridge } from "@/lib/desktop-bridge";
 import type { LocalAgentTarget, LocalComputerProject } from "@/lib/desktop-bridge-types";
 
 export default function ChatProjectSelector() {
@@ -374,45 +373,22 @@ export default function ChatProjectSelector() {
                   )}
                 </div>
                 <div className="border-t bg-muted/15 p-1">
-                  {isLocalComputer ? (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const bridge = getDesktopBridge();
-                        if (!bridge) return;
-                        const picked = await bridge.localRuntime.pickFolder();
-                        if (picked.ok && picked.path) {
-                          setOpen(false);
-                          await useSandboxProjectsStore
-                            .getState()
-                            .createLocalEnvironment(picked.path, workspaceUuid || undefined);
-                        }
-                      }}
-                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
-                    >
-                      <LuFolderPlus className="h-4 w-4 text-emerald-500" />
-                      Add Local Folder
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => create("repo")}
-                        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
-                      >
-                        <LuGithub className="h-4 w-4 text-muted-foreground" />
-                        {t("projects.selector.cloneFromGithub")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => create("new")}
-                        className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
-                      >
-                        <LuFolderPlus className="h-4 w-4 text-muted-foreground" />
-                        {t("projects.selector.newProject")}
-                      </button>
-                    </>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => create("repo")}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
+                  >
+                    <LuGithub className="h-4 w-4 text-muted-foreground" />
+                    {t("projects.selector.cloneFromGithub")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => create("new")}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
+                  >
+                    <LuFolderPlus className="h-4 w-4 text-muted-foreground" />
+                    {t("projects.selector.newProject")}
+                  </button>
                 </div>
               </>
             )}
