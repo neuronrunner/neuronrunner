@@ -23,10 +23,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-client \
     procps \
     ripgrep \
+    tigervnc-standalone-server \
     unzip \
     websockify \
+    x11-utils \
     x11-xserver-utils \
     x11vnc \
+    xdotool \
     xterm \
     xvfb \
     && mkdir -p /tmp/.X11-unix \
@@ -46,9 +49,21 @@ sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)
 PY
 }
 
-if is_port_open 6080; then
-  exit 0
-fi
+is_proc_running() {
+  if command -v pgrep >/dev/null 2>&1; then
+    pgrep -x "$1" >/dev/null 2>&1
+    return $?
+  fi
+  ps -eo comm= 2>/dev/null | grep -qx "$1"
+}
+
+run_bg() {
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$@" </dev/null &
+  else
+    nohup "$@" </dev/null &
+  fi
+}
 
 NOVNC_DIR=$(ls -d /usr/share/novnc /opt/novnc 2>/dev/null | head -n1 || true)
 if [ -z "$NOVNC_DIR" ]; then
@@ -56,37 +71,78 @@ if [ -z "$NOVNC_DIR" ]; then
   exit 42
 fi
 
-if [ ! -S /tmp/.X11-unix/X1 ]; then
-  nohup Xvfb :1 -screen 0 1280x720x24 -ac </dev/null >/tmp/xvfb.log 2>&1 &
+mkdir -p /tmp/.X11-unix 2>/dev/null || true
+chmod 1777 /tmp/.X11-unix 2>/dev/null || true
+export DISPLAY=:1
+
+XVFB_ALIVE=0
+if is_proc_running Xvfb && [ -S /tmp/.X11-unix/X1 ]; then
+  if ! command -v xset >/dev/null 2>&1 || DISPLAY=:1 xset q >/dev/null 2>&1; then
+    XVFB_ALIVE=1
+  fi
+fi
+
+XVFB_RESTARTED=0
+if [ "$XVFB_ALIVE" -eq 0 ]; then
+  if command -v pkill >/dev/null 2>&1; then pkill -x Xvfb >/dev/null 2>&1 || true; fi
+  rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 2>/dev/null || true
+  run_bg Xvfb :1 -screen 0 1280x720x24 -ac -nolisten tcp >/tmp/xvfb.log 2>&1
+  XVFB_RESTARTED=1
   i=0
-  while [ "$i" -lt 30 ] && [ ! -S /tmp/.X11-unix/X1 ]; do
+  while [ "$i" -lt 50 ]; do
+    if [ -S /tmp/.X11-unix/X1 ]; then
+      if ! command -v xset >/dev/null 2>&1 || DISPLAY=:1 xset q >/dev/null 2>&1; then
+        break
+      fi
+    fi
     sleep 0.1
     i=$((i + 1))
   done
 fi
 
-if command -v fluxbox >/dev/null 2>&1 && ! pgrep -x fluxbox >/dev/null 2>&1; then
-  DISPLAY=:1 nohup fluxbox </dev/null >/tmp/fluxbox.log 2>&1 &
+if command -v xsetroot >/dev/null 2>&1; then
+  DISPLAY=:1 xsetroot -solid "#1e293b" -cursor_name left_ptr >/dev/null 2>&1 || true
+fi
+
+if command -v fluxbox >/dev/null 2>&1 && ! is_proc_running fluxbox; then
+  run_bg fluxbox >/tmp/fluxbox.log 2>&1
+  sleep 0.2
+fi
+
+if command -v xterm >/dev/null 2>&1 && ! is_proc_running xterm; then
+  run_bg xterm -geometry 100x28+80+60 -bg "#0f172a" -fg "#e2e8f0" -fa "DejaVu Sans Mono" -fs 11 -title "NeuronRunner Terminal" >/tmp/xterm.log 2>&1
+fi
+
+if [ "$XVFB_RESTARTED" -eq 1 ] && command -v pkill >/dev/null 2>&1; then
+  pkill -x x11vnc >/dev/null 2>&1 || true
+  sleep 0.1
 fi
 
 if ! is_port_open 5901; then
-  DISPLAY=:1 nohup x11vnc -display :1 -nopw -forever -shared -rfbport 5901 -localhost </dev/null >/tmp/x11vnc.log 2>&1 &
+  run_bg x11vnc -display :1 -nopw -forever -shared -noxdamage -noshm -xkb -rfbport 5901 -localhost >/tmp/x11vnc.log 2>&1
   i=0
-  while [ "$i" -lt 30 ] && ! is_port_open 5901; do
+  while [ "$i" -lt 40 ] && ! is_port_open 5901; do
     sleep 0.1
     i=$((i + 1))
   done
 fi
 
-nohup websockify --web="$NOVNC_DIR" 6080 127.0.0.1:5901 </dev/null >/tmp/novnc.log 2>&1 &
-i=0
-while [ "$i" -lt 50 ]; do
-  if is_port_open 6080; then
-    exit 0
-  fi
-  sleep 0.1
-  i=$((i + 1))
-done
+if ! is_port_open 5901; then
+  exit 1
+fi
+
+if ! is_port_open 6080; then
+  run_bg websockify --web="$NOVNC_DIR" 0.0.0.0:6080 127.0.0.1:5901 >/tmp/novnc.log 2>&1
+  i=0
+  while [ "$i" -lt 50 ] && ! is_port_open 6080; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+fi
+
+if is_port_open 6080; then
+  exit 0
+fi
 exit 1
 EOF
 RUN chmod 755 /usr/local/bin/start-desktop.sh

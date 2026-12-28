@@ -18,7 +18,7 @@
         {
           "type": "streamable-http",
           "url": "https://api.githubcopilot.com/mcp/",
-          "authentication": "token",
+          "authentication": "oauth",
           "headers": [
             {
               "name": "Authorization",

@@ -7,6 +7,7 @@ import { usePathname, isKnownRoute } from "@/lib/navigation";
 import useNavbarStore from "@/stores/navbar";
 import {
   LuArrowLeft,
+  LuExpand,
   LuFileCode2,
   LuFolderOpen,
   LuGitBranch,
@@ -17,7 +18,9 @@ import {
   LuPanelLeftOpen,
   LuPanelRightClose,
   LuPlus,
+  LuRefreshCw,
   LuServer,
+  LuShrink,
   LuTerminal,
   LuX,
 } from "react-icons/lu";
@@ -32,6 +35,17 @@ import useSandboxProjectsStore from "@/stores/sandbox-projects";
 import useWorkspacesStore from "@/stores/workspaces";
 import useAuthStore from "@/stores/auth";
 import useWorkspaceTabsStore, { detectFileType, IWorkspaceTab } from "@/stores/workspace-tabs";
+import {
+  computeDesktopHalfScreenWidth,
+  computeMaxRightPanelWidth,
+  computeRightPanelWidthWithLeftSidebar,
+  MIN_RIGHT_PANEL_WIDTH,
+} from "@/lib/workspace-panel-layout";
+import {
+  DESKTOP_ASPECT_PRESETS,
+  getDesktopAspectPreset,
+  type DesktopAspectMode,
+} from "@/lib/desktop-orientation";
 import { cn } from "@/lib/utils";
 import frontendExtension from "@cloud";
 import {
@@ -92,16 +106,29 @@ const viewIcon = (view?: IWorkspaceTab) => {
 };
 
 const LocalDockerDesktopView: React.FC<{ containerName: string }> = ({ containerName }) => {
+  const containerRef = React.useRef<HTMLDivElement>(null);
   const [url, setUrl] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
   const [attempt, setAttempt] = React.useState(0);
+  const [isFullscreen, setIsFullscreen] = React.useState(false);
+  const [appliedAspectMode, setAppliedAspectMode] = React.useState<DesktopAspectMode>("panel");
+  const lastSizeRef = React.useRef<string>("");
+
+  useEffect(() => {
+    const syncFullscreen = () =>
+      setIsFullscreen(Boolean(document.fullscreenElement && containerRef.current?.contains(document.fullscreenElement)));
+    syncFullscreen();
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    return () => document.removeEventListener("fullscreenchange", syncFullscreen);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError("");
     setUrl("");
+    lastSizeRef.current = "";
     const bridge = typeof window !== "undefined" ? (window as any).nrDesktop : null;
     if (!bridge?.localRuntime?.getDesktopUrl) {
       setError("Desktop preview requires the NeuronRunner Desktop app.");
@@ -128,6 +155,54 @@ const LocalDockerDesktopView: React.FC<{ containerName: string }> = ({ container
       cancelled = true;
     };
   }, [containerName, attempt]);
+
+  // Switch Local Docker desktop resolution between 4:3 (side panel) and 16:9 (fullscreen) via xrandr.
+  useEffect(() => {
+    if (!url) return;
+    const bridge = typeof window !== "undefined" ? (window as any).nrDesktop : null;
+    const preset = getDesktopAspectPreset(isFullscreen);
+    if (!bridge?.localRuntime?.resizeDesktop) {
+      setAppliedAspectMode("fullscreen");
+      return;
+    }
+    const sizeKey = `${containerName}:${preset.width}x${preset.height}`;
+    if (lastSizeRef.current === sizeKey) {
+      setAppliedAspectMode(preset.mode);
+      return;
+    }
+    let cancelled = false;
+    setAppliedAspectMode(preset.mode);
+    void bridge.localRuntime
+      .resizeDesktop(containerName, preset.width, preset.height)
+      .then((res: { ok: boolean }) => {
+        if (cancelled) return;
+        if (res?.ok) {
+          lastSizeRef.current = sizeKey;
+          setAppliedAspectMode(preset.mode);
+        } else {
+          // Legacy static Xvfb container (1280x720) keeps 16:9 without distortion
+          setAppliedAspectMode("fullscreen");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAppliedAspectMode("fullscreen");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [url, containerName, isFullscreen]);
+
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (containerRef.current?.requestFullscreen) {
+        await containerRef.current.requestFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen denial
+    }
+  };
 
   if (loading) {
     return (
@@ -161,13 +236,60 @@ const LocalDockerDesktopView: React.FC<{ containerName: string }> = ({ container
   }
 
   return (
-    <div className="flex h-full w-full flex-col bg-black">
-      <iframe
-        src={url}
-        title={`${containerName} Desktop`}
-        className="h-full w-full border-0"
-        allow="clipboard-read; clipboard-write"
-      />
+    <div ref={containerRef} className="flex h-full w-full flex-col bg-zinc-950">
+      <header className="workspace-tool-header bg-background">
+        <div className="workspace-tool-toolbar justify-end">
+          {isFullscreen && (
+            <div className="mr-auto flex min-w-0 items-center gap-2">
+              <LuMonitor className="h-4 w-4 shrink-0 text-sky-500" />
+              <span className="truncate text-xs font-medium">{containerName}</span>
+            </div>
+          )}
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="workspace-tool-icon-button"
+              title="Reconnect desktop"
+              aria-label="Reconnect desktop"
+              onClick={() => setAttempt((n) => n + 1)}
+            >
+              <LuRefreshCw className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="workspace-tool-icon-button"
+              title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+              aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+              onClick={() => void toggleFullscreen()}
+            >
+              {isFullscreen ? <LuShrink className="h-3.5 w-3.5" /> : <LuExpand className="h-3.5 w-3.5" />}
+            </Button>
+          </div>
+        </div>
+      </header>
+      <div className="min-h-0 min-w-0 flex-1 overflow-hidden bg-zinc-950 [container-type:size]">
+        <div className="flex h-full w-full items-center justify-center">
+          <div
+            data-testid="local-docker-desktop-screen"
+            className="relative overflow-hidden bg-zinc-950"
+            style={{
+              width: `min(100cqw, calc(100cqh * ${DESKTOP_ASPECT_PRESETS[appliedAspectMode].ratioExpr}))`,
+              aspectRatio: DESKTOP_ASPECT_PRESETS[appliedAspectMode].cssRatio,
+            }}
+          >
+            <iframe
+              key={`${url}:${attempt}`}
+              src={url}
+              title={`${containerName} Desktop`}
+              className="absolute inset-0 block h-full w-full border-0 bg-zinc-950"
+              allow="fullscreen; clipboard-read; clipboard-write"
+              allowFullScreen
+            />
+          </div>
+        </div>
+      </div>
     </div>
   );
 };
@@ -226,7 +348,12 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
     (state) => state.currentWorkspaceUuid,
   );
   const workspaceUuid = currentWorkspace?.uuid || currentWorkspaceUuid;
-  const { isOpen: isSidebarOpen, toggle: toggleSidebar } = useSidebarStore();
+  const {
+    isOpen: isSidebarOpen,
+    setOpen: setLeftSidebarOpen,
+    toggle: toggleSidebar,
+    width: leftSidebarWidth,
+  } = useSidebarStore();
 
   const isChatRoute = pathname === "/new" || pathname === "/chat" || pathname.startsWith("/chat/");
   const isPullRequestsRoute = pathname.startsWith("/pull-requests");
@@ -294,6 +421,7 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
   const user = useAuthStore((state) => state.user);
   const token = useAuthStore((state) => state.token);
   const isLoggedIn = Boolean(user && token);
+  const isDesktopApp = typeof window !== "undefined" && Boolean(window.nrDesktop?.isDesktop);
   const showWorkspaceHeader = isLoggedIn && (isChatRoute || Boolean(primaryFileTab));
   const ActiveIcon = viewIcon(rightPanelTab);
   const [panelEntered, setPanelEntered] = React.useState(false);
@@ -333,14 +461,65 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
     }
   }, [isSidebarResizing, panelEntered]);
 
+  const isDesktopPanelActive = Boolean(showPanel && rightPanelTab?.type === "desktop");
+  const prevDesktopPanelActiveRef = React.useRef(false);
+  const prevLeftSidebarOpenRef = React.useRef(isSidebarOpen);
+  const preDesktopRightWidthRef = React.useRef<number | null>(null);
+
+  // When Desktop preview opens: collapse left sidebar and expand right panel to 50% of viewport.
+  // When leaving Desktop preview: restore the previous non-desktop right panel width.
+  useEffect(() => {
+    const wasDesktopActive = prevDesktopPanelActiveRef.current;
+    prevDesktopPanelActiveRef.current = isDesktopPanelActive;
+    if (typeof window === "undefined") return;
+
+    if (!wasDesktopActive && isDesktopPanelActive) {
+      if (preDesktopRightWidthRef.current === null) {
+        preDesktopRightWidthRef.current = sidebarWidth;
+      }
+      if (useSidebarStore.getState().isOpen) {
+        setLeftSidebarOpen(false);
+      }
+      setSidebarWidth(computeDesktopHalfScreenWidth(window.innerWidth));
+    } else if (wasDesktopActive && !isDesktopPanelActive) {
+      if (preDesktopRightWidthRef.current !== null) {
+        setSidebarWidth(preDesktopRightWidthRef.current);
+        preDesktopRightWidthRef.current = null;
+      }
+    }
+  }, [isDesktopPanelActive, setLeftSidebarOpen, setSidebarWidth, sidebarWidth]);
+
+  // When left sidebar is toggled while a right panel is open:
+  // - Opening left sidebar shrinks the right panel so chat stays comfortable.
+  // - Closing left sidebar while Desktop preview is active expands Desktop back to 50% of viewport.
+  useEffect(() => {
+    const wasOpen = prevLeftSidebarOpenRef.current;
+    prevLeftSidebarOpenRef.current = isSidebarOpen;
+    if (typeof window === "undefined" || !showPanel) return;
+
+    if (!wasOpen && isSidebarOpen) {
+      const nextWidth = computeRightPanelWidthWithLeftSidebar({
+        viewportWidth: window.innerWidth,
+        leftSidebarWidth: leftSidebarWidth || 310,
+        currentRightWidth: sidebarWidth,
+        isDesktopTab: isDesktopPanelActive,
+      });
+      if (nextWidth !== sidebarWidth) {
+        setSidebarWidth(nextWidth);
+      }
+    } else if (wasOpen && !isSidebarOpen && isDesktopPanelActive) {
+      setSidebarWidth(computeDesktopHalfScreenWidth(window.innerWidth));
+    }
+  }, [isSidebarOpen, showPanel, isDesktopPanelActive, leftSidebarWidth, sidebarWidth, setSidebarWidth]);
+
   useEffect(() => {
     if (!isSidebarResizing) return;
 
     const handlePointerMove = (event: PointerEvent) => {
       const containerWidth = containerRef.current?.clientWidth || window.innerWidth;
       const nextWidth = window.innerWidth - event.clientX;
-      const maxWidth = Math.min(560, Math.floor(containerWidth * 0.5));
-      setSidebarWidth(Math.max(320, Math.min(nextWidth, Math.max(320, maxWidth))));
+      const maxWidth = computeMaxRightPanelWidth(containerWidth, isDesktopPanelActive);
+      setSidebarWidth(Math.max(MIN_RIGHT_PANEL_WIDTH, Math.min(nextWidth, maxWidth)));
     };
     const handlePointerUp = () => setSidebarResizing(false);
 
@@ -355,7 +534,7 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
     };
-  }, [isSidebarResizing, setSidebarResizing, setSidebarWidth]);
+  }, [isSidebarResizing, isDesktopPanelActive, setSidebarResizing, setSidebarWidth]);
 
   const closeRightPanel = () => {
     useWorkspaceTabsStore.setState({ isSplit: false, focusedPane: "left" });
@@ -522,7 +701,7 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
                         )}
                       >
                         {React.createElement(viewIcon(tab), { className: "h-3.5 w-3.5 shrink-0" })}
-                        <span className={cn("max-w-[160px] truncate", tab.isPreview && "italic")}>{tab.title}</span>
+                        <span className={cn("max-w-[160px] truncate", tab.isPreview && "italic pr-1")}>{tab.title}</span>
                         {tab.isDirty ? <span className="text-amber-400">•</span> : null}
                         <button
                           type="button"
@@ -560,6 +739,16 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
               ) : null}
             </div>
           </WorkspacePageHeader>
+        )}
+
+        {!showWorkspaceHeader && isDesktopApp && (
+          <div
+            aria-hidden="true"
+            className={cn(
+              "desktop-drag-region absolute top-0 left-0 z-30 h-11",
+              !showPanel ? "right-[var(--desktop-win-controls-inset,140px)]" : "right-0",
+            )}
+          />
         )}
 
         <div className={cn("h-full min-h-0", showWorkspaceHeader && "pt-11")}>
@@ -620,7 +809,9 @@ export const WorkspaceTabContainer: React.FC<Props> = ({ children }) => {
           style={{ "--workspace-panel-width": `${sidebarWidth}px` } as React.CSSProperties}
           className={cn(
             "workspace-right-panel fixed inset-y-0 right-0 z-50 flex w-full shrink-0 flex-col overflow-hidden border-l border-border/40 bg-background shadow-2xl lg:shadow-none",
-            "sm:w-[min(90vw,480px)] lg:relative lg:inset-auto lg:z-30 lg:w-[var(--workspace-panel-width)] lg:max-w-[50%]",
+            "sm:w-[min(90vw,480px)] lg:relative lg:inset-auto lg:z-30 lg:w-[var(--workspace-panel-width)]",
+            isDesktopPanelActive ? "lg:max-w-[65%]" : "lg:max-w-[50%]",
+            !isSidebarResizing && "transition-[width] duration-200 ease-out",
             !panelEntered && !isSidebarResizing && "workspace-right-panel--entering",
             isSidebarResizing && "workspace-right-panel--resizing",
             !showPanel && "hidden"

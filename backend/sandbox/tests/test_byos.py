@@ -966,6 +966,18 @@ class BYOSTitleTests(TransactionTestCase):
         )
         self.assertIn('`desktop` tool (via MCP)', prompt)
 
+    def test_opencode_preserves_edit_patch(self):
+        from chat.services.byos_runner import normalize_byos_line
+
+        patch = '@@ -7 +7 @@\n-old\n+new'
+        events = normalize_byos_line('opencode_sub', json.dumps({
+            'type': 'tool_use', 'part': {'id': 'edit', 'tool': 'edit', 'state': {
+                'input': {'filePath': 'app.ts'}, 'output': 'ok',
+                'metadata': {'diff': patch, 'unrelated': True}, 'status': 'completed',
+            }},
+        }))
+        self.assertEqual(json.loads(events[0]['arguments']), {'filePath': 'app.ts', 'diff': patch})
+
     def test_antigravity_edit_file_synthesizes_diff_output(self):
         from chat.services.byos_runner import normalize_byos_line
 

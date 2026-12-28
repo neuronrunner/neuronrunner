@@ -25,6 +25,7 @@ export interface DockerInstallerOptions {
   isRoot?: boolean;
   commandRunner: DockerCommandRunner;
   sleep?: (ms: number) => Promise<void>;
+  fileExists?: (filePath: string) => boolean;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -68,7 +69,9 @@ export class DockerInstaller {
   private readonly isRoot: boolean;
   private readonly runCmd: DockerCommandRunner;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly fileExists: (filePath: string) => boolean;
   private activeInstall: Promise<DockerInstallResult> | null = null;
+  private activeInstallCliPresent = false;
 
   constructor(options: DockerInstallerOptions) {
     this.platform = options.platform ?? process.platform;
@@ -87,6 +90,47 @@ export class DockerInstaller {
       (typeof process.getuid === "function" ? process.getuid() === 0 : false);
     this.runCmd = options.commandRunner;
     this.sleep = options.sleep ?? defaultSleep;
+    this.fileExists = options.fileExists ?? (() => false);
+  }
+
+  private hasInstalledDockerOnDisk(): boolean {
+    const candidates: string[] = [];
+    if (this.platform === "darwin") {
+      const home = os.homedir();
+      candidates.push(
+        "/Applications/Docker.app",
+        "/Applications/OrbStack.app",
+        "/Applications/Rancher Desktop.app",
+        "/usr/local/bin/docker",
+        "/opt/homebrew/bin/docker",
+        path.join(home, ".orbstack", "bin", "docker"),
+        path.join(home, ".rd", "bin", "docker")
+      );
+    } else if (this.platform === "win32") {
+      const pf = process.env.ProgramFiles || "C:\\Program Files";
+      candidates.push(
+        path.join(pf, "Docker", "Docker", "Docker Desktop.exe"),
+        path.join(pf, "Docker", "Docker", "resources", "bin", "docker.exe")
+      );
+      if (process.env.LOCALAPPDATA) {
+        candidates.push(path.join(process.env.LOCALAPPDATA, "Docker", "Docker Desktop.exe"));
+      }
+    } else {
+      candidates.push(
+        "/usr/bin/docker",
+        "/usr/local/bin/docker",
+        "/snap/bin/docker",
+        "/usr/bin/dockerd",
+        "/opt/docker-desktop/bin/docker-desktop"
+      );
+    }
+    return candidates.some((candidate) => {
+      try {
+        return this.fileExists(candidate);
+      } catch {
+        return false;
+      }
+    });
   }
 
   isInstalling(): boolean {
@@ -107,11 +151,11 @@ export class DockerInstaller {
   async inspectSetup(): Promise<DockerSetupInspection> {
     if (this.activeInstall) {
       return {
-        cliInstalled: false,
+        cliInstalled: this.activeInstallCliPresent,
         daemonRunning: false,
         permissionDenied: false,
         version: null,
-        state: "installing",
+        state: this.activeInstallCliPresent ? "daemon_stopped" : "installing",
         installMethod: this.getInstallMethodLabel(),
       };
     }
@@ -134,7 +178,7 @@ export class DockerInstaller {
     }
 
     const cliVer = await this.runCmd("docker", ["--version"], 4000);
-    const cliInstalled = cliVer.ok;
+    const cliInstalled = cliVer.ok || this.hasInstalledDockerOnDisk();
     const rawErr = (serverVer.stderr || serverVer.stdout || "").trim();
 
     if (!cliInstalled) {
@@ -219,6 +263,7 @@ export class DockerInstaller {
       });
 
       const before = await this.probeSetup();
+      this.activeInstallCliPresent = before.cliInstalled;
       if (before.daemonRunning) {
         const msg = "Docker Engine is already running.";
         emit({ stage: "done", percent: 100, message: msg, done: true, ok: true });
@@ -229,120 +274,163 @@ export class DockerInstaller {
         return this.executeInstall(emit, before);
       }
 
-      emit({
-        stage: "starting",
-        percent: 40,
-        message:
-          before.permissionDenied
-            ? "Granting Docker socket access and starting Docker Engine…"
-            : "Starting Docker Engine…",
-        done: false,
-      });
-
-      let startRes: CommandResult;
-      if (this.platform === "linux") {
-        // First try user-level services (Docker Desktop for Linux or rootless Docker) which need no root elevation
-        if (!before.permissionDenied) {
-          const userDesktop = await this.runCmd(
-            "sh",
-            ["-c", "systemctl --user start docker-desktop 2>/dev/null || systemctl --user start docker 2>/dev/null"],
-            15_000
-          );
-          if (userDesktop.ok) {
-            startRes = userDesktop;
-          } else {
-            startRes = await this.runLinuxPrivileged(
-              "if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl enable --now docker; elif command -v service >/dev/null 2>&1; then service docker start; else echo 'No service manager found' >&2; exit 1; fi",
-              60_000,
-              "sudo systemctl enable --now docker"
-            );
-          }
-        } else {
-          const safeUser = this.username.replace(/[^a-zA-Z0-9._-]/g, "") || "$USER";
-          startRes = await this.runLinuxPrivileged(
-            this.buildLinuxConfigureScript(),
-            60_000,
-            `sudo usermod -aG docker ${safeUser} && sudo systemctl enable --now docker`
-          );
-        }
-      } else if (this.platform === "darwin") {
-        const orbCheck = await this.runCmd("test", ["-d", "/Applications/OrbStack.app"], 3000);
-        startRes = await this.runCmd("open", ["-a", orbCheck.ok ? "OrbStack" : "Docker"], 15_000);
-      } else {
-        startRes = await this.runCmd(
-          "powershell.exe",
-          [
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "$exe = Join-Path $env:ProgramFiles 'Docker\\Docker\\Docker Desktop.exe'; if (Test-Path $exe) { Start-Process $exe } else { exit 1 }",
-          ],
-          15_000
-        );
-      }
-
-      const logs = combineOutput(startRes);
-      if (!startRes.ok) {
-        const err = logs || "Failed to start Docker Engine.";
-        emit({ stage: "error", percent: 100, message: err, logs, done: true, ok: false, error: err });
-        return { ok: false, message: err, logs, error: err };
-      }
-
-      if (before.permissionDenied && this.platform === "linux") {
-        const afterPerm = await this.waitForDaemon(emit, 5, 1000);
-        if (afterPerm.daemonRunning) {
-          const msg = `Docker Engine ${afterPerm.version || ""} is running and ready.`.trim();
-          emit({ stage: "done", percent: 100, message: msg, logs, done: true, ok: true });
-          return { ok: true, message: msg, logs };
-        }
-        const msg =
-          "Added your user to the docker group and started Docker. Log out and sign back in (or restart) to apply group membership.";
-        emit({
-          stage: "done",
-          percent: 100,
-          message: msg,
-          logs,
-          done: true,
-          ok: true,
-          requiresRelogin: true,
-        });
-        return { ok: true, requiresRelogin: true, message: msg, logs };
-      }
-
-      const after = await this.waitForDaemon(emit, 10, 1500);
-      if (after.daemonRunning) {
-        const msg = `Docker Engine ${after.version || ""} is running and ready.`.trim();
-        emit({ stage: "done", percent: 100, message: msg, logs, done: true, ok: true });
-        return { ok: true, message: msg, logs };
-      }
-
-      if (after.permissionDenied) {
-        const msg =
-          "Docker Engine started, but your session needs a re-login to apply docker group permissions.";
-        emit({
-          stage: "done",
-          percent: 100,
-          message: msg,
-          logs,
-          done: true,
-          ok: true,
-          requiresRelogin: true,
-        });
-        return { ok: true, requiresRelogin: true, message: msg, logs };
-      }
-
-      const pendingMsg =
-        "Docker launch was requested. It may take a few more seconds to finish initializing — click Refresh shortly.";
-      emit({ stage: "done", percent: 100, message: pendingMsg, logs, done: true, ok: true });
-      return { ok: true, message: pendingMsg, logs };
+      return this.executeStartDaemon(emit, before);
     };
 
+    this.activeInstallCliPresent = true;
     const promise = run().finally(() => {
       this.activeInstall = null;
+      this.activeInstallCliPresent = false;
     });
     this.activeInstall = promise;
     return promise;
+  }
+
+  private async executeStartDaemon(
+    emit: (p: DockerInstallProgress) => void,
+    before: DockerSetupInspection
+  ): Promise<DockerInstallResult> {
+    emit({
+      stage: "starting",
+      percent: 40,
+      message: before.permissionDenied
+        ? "Granting Docker socket access and starting Docker Engine…"
+        : "Starting Docker Engine…",
+      done: false,
+    });
+
+    let startRes: CommandResult;
+    if (this.platform === "linux") {
+      // First try user-level services (Docker Desktop for Linux or rootless Docker) which need no root elevation
+      if (!before.permissionDenied) {
+        const userDesktop = await this.runCmd(
+          "sh",
+          [
+            "-c",
+            "systemctl --user start docker-desktop 2>/dev/null || systemctl --user start docker 2>/dev/null",
+          ],
+          15_000
+        );
+        if (userDesktop.ok) {
+          startRes = userDesktop;
+        } else {
+          const safeUser = this.username.replace(/[^a-zA-Z0-9._-]/g, "");
+          const startScript = [
+            "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/linuxbrew/.linuxbrew/bin:$PATH\"",
+            "if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && systemctl cat docker.service >/dev/null 2>&1; then",
+            "  systemctl enable --now docker",
+            "elif command -v service >/dev/null 2>&1 && [ -x /etc/init.d/docker ]; then",
+            "  service docker start",
+            "elif command -v dockerd >/dev/null 2>&1; then",
+            "  if ! pgrep -x dockerd >/dev/null 2>&1; then",
+            "    nohup dockerd >/tmp/nr-dockerd.log 2>&1 </dev/null &",
+            "  fi",
+            "  for _i in 1 2 3 4 5 6 7 8 9 10; do [ -S /var/run/docker.sock ] && break; sleep 0.5; done",
+            "  if [ ! -S /var/run/docker.sock ]; then",
+            "    tail -n 20 /tmp/nr-dockerd.log 2>/dev/null >&2 || echo 'dockerd failed to create /var/run/docker.sock' >&2",
+            "    exit 1",
+            "  fi",
+            safeUser
+              ? `  if command -v setfacl >/dev/null 2>&1; then setfacl -m "u:${safeUser}:rw" /var/run/docker.sock || true; else groupadd -f docker 2>/dev/null || true; usermod -aG docker "${safeUser}" 2>/dev/null || true; chown root:docker /var/run/docker.sock 2>/dev/null || true; chmod 660 /var/run/docker.sock 2>/dev/null || true; fi`
+              : "  true",
+            "else",
+            "  echo 'Docker Engine service (docker.service / dockerd) is not installed.' >&2",
+            "  exit 1",
+            "fi",
+          ].join("\n");
+          startRes = await this.runLinuxPrivileged(
+            startScript,
+            60_000,
+            "sudo systemctl enable --now docker"
+          );
+        }
+      } else {
+        const safeUser = this.username.replace(/[^a-zA-Z0-9._-]/g, "") || "$USER";
+        startRes = await this.runLinuxPrivileged(
+          this.buildLinuxConfigureScript(),
+          60_000,
+          `sudo usermod -aG docker ${safeUser} && sudo systemctl enable --now docker`
+        );
+      }
+    } else if (this.platform === "darwin") {
+      const orbCheck = await this.runCmd("test", ["-d", "/Applications/OrbStack.app"], 3000);
+      const rancherCheck = orbCheck.ok
+        ? { ok: false, stdout: "", stderr: "" }
+        : await this.runCmd("test", ["-d", "/Applications/Rancher Desktop.app"], 3000);
+      const appName = orbCheck.ok
+        ? "OrbStack"
+        : rancherCheck.ok
+          ? "Rancher Desktop"
+          : "Docker";
+      startRes = await this.runCmd("open", ["-a", appName], 15_000);
+    } else {
+      startRes = await this.runCmd(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-Command",
+          "$exe = Join-Path $env:ProgramFiles 'Docker\\Docker\\Docker Desktop.exe'; if (Test-Path $exe) { Start-Process $exe } else { exit 1 }",
+        ],
+        15_000
+      );
+    }
+
+    const logs = combineOutput(startRes);
+    if (!startRes.ok) {
+      const err = logs || "Failed to start Docker Engine.";
+      emit({ stage: "error", percent: 100, message: err, logs, done: true, ok: false, error: err });
+      return { ok: false, message: err, logs, error: err };
+    }
+
+    if (before.permissionDenied && this.platform === "linux") {
+      const afterPerm = await this.waitForDaemon(emit, 5, 1000);
+      if (afterPerm.daemonRunning) {
+        const msg = `Docker Engine ${afterPerm.version || ""} is running and ready.`.trim();
+        emit({ stage: "done", percent: 100, message: msg, logs, done: true, ok: true });
+        return { ok: true, message: msg, logs };
+      }
+      const msg =
+        "Added your user to the docker group and started Docker. Log out and sign back in (or restart) to apply group membership.";
+      emit({
+        stage: "done",
+        percent: 100,
+        message: msg,
+        logs,
+        done: true,
+        ok: true,
+        requiresRelogin: true,
+      });
+      return { ok: true, requiresRelogin: true, message: msg, logs };
+    }
+
+    const after = await this.waitForDaemon(emit, 10, 1500);
+    if (after.daemonRunning) {
+      const msg = `Docker Engine ${after.version || ""} is running and ready.`.trim();
+      emit({ stage: "done", percent: 100, message: msg, logs, done: true, ok: true });
+      return { ok: true, message: msg, logs };
+    }
+
+    if (after.permissionDenied) {
+      const msg =
+        "Docker Engine started, but your session needs a re-login to apply docker group permissions.";
+      emit({
+        stage: "done",
+        percent: 100,
+        message: msg,
+        logs,
+        done: true,
+        ok: true,
+        requiresRelogin: true,
+      });
+      return { ok: true, requiresRelogin: true, message: msg, logs };
+    }
+
+    const pendingMsg =
+      "Docker launch was requested. It may take a few more seconds to finish initializing — click Refresh shortly.";
+    emit({ stage: "done", percent: 100, message: pendingMsg, logs, done: true, ok: true });
+    return { ok: true, message: pendingMsg, logs };
   }
 
   async installDocker(
@@ -369,6 +457,7 @@ export class DockerInstaller {
       });
 
       const current = await this.probeSetup();
+      this.activeInstallCliPresent = current.cliInstalled;
       if (current.daemonRunning) {
         const msg = `Docker Engine ${current.version || ""} is already installed and running.`.trim();
         emit({ stage: "done", percent: 100, message: msg, done: true, ok: true });
@@ -376,7 +465,6 @@ export class DockerInstaller {
       }
 
       if (current.cliInstalled && !current.daemonRunning) {
-        // Clear activeInstall momentarily? No, run inline!
         if (current.permissionDenied && this.platform === "linux") {
           emit({
             stage: "configuring",
@@ -410,13 +498,16 @@ export class DockerInstaller {
           });
           return { ok: true, requiresRelogin: true, message: msg, logs };
         }
+        return this.executeStartDaemon(emit, current);
       }
 
       return this.executeInstall(emit, current);
     };
 
+    this.activeInstallCliPresent = this.hasInstalledDockerOnDisk();
     const promise = run().finally(() => {
       this.activeInstall = null;
+      this.activeInstallCliPresent = false;
     });
     this.activeInstall = promise;
     return promise;
@@ -426,9 +517,10 @@ export class DockerInstaller {
     const safeUser = this.username.replace(/[^a-zA-Z0-9._-]/g, "");
     return [
       "set -e",
+      "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/linuxbrew/.linuxbrew/bin:$PATH\"",
       "command -v groupadd >/dev/null 2>&1 && groupadd -f docker || true",
       safeUser ? `id "${safeUser}" >/dev/null 2>&1 && usermod -aG docker "${safeUser}" || true` : "true",
-      "if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then systemctl enable --now docker || true; elif command -v service >/dev/null 2>&1; then service docker start || true; fi",
+      "if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && systemctl cat docker.service >/dev/null 2>&1; then systemctl enable --now docker || true; elif command -v service >/dev/null 2>&1 && [ -x /etc/init.d/docker ]; then service docker start || true; elif command -v dockerd >/dev/null 2>&1 && ! pgrep -x dockerd >/dev/null 2>&1; then nohup dockerd >/tmp/nr-dockerd.log 2>&1 </dev/null & fi",
       safeUser
         ? `if command -v setfacl >/dev/null 2>&1; then for _i in 1 2 3 4 5; do [ -S /var/run/docker.sock ] && break; sleep 1; done; [ -S /var/run/docker.sock ] && setfacl -m "u:${safeUser}:rw" /var/run/docker.sock || true; fi`
         : "true",

@@ -50,3 +50,48 @@ export function normalizeProjectPath(value: string): string | null {
   if (parts.length < 2 || parts.some(part => part === "." || part === ".." || part.toLowerCase() === ".git")) return null;
   return `/${parts.join("/")}`;
 }
+
+/**
+ * Normalizes a local computer project path (POSIX or Windows). If the user enters a
+ * relative folder name (e.g. "my-app") and `defaultParentDir` is known, joins it under
+ * `defaultParentDir`.
+ */
+export function normalizeLocalProjectPath(value: string, defaultParentDir?: string | null): string | null {
+  const raw = value.trim();
+  if (!raw || /[\x00-\x1f\x7f]/.test(raw)) return null;
+
+  let normalized = raw.replace(/\\/g, "/");
+  const cleanParent = (defaultParentDir || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+
+  const isWindowsAbs = /^[A-Za-z]:\//.test(normalized);
+  const isPosixAbs = normalized.startsWith("/");
+
+  if (!isWindowsAbs && !isPosixAbs) {
+    if (normalized.startsWith("~/") && cleanParent) {
+      // Strip trailing /Projects from defaultParentDir if present to recover home dir
+      const homeBase = cleanParent.replace(/\/Projects$/i, "");
+      normalized = `${homeBase}/${normalized.slice(2)}`;
+    } else if (cleanParent) {
+      normalized = `${cleanParent}/${normalized.replace(/^\/+/, "")}`;
+    } else {
+      return null;
+    }
+  }
+
+  // Collapse repeated slashes (preserving Windows drive prefix like C:/)
+  const windowsMatch = normalized.match(/^([A-Za-z]:)\/(.*)$/);
+  if (windowsMatch) {
+    const drive = windowsMatch[1];
+    const parts = windowsMatch[2].split("/").filter(Boolean);
+    if (parts.length === 0 || parts.some(part => part === "." || part === ".." || part.toLowerCase() === ".git")) {
+      return null;
+    }
+    return `${drive}/${parts.join("/")}`;
+  }
+
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length === 0 || parts.some(part => part === "." || part === ".." || part.toLowerCase() === ".git")) {
+    return null;
+  }
+  return `/${parts.join("/")}`;
+}

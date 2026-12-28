@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -9,12 +10,20 @@ import type {
   LocalFsReadBase64Result,
   LocalFsReadResult,
 } from "../../shared/bridge-types";
-import { isManagedContainerName } from "../local-runtime/docker-runtime";
+import { buildDockerPath, isManagedContainerName } from "../local-runtime/docker-runtime";
 
 const MAX_LIST_ENTRIES = 4000;
 const MAX_LIST_DEPTH = 10;
 const MAX_READ_BYTES = 5 * 1024 * 1024; // 5 MiB
 const MAX_BINARY_READ_BYTES = 25 * 1024 * 1024; // 25 MiB
+
+export function getFileHost() {
+  const homeDirectory = os.homedir();
+  return {
+    homeDirectory,
+    deviceId: createHash("sha256").update(JSON.stringify([process.platform, os.hostname(), homeDirectory])).digest("hex"),
+  };
+}
 
 // Heavy directories shown as collapsed entries without walking their thousands of children
 const SKIP_RECURSE_DIRS = new Set([
@@ -150,9 +159,10 @@ function execDockerBuffer(
 ): Promise<{ ok: boolean; stdout: Buffer; stderr: string }> {
   const timeoutMs = options?.timeoutMs ?? 15_000;
   const maxBuffer = options?.maxBuffer ?? MAX_READ_BYTES + 1024;
+  const dockerEnv = { ...process.env, PATH: buildDockerPath(process.env.PATH || "") };
   return new Promise((resolve) => {
     if (options?.stdin !== undefined) {
-      const child = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: dockerEnv });
       const outChunks: Buffer[] = [];
       const errChunks: Buffer[] = [];
       let total = 0;
@@ -185,7 +195,7 @@ function execDockerBuffer(
     execFile(
       "docker",
       args,
-      { encoding: "buffer", timeout: timeoutMs, maxBuffer },
+      { encoding: "buffer", timeout: timeoutMs, maxBuffer, env: dockerEnv },
       (error, stdout, stderr) => {
         if (error) {
           resolve({

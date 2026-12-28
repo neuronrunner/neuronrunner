@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { LocalTerminalEvent } from "../../shared/bridge-types";
 import { resolveSafeLocalPath } from "./local-fs";
-import { isManagedContainerName } from "../local-runtime/docker-runtime";
+import { buildDockerPath, isManagedContainerName } from "../local-runtime/docker-runtime";
 
 /**
  * Tiny Python stdlib PTY bridge for Linux/macOS so Electron gets a real
@@ -181,16 +181,18 @@ export class LocalTerminalManager {
 
     let child: ChildProcess;
     let usesPtyBridge = false;
+    const termEnv = {
+      ...process.env,
+      PATH: buildDockerPath(process.env.PATH || ""),
+      TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+    };
     try {
       if (python && process.platform !== "win32") {
         usesPtyBridge = true;
         child = spawn(python, ["-u", "-c", PYTHON_PTY_BRIDGE, String(cols), String(rows), ...targetCmd], {
           cwd,
-          env: {
-            ...process.env,
-            TERM: "xterm-256color",
-            COLORTERM: "truecolor",
-          },
+          env: termEnv,
           stdio: ["pipe", "pipe", "pipe"],
         });
       } else {
@@ -199,7 +201,7 @@ export class LocalTerminalManager {
           : targetCmd;
         child = spawn(fallbackCmd[0], fallbackCmd.slice(1), {
           cwd,
-          env: { ...process.env, TERM: "xterm-256color" },
+          env: termEnv,
           stdio: ["pipe", "pipe", "pipe"],
         });
       }

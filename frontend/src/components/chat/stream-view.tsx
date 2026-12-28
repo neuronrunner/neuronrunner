@@ -129,7 +129,8 @@ const StreamView = memo(function StreamView({
               segments={item.segments}
               status={item.status}
               isRunning={isStreaming && item.key === latestExecutionKey}
-              fileDiff={index === lastExecutionIndex ? fileDiff : undefined}
+              fileDiff={fileDiff}
+              showFileDiffSummary={index === lastExecutionIndex}
               messageUuid={messageUuid}
             />
           );

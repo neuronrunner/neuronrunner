@@ -13,6 +13,26 @@ function hasNonEmptyArgs(args: string | Record<string, unknown> | undefined): bo
   return trimmed.length > 0 && trimmed !== "{}";
 }
 
+// A provider may finish a tool with just its path or status. Preserve the
+// edit payload from the same call, including when arguments were serialized.
+export function mergeToolArguments(previous: ToolCallInfo, next: ToolCallInfo): ToolCallInfo["arguments"] {
+  if (!hasNonEmptyArgs(next.arguments)) return previous.arguments ?? next.arguments;
+  if (!hasNonEmptyArgs(previous.arguments) || previous.arguments === next.arguments ||
+      !/edit|patch|write|replace|file_change/i.test(next.name || previous.name)) return next.arguments;
+  try {
+    const before = typeof previous.arguments === "string" ? JSON.parse(previous.arguments) : previous.arguments;
+    const after = typeof next.arguments === "string" ? JSON.parse(next.arguments) : next.arguments;
+    if (before && after && typeof before === "object" && typeof after === "object" &&
+        !Array.isArray(before) && !Array.isArray(after)) {
+      const merged = { ...before, ...after };
+      return typeof next.arguments === "string" ? JSON.stringify(merged) : merged;
+    }
+  } catch {
+    // Raw patches and partial JSON are valid stream inputs.
+  }
+  return next.arguments;
+}
+
 export function normalizeToolCall(
   tc: any,
   options: NormalizeToolCallsOptions = {},
@@ -95,11 +115,7 @@ export function mergeRequestUpdateMessage(
         ...tc,
         name: tc.name || existing.name,
         title: tc.title || existing.title,
-        arguments: hasNonEmptyArgs(tc.arguments)
-          ? tc.arguments
-          : hasNonEmptyArgs(existing.arguments)
-            ? existing.arguments
-            : tc.arguments,
+        arguments: mergeToolArguments(existing, tc),
         result: tc.result !== undefined ? tc.result : existing.result,
         output: tc.output !== undefined ? tc.output : existing.output,
         durationMs: tc.durationMs !== undefined ? tc.durationMs : existing.durationMs,

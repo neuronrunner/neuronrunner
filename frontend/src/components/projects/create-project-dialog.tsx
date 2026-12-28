@@ -9,6 +9,7 @@ import {
   LuChevronRight,
   LuCircleAlert,
   LuFolder,
+  LuFolderOpen,
   LuFolderPlus,
   LuGitBranch,
   LuGithub,
@@ -26,7 +27,20 @@ import { toaster } from "@/components/ui/toaster";
 import { cn } from "@/lib/utils";
 import { API_BASE, authedAxios } from "@/lib/axios";
 import { ENVIRONMENT_PRESETS } from "@/lib/environment-presets";
-import { DEFAULT_GITLAB_HOST, normalizeProjectPath, parseGithubRepository, parseGitlabRepository } from "@/lib/project-import";
+import {
+  DEFAULT_GITLAB_HOST,
+  normalizeLocalProjectPath,
+  normalizeProjectPath,
+  parseGithubRepository,
+  parseGitlabRepository,
+} from "@/lib/project-import";
+import { getDesktopBridge, type LocalAgentTarget } from "@/lib/desktop-bridge";
+import {
+  LOCAL_AGENT_TARGET_CHANGED_EVENT,
+  addLocalComputerProject,
+  getActiveLocalAgentTarget,
+  setActiveLocalAgentTarget,
+} from "@/lib/request-stream";
 import RepositoryBrowser, { type GitProvider } from "@/components/git/repository-browser";
 import ProjectFolderPicker from "./project-folder-picker";
 import useChatStore from "@/stores/chat";
@@ -89,14 +103,60 @@ export default function CreateProjectDialog({
   const [phase, setPhase] = useState<"idle" | "connecting" | "creating">("idle");
   const [connectingProvider, setConnectingProvider] = useState<GitProvider>("github");
   const [error, setError] = useState("");
+  const [activeLocalTarget, setLocalTargetState] = useState<LocalAgentTarget | null>(() =>
+    typeof getActiveLocalAgentTarget === "function" ? getActiveLocalAgentTarget() : null,
+  );
+  const [localBaseDir, setLocalBaseDir] = useState("");
   const submitting = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onTargetChanged = () => setLocalTargetState(getActiveLocalAgentTarget());
+    window.addEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+    return () => window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+  }, []);
+
+  const isLocalComputer = Boolean(
+    activeLocalTarget &&
+      (activeLocalTarget.kind === "local" || activeLocalTarget.kind === "folder") &&
+      getDesktopBridge() !== null,
+  );
+
+  useEffect(() => {
+    if (!open || !isLocalComputer) return;
+    let cancelled = false;
+    const bridge = getDesktopBridge();
+    if (!bridge?.localFs?.getFileHost) return;
+    void bridge.localFs
+      .getFileHost()
+      .then(host => {
+        if (cancelled || !host?.homeDirectory) return;
+        const cleanHome = host.homeDirectory.replace(/\\/g, "/").replace(/\/+$/, "");
+        setLocalBaseDir(`${cleanHome}/Projects`);
+      })
+      .catch(() => {
+        // Ignore transient IPC errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isLocalComputer]);
 
   const busy = phase !== "idle";
   const isRepoMode = mode === "repo";
   const detected = detectRepository(repoUrl, gitlabHost);
   const repository = detected?.repository ?? null;
   const provider = detected?.provider ?? null;
-  const targetPath = normalizeProjectPath(isRepoMode ? destination : folderPath);
+  const targetPath = isLocalComputer
+    ? normalizeLocalProjectPath(isRepoMode ? destination : folderPath, localBaseDir)
+    : normalizeProjectPath(isRepoMode ? destination : folderPath);
+
+  useEffect(() => {
+    if (!open || !isLocalComputer || !localBaseDir || destinationEdited || !repository) return;
+    if (!destination || !destination.includes("/") || destination.startsWith("/workspace/")) {
+      setDestination(`${localBaseDir}/${repository.name}`);
+    }
+  }, [open, isLocalComputer, localBaseDir, destinationEdited, repository, destination]);
 
   useEffect(() => {
     if (open) {
@@ -126,11 +186,37 @@ export default function CreateProjectDialog({
     const repo = detectRepository(value, gitlabHost)?.repository ?? null;
     if (branch) setDefaultBranch(branch);
     if (!destinationEdited) {
-      setDestination(repo ? `/workspace/${repo.name}` : "");
+      if (isLocalComputer) {
+        setDestination(repo ? (localBaseDir ? `${localBaseDir}/${repo.name}` : repo.name) : "");
+      } else {
+        setDestination(repo ? `/workspace/${repo.name}` : "");
+      }
     }
     if (!displayNameEdited) {
       setDisplayName(repo ? repo.name : "");
     }
+  };
+
+  const browseLocalDestination = async (kind: "repo" | "new") => {
+    const bridge = getDesktopBridge();
+    if (!bridge || busy) return;
+    const picked = await bridge.localRuntime.pickFolder();
+    if (!picked.ok || !picked.path) return;
+    const cleanParent = picked.path.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (kind === "repo") {
+      const repoLeaf = repository?.name || "";
+      setDestination(repoLeaf ? `${cleanParent}/${repoLeaf}` : cleanParent);
+      setDestinationEdited(true);
+    } else {
+      const currentLeaf = folderPath
+        .trim()
+        .replace(/\\/g, "/")
+        .split("/")
+        .filter(Boolean)
+        .pop();
+      setFolderPath(currentLeaf ? `${cleanParent}/${currentLeaf}` : `${cleanParent}/`);
+    }
+    setError("");
   };
 
   const close = () => {
@@ -144,7 +230,13 @@ export default function CreateProjectDialog({
     setError("");
     const store = useSandboxProjectsStore.getState();
     try {
-      if (store.sandboxes.some(project => project.workspace_uuid === workspaceUuid && project.filesystem_path === targetPath)) {
+      const duplicateExists = store.sandboxes.some(
+        project =>
+          project.workspace_uuid === workspaceUuid &&
+          (isLocalComputer ? project.runtime_kind === "local" : project.runtime_kind !== "local") &&
+          project.filesystem_path === targetPath,
+      );
+      if (duplicateExists) {
         throw new Error(t("projects.create.alreadyProjectError"));
       }
       const currentWorkspace = useWorkspacesStore.getState();
@@ -152,6 +244,116 @@ export default function CreateProjectDialog({
         throw new Error(t("projects.create.workspaceChangedError"));
       }
       setPhase("creating");
+
+      if (isLocalComputer) {
+        const bridge = getDesktopBridge();
+        if (!bridge) {
+          throw new Error("Desktop bridge is unavailable.");
+        }
+
+        let finalPath = targetPath;
+        if (isRepoMode && repository) {
+          const cloneRes = await bridge.localGit.call<{ path?: string; branch?: string }>("git/clone", {
+            url: repository.url,
+            path: targetPath,
+            branch: defaultBranch.trim() || undefined,
+            provider: provider || undefined,
+          });
+          if (!cloneRes.ok) {
+            throw new Error(cloneRes.error || t("projects.create.createFailed"));
+          }
+          if (cloneRes.data?.path) finalPath = cloneRes.data.path;
+        } else if (mode === "new") {
+          const initRes = await bridge.localGit.call<{ path?: string; branch?: string }>("git/init", {
+            path: targetPath,
+            default_branch: defaultBranch.trim() || "main",
+          });
+          if (!initRes.ok) {
+            throw new Error(initRes.error || t("projects.create.createFailed"));
+          }
+          if (initRes.data?.path) finalPath = initRes.data.path;
+        } else if (mode === "folder" && bridge.localFs?.list) {
+          const folderCheck = await bridge.localFs.list(targetPath);
+          if (!folderCheck.ok) {
+            throw new Error(folderCheck.error || "Selected folder does not exist on this computer.");
+          }
+          if (folderCheck.root) finalPath = folderCheck.root;
+        }
+
+        const resolvedName =
+          displayName.trim() ||
+          repository?.name ||
+          finalPath.split("/").filter(Boolean).pop() ||
+          finalPath;
+
+        const project = await store.createSandbox({
+          runtime_kind: "local",
+          display_name: resolvedName,
+          filesystem_path: finalPath,
+          workspace_uuid: workspaceUuid,
+          lazy: true,
+          ...(isRepoMode && repository
+            ? {
+                repo_full_name: repository.fullName,
+                repo_url: repository.url,
+                default_branch: defaultBranch.trim() || "main",
+              }
+            : {
+                default_branch: defaultBranch.trim() || "main",
+              }),
+          working_subdir: workingSubdir.trim().replace(/^\/+|\/+$/g, ""),
+          setup_script: setupScript.trim(),
+          maintenance_script: maintenanceScript.trim(),
+          usage_guide: usageGuide.trim(),
+        });
+
+        if (!project) {
+          // Graceful fallback when connected to an older backend without runtime_kind="local"
+          useSandboxProjectsStore.setState({ currentSandbox: null, errorMessage: null });
+          addLocalComputerProject(finalPath);
+        }
+
+        setActiveLocalAgentTarget({
+          kind: "local",
+          label: "This Computer",
+          folderPath: finalPath,
+        });
+
+        if (project && secretsText.trim()) {
+          try {
+            await authedAxios.post(`${API_BASE}/sandbox/workspaces/${workspaceUuid}/vm-secrets/bulk-import/`, {
+              content: secretsText,
+              sandbox_uuid: project.uuid,
+            });
+          } catch (secretErr: any) {
+            toaster.create({
+              title: t("projects.create.secretsPartialError", "Project created, but some secrets could not be saved"),
+              description: secretErr?.response?.data?.error || secretErr?.message,
+              type: "warning",
+            });
+          }
+        }
+
+        if (project && onCreated) {
+          await onCreated(project);
+        } else {
+          useChatStore.getState().reset();
+          useChatStore.getState().setChatMode("code");
+          useWorkspaceTabsStore.getState().openChatTab(undefined, undefined, "left");
+          if (project) {
+            await useSidebarStore.getState().fetchConversations(false, project.uuid);
+          }
+          router.push("/new");
+        }
+        setOpen(false);
+        toaster.create({
+          title: isRepoMode ? t("projects.create.toastImported") : t("projects.create.toastCreated"),
+          description: project?.repo_full_name || finalPath,
+          type: "success",
+        });
+        return;
+      }
+
       const project = await store.createSandbox({
         display_name: displayName.trim() || undefined,
         filesystem_path: targetPath,
@@ -327,25 +529,98 @@ export default function CreateProjectDialog({
                     />
                   </div>
                 </div>
+
+                {isLocalComputer && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="local-repo-destination" className="text-xs font-medium">
+                      {t("projects.create.folderPath")}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        id="local-repo-destination"
+                        className="h-9 flex-1 font-mono text-xs"
+                        placeholder={localBaseDir ? `${localBaseDir}/${repository?.name || "my-app"}` : "/path/to/repo"}
+                        value={destination}
+                        disabled={busy}
+                        autoComplete="off"
+                        spellCheck={false}
+                        onChange={event => {
+                          setDestination(event.target.value);
+                          setDestinationEdited(true);
+                          setError("");
+                        }}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void browseLocalDestination("repo")}
+                        className="h-9 shrink-0 gap-1.5 px-3 text-xs"
+                      >
+                        <LuFolderOpen className="h-3.5 w-3.5" />
+                        <span>{t("vm.localDocker.browse", { defaultValue: "Browse" })}</span>
+                      </Button>
+                    </div>
+                    {destination.trim() && !targetPath && (
+                      <p className="text-xs text-destructive">{t("projects.create.invalidDestination")}</p>
+                    )}
+                  </div>
+                )}
               </div>
             ) : mode === "new" ? (
               <div className="space-y-2">
                 <label htmlFor="new-project-path" className="text-xs font-medium">{t("projects.create.folderPath")}</label>
-                <Input
-                  id="new-project-path"
-                  placeholder={t("projects.create.folderPlaceholder")}
-                  value={folderPath}
-                  disabled={busy}
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="h-10 font-mono text-xs"
-                  onChange={event => { setFolderPath(event.target.value); setError(""); }}
-                />
-                <p className="text-[11px] leading-relaxed text-muted-foreground">{t("projects.create.newFolderHint")}</p>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    id="new-project-path"
+                    placeholder={
+                      isLocalComputer
+                        ? localBaseDir
+                          ? `${localBaseDir}/my-app`
+                          : "my-app"
+                        : t("projects.create.folderPlaceholder")
+                    }
+                    value={folderPath}
+                    disabled={busy}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="h-10 flex-1 font-mono text-xs"
+                    onChange={event => { setFolderPath(event.target.value); setError(""); }}
+                  />
+                  {isLocalComputer && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void browseLocalDestination("new")}
+                      className="h-10 shrink-0 gap-1.5 px-3 text-xs"
+                    >
+                      <LuFolderOpen className="h-3.5 w-3.5" />
+                      <span>{t("vm.localDocker.browse", { defaultValue: "Browse" })}</span>
+                    </Button>
+                  )}
+                </div>
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  {isLocalComputer
+                    ? localBaseDir
+                      ? `Enter a folder name (created in ${localBaseDir}) or pick any location on this computer.`
+                      : "Enter a full folder path or pick a parent folder on this computer."
+                    : t("projects.create.newFolderHint")}
+                </p>
                 {folderPath.trim() && !targetPath && <p className="text-xs text-destructive">{t("projects.create.invalidNewFolder")}</p>}
               </div>
             ) : (
-              open && <ProjectFolderPicker value={folderPath} onChange={setFolderPath} disabled={busy} />
+              open && (
+                <ProjectFolderPicker
+                  value={folderPath}
+                  onChange={setFolderPath}
+                  disabled={busy}
+                  isLocalComputer={isLocalComputer}
+                  localBaseDir={localBaseDir}
+                />
+              )
             )}
 
             {/* Collapsible Setup, Scripts & Secrets */}
@@ -392,20 +667,22 @@ export default function CreateProjectDialog({
 
                   {isRepoMode && (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div className="space-y-1.5">
-                        <label htmlFor="project-destination" className="text-xs font-medium">{t("projects.create.folderPath")}</label>
-                        <Input
-                          id="project-destination"
-                          className="font-mono text-xs"
-                          placeholder={t("projects.create.destinationPlaceholder")}
-                          value={destination}
-                          disabled={busy}
-                          autoComplete="off"
-                          spellCheck={false}
-                          onChange={event => { setDestination(event.target.value); setDestinationEdited(true); setError(""); }}
-                        />
-                        {destination.trim() && !targetPath && <p className="text-xs text-destructive">{t("projects.create.invalidDestination")}</p>}
-                      </div>
+                      {!isLocalComputer && (
+                        <div className="space-y-1.5">
+                          <label htmlFor="project-destination" className="text-xs font-medium">{t("projects.create.folderPath")}</label>
+                          <Input
+                            id="project-destination"
+                            className="font-mono text-xs"
+                            placeholder={t("projects.create.destinationPlaceholder")}
+                            value={destination}
+                            disabled={busy}
+                            autoComplete="off"
+                            spellCheck={false}
+                            onChange={event => { setDestination(event.target.value); setDestinationEdited(true); setError(""); }}
+                          />
+                          {destination.trim() && !targetPath && <p className="text-xs text-destructive">{t("projects.create.invalidDestination")}</p>}
+                        </div>
+                      )}
                       <div className="space-y-1.5">
                         <label htmlFor="env-working-subdir" className="text-xs font-medium">{t("projects.create.workingSubdirLabel", "Working subdirectory")}</label>
                         <Input
@@ -487,12 +764,18 @@ export default function CreateProjectDialog({
             {targetPath && (
               <div className="flex items-center gap-2 rounded-lg bg-muted/40 px-3 py-2 text-xs">
                 <LuGitBranch className="h-4 w-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 truncate text-muted-foreground">
-                  {isRepoMode
-                    ? t("projects.create.lazyGithubHint", "Saved instantly — repository clones automatically on first task.")
-                    : mode === "new"
-                      ? t("projects.create.emptyRepoHint")
-                      : t("projects.create.existingRepoHint")}
+                <span className="min-w-0 truncate text-muted-foreground" title={targetPath}>
+                  {isLocalComputer
+                    ? isRepoMode
+                      ? `Clones directly to ${targetPath} on this computer.`
+                      : mode === "new"
+                        ? `Creates ${targetPath} and initializes an empty Git repository.`
+                        : `Opens ${targetPath} as a local project on this computer.`
+                    : isRepoMode
+                      ? t("projects.create.lazyGithubHint", "Saved instantly — repository clones automatically on first task.")
+                      : mode === "new"
+                        ? t("projects.create.emptyRepoHint")
+                        : t("projects.create.existingRepoHint")}
                 </span>
               </div>
             )}

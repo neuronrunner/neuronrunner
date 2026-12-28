@@ -92,7 +92,7 @@ export default function OssSidebarMachineSwitcher({
     getLocalComputerProjects().map((p) => p.path),
   );
   const projects = useSandboxProjectsStore((state) => state.sandboxes);
-  const { dockerInstalling, runDockerSetup } = useDesktopDockerSetup(isDesktop);
+  const { dockerInstalling, dockerSetupAction, runDockerSetup } = useDesktopDockerSetup(isDesktop);
 
   const localEnvProjects = useMemo(
     () =>
@@ -207,20 +207,44 @@ export default function OssSidebarMachineSwitcher({
     setOpen(false);
   };
 
-  const handleAddLocalFolder = async () => {
-    if (!desktopBridge) return;
-    const picked = await desktopBridge.localRuntime.pickFolder();
-    if (picked.ok && picked.path) {
-      const result = await useSandboxProjectsStore
-        .getState()
-        .createLocalEnvironment(picked.path, workspaceUuid);
-      setOpen(false);
-      toaster.create({
-        title: `Added local project: ${result.name}`,
-        description: result.path,
-        type: "success",
+  const handleSelectLocalContainer = async (container: LocalDockerContainer) => {
+    if (!desktopBridge || localBusyName || renamingContainer === container.containerName) return;
+    if (container.state !== "running") {
+      setLocalBusyName(container.containerName);
+      try {
+        const res = await desktopBridge.localRuntime.startContainer(container.containerName);
+        if (!res.ok) {
+          toaster.create({
+            title: "Failed to start container",
+            description: res.error || "Docker operation failed.",
+            type: "error",
+          });
+          return;
+        }
+        notifyLocalContainersChanged();
+        await refreshDesktopState();
+      } finally {
+        setLocalBusyName(null);
+      }
+    }
+    const wasSameDocker =
+      activeLocalTarget?.kind === "docker" &&
+      activeLocalTarget.containerName === container.containerName;
+    useSandboxProjectsStore.setState({ currentSandbox: null });
+    setActiveLocalAgentTarget({
+      kind: "docker",
+      containerName: container.containerName,
+      label: container.name,
+      workdir: "/workspace",
+    });
+    if (!wasSameDocker) {
+      resetChatForMachineSwitch({
+        pathname,
+        push: router.push,
+        chatMode: "code",
       });
     }
+    setOpen(false);
   };
 
   const handleLocalContainerAction = async (
@@ -589,9 +613,11 @@ export default function OssSidebarMachineSwitcher({
                 {localStatus && !localStatus.dockerAvailable ? (
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/5 px-2 py-1.5 text-[11px]">
                     <span className="truncate text-muted-foreground">
-                      {localStatus.dockerInstallState === "daemon_stopped"
-                        ? "Docker stopped"
-                        : "Docker not installed"}
+                      {localStatus.dockerInstallState === "permission_denied" || localStatus.dockerPermissionDenied
+                        ? "Docker permissions needed"
+                        : localStatus.dockerInstallState === "daemon_stopped" || localStatus.dockerCliInstalled
+                          ? "Docker stopped"
+                          : "Docker not installed"}
                     </span>
                     <button
                       type="button"
@@ -601,15 +627,32 @@ export default function OssSidebarMachineSwitcher({
                     >
                       {dockerInstalling ? (
                         <LuLoaderCircle className="h-2.5 w-2.5 animate-spin" />
+                      ) : localStatus.dockerInstallState === "daemon_stopped" ||
+                        localStatus.dockerInstallState === "permission_denied" ||
+                        localStatus.dockerCliInstalled ? (
+                        <LuPlay className="h-2.5 w-2.5" />
                       ) : (
                         <LuDownload className="h-2.5 w-2.5" />
                       )}
-                      <span>{dockerInstalling ? "Setting up…" : "Setup"}</span>
+                      <span>
+                        {dockerInstalling
+                          ? dockerSetupAction === "start"
+                            ? "Starting…"
+                            : dockerSetupAction === "permissions"
+                              ? "Configuring…"
+                              : "Installing…"
+                          : localStatus.dockerInstallState === "permission_denied" || localStatus.dockerPermissionDenied
+                            ? "Fix"
+                            : localStatus.dockerInstallState === "daemon_stopped" || localStatus.dockerCliInstalled
+                              ? "Start"
+                              : "Install"}
+                      </span>
                     </button>
                   </div>
                 ) : (
                   localContainers.map((c) => {
                     const isRunning = c.state === "running";
+                    const isBusy = localBusyName === c.containerName;
                     const isSelected =
                       activeLocalTarget?.kind === "docker" &&
                       activeLocalTarget.containerName === c.containerName;
@@ -617,38 +660,34 @@ export default function OssSidebarMachineSwitcher({
                     return (
                       <div
                         key={c.containerName}
-                        role={isRunning && !isRenaming ? "button" : undefined}
+                        role={!isRenaming ? "button" : undefined}
+                        tabIndex={!isRenaming ? 0 : undefined}
                         onClick={() => {
-                          if (!isRunning || isRenaming) return;
-                          const wasSameDocker =
-                            activeLocalTarget?.kind === "docker" &&
-                            activeLocalTarget.containerName === c.containerName;
-                          useSandboxProjectsStore.setState({ currentSandbox: null });
-                          setActiveLocalAgentTarget({
-                            kind: "docker",
-                            containerName: c.containerName,
-                            label: c.name,
-                            workdir: "/workspace",
-                          });
-                          if (!wasSameDocker) {
-                            resetChatForMachineSwitch({
-                              pathname,
-                              push: router.push,
-                              chatMode: "code",
-                            });
+                          if (isRenaming || isBusy) return;
+                          void handleSelectLocalContainer(c);
+                        }}
+                        onKeyDown={(e) => {
+                          if (isRenaming || isBusy) return;
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            void handleSelectLocalContainer(c);
                           }
-                          setOpen(false);
                         }}
                         className={cn(
                           "flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs",
-                          isRunning && !isRenaming && "cursor-pointer",
+                          !isRenaming && !isBusy && "cursor-pointer",
+                          isBusy && "opacity-75 cursor-wait",
                           isSelected ? "bg-emerald-500/10" : "hover:bg-muted/60",
                         )}
                       >
                         <span
                           className={cn(
                             "h-2 w-2 shrink-0 rounded-full",
-                            isRunning ? "bg-emerald-500" : "bg-muted-foreground/40",
+                            isBusy
+                              ? "bg-amber-500 animate-pulse"
+                              : isRunning
+                                ? "bg-emerald-500"
+                                : "bg-muted-foreground/40",
                           )}
                         />
                         <LuBox className="h-3.5 w-3.5 shrink-0 text-sky-500" />
@@ -745,13 +784,9 @@ export default function OssSidebarMachineSwitcher({
       {!isLocalDocker && (
         <button
           type="button"
-          aria-label={isLocalComputer ? "Add local folder" : tChat("sidebar.newProject")}
-          title={isLocalComputer ? "Add local folder" : tChat("sidebar.createProject")}
-          onClick={
-            isLocalComputer
-              ? () => void handleAddLocalFolder()
-              : onCreateProject
-          }
+          aria-label={tChat("sidebar.newProject")}
+          title={tChat("sidebar.createProject")}
+          onClick={onCreateProject}
           className="h-6 w-6 inline-flex shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
         >
           <LuPlus className="h-3.5 w-3.5" />

@@ -19,8 +19,9 @@ import type { PortForwardManager } from "../tunnel/port-forwarder";
 import type { SSHManager } from "../ssh/ssh-manager";
 import type { LocalDockerRuntime } from "../local-runtime/docker-runtime";
 import type { LocalAgentManager } from "../local-agent/local-agent-manager";
-import type { LocalWorkspaceFs } from "../local-workspace/local-fs";
+import { getFileHost, type LocalWorkspaceFs } from "../local-workspace/local-fs";
 import type { LocalWorkspaceGit } from "../local-workspace/local-git";
+import { lintLocalFile } from "../local-workspace/local-linter";
 import type { LocalTerminalManager } from "../local-workspace/local-terminal";
 import type { CloudSyncManager } from "../sync/sync-outbox";
 import type { NotificationManager } from "../integrations/notifications";
@@ -192,6 +193,100 @@ export function registerIpcHandlers(services: IPCServices): void {
     }
   );
 
+  ipcMain.handle(
+    "nr:oauth:startMcp",
+    async (
+      _event,
+      input: {
+        serverUuid: string;
+        clientId?: string;
+        clientSecret?: string;
+        apiUrl?: string;
+        authToken?: string;
+      }
+    ) => {
+      const serverUuid = String(input?.serverUuid || "").trim();
+      if (!/^[0-9a-fA-F-]{8,64}$/.test(serverUuid)) {
+        return { ok: false, error: "Invalid MCP server identifier." };
+      }
+      const active = services.profileStore.getActive();
+      const apiBase = String(active.apiUrl || "").replace(/\/+$/, "");
+      let parsedApiBase: URL;
+      try {
+        parsedApiBase = new URL(apiBase);
+      } catch {
+        return { ok: false, error: "Active server profile has an invalid API URL." };
+      }
+      const isAllowedApiOrigin =
+        parsedApiBase.protocol === "https:" ||
+        (parsedApiBase.protocol === "http:" &&
+          (parsedApiBase.hostname === "127.0.0.1" ||
+            parsedApiBase.hostname === "localhost" ||
+            parsedApiBase.hostname === "::1"));
+      if (!isAllowedApiOrigin) {
+        return { ok: false, error: "Active server profile API URL must use HTTPS or localhost." };
+      }
+      const keychainToken = services.keychain.getTokens(active.id)?.token;
+      const bearer = String(keychainToken || input?.authToken || "").trim();
+      if (!bearer) {
+        return { ok: false, error: "Sign in to connect this MCP server." };
+      }
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15_000);
+      try {
+        const res = await fetch(`${apiBase}/mcp/${encodeURIComponent(serverUuid)}/oauth/start/`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${bearer}`,
+          },
+          body: JSON.stringify({
+            flow: "mobile",
+            client_id: input?.clientId || "",
+            client_secret: input?.clientSecret || "",
+          }),
+          signal: controller.signal,
+        });
+        const data = (await res.json().catch(() => ({}))) as Record<string, any>;
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: data?.error || data?.detail || `OAuth start failed (HTTP ${res.status}).`,
+            error_code: data?.error_code,
+          };
+        }
+        const authUrl = String(data?.authorization_url || "");
+        const state = String(data?.state || "");
+        const attemptId = String(data?.attempt_id || "");
+        let parsed: URL;
+        try {
+          parsed = new URL(authUrl);
+        } catch {
+          return { ok: false, error: "The provider returned an invalid authorization URL." };
+        }
+        if (parsed.protocol !== "https:" || !state || parsed.searchParams.get("state") !== state) {
+          return { ok: false, error: "The provider returned an invalid authorization URL." };
+        }
+        await shell.openExternal(parsed.href);
+        return {
+          ok: true,
+          authorization_url: parsed.href,
+          state,
+          attempt_id: attemptId,
+        };
+      } catch (err: any) {
+        const msg =
+          err?.name === "AbortError"
+            ? "Timed out contacting the server to start MCP OAuth."
+            : err?.message || "Could not start MCP OAuth flow.";
+        return { ok: false, error: msg };
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+  );
+
   // ─── Notifications ─────────────────────────────────────────────────────
   ipcMain.handle("nr:notifications:send", (_event, payload: DesktopNotificationPayload) => {
     return services.notifications.send(payload);
@@ -313,6 +408,10 @@ export function registerIpcHandlers(services: IPCServices): void {
   ipcMain.handle("nr:local:getDesktopUrl", (_event, containerName: string) => {
     return services.localRuntime.getDesktopUrl(containerName);
   });
+
+  ipcMain.handle("nr:local:resizeDesktop", (_event, containerName: string, width: number, height: number) => {
+    return services.localRuntime.resizeDesktop(containerName, width, height);
+  });
   ipcMain.handle("nr:local:getMetrics", (_event, target?: LocalAgentTarget | null) => {
     return services.localRuntime.getMetrics(target);
   });
@@ -351,6 +450,7 @@ export function registerIpcHandlers(services: IPCServices): void {
   ipcMain.handle("nr:localAgent:flushSync", () => services.cloudSync.flush());
 
   // ─── Local Computer Filesystem, Git & Terminal ─────────────────────────
+  ipcMain.handle("nr:localFs:getFileHost", () => getFileHost());
   ipcMain.handle("nr:localFs:list", (_event, rootPath?: string | null) =>
     services.localFs.list(rootPath),
   );
@@ -388,6 +488,10 @@ export function registerIpcHandlers(services: IPCServices): void {
     }
   });
 
+  ipcMain.handle("nr:localFs:lintFile", (_event, filePath: string) =>
+    lintLocalFile(String(filePath || "")),
+  );
+
   ipcMain.handle("nr:localGit:call", async (_event, endpoint: string, params: Record<string, unknown> = {}) => {
     try {
       const repoPath = String(params.path || "");
@@ -412,6 +516,9 @@ export function registerIpcHandlers(services: IPCServices): void {
             String(params.file || ""),
             (params.mode as "all" | "staged" | "unstaged") || "all",
           );
+          break;
+        case "git/file-head":
+          data = await services.localGit.getFileHeadAndDiff(String(params.filePath || repoPath || ""));
           break;
         case "git/stage":
           data = await services.localGit.stage(repoPath, {
@@ -442,6 +549,19 @@ export function registerIpcHandlers(services: IPCServices): void {
           break;
         case "git/pull":
           data = await services.localGit.pull(repoPath);
+          break;
+        case "git/init":
+          data = await services.localGit.initRepository(repoPath, {
+            defaultBranch: typeof params.default_branch === "string" ? params.default_branch : undefined,
+          });
+          break;
+        case "git/clone":
+          data = await services.localGit.cloneRepository({
+            url: String(params.url || ""),
+            path: repoPath,
+            branch: typeof params.branch === "string" ? params.branch : undefined,
+            provider: typeof params.provider === "string" ? params.provider : undefined,
+          });
           break;
         default:
           return { ok: false, error: `Unsupported local Git action: ${endpoint}` };

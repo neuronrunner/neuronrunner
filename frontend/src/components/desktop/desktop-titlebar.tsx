@@ -3,7 +3,9 @@
 import React, { useEffect, useState } from "react";
 import { Cloud, Copy, HardDrive, Minus, Server, Settings2, Square, X } from "lucide-react";
 import { getDesktopBridge, type ServerProfile } from "@/lib/desktop-bridge";
+import { usePathname } from "@/lib/navigation";
 import useAuthStore from "@/stores/auth";
+import useWorkspaceTabsStore from "@/stores/workspace-tabs";
 import type { DesktopControlTab } from "./desktop-control-center";
 
 interface DesktopTitlebarProps {
@@ -23,7 +25,24 @@ export default function DesktopTitlebar({
   const bridge = getDesktopBridge();
   const user = useAuthStore((s) => s.user);
   const token = useAuthStore((s) => s.token);
+  const pathname = usePathname() || "";
+  const isSplit = useWorkspaceTabsStore((s) => s.isSplit);
+  const tabs = useWorkspaceTabsStore((s) => s.tabs);
+  const activeTabId = useWorkspaceTabsStore((s) => s.activeTabId);
+  const activePrimaryTab = tabs.find((item) => item.id === activeTabId) || tabs[0];
+  const hasPrimaryFileTab = Boolean(
+    activePrimaryTab &&
+      !["chat", "files", "terminal", "git", "browser", "desktop"].includes(activePrimaryTab.type) &&
+      (pathname.startsWith("/pull-requests") || pathname.startsWith("/issues")),
+  );
   const isLoggedIn = Boolean(user && token);
+  const hasAdjacentToolbar =
+    isLoggedIn &&
+    (pathname === "/new" ||
+      pathname === "/chat" ||
+      pathname.startsWith("/chat/") ||
+      hasPrimaryFileTab ||
+      isSplit);
   const [isMaximized, setIsMaximized] = useState(false);
 
   const isMac = bridge?.platform === "darwin";
@@ -108,7 +127,7 @@ export default function DesktopTitlebar({
           </button>
         )}
 
-        {isLoggedIn && (
+        {hasAdjacentToolbar && (
           <span aria-hidden="true" className="mx-1 h-4 w-px bg-border/60" />
         )}
 

@@ -6,8 +6,15 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { LocalWorkspaceFs, parseDockerFsUri } from "../src/main/local-workspace/local-fs";
 import { LocalWorkspaceGit } from "../src/main/local-workspace/local-git";
+import {
+  parseEslintJsonOutput,
+  parseRuffJsonOutput,
+  parseShellcheckJsonOutput,
+  parseTscOutput,
+} from "../src/main/local-workspace/local-linter";
 import { LocalTerminalManager } from "../src/main/local-workspace/local-terminal";
 import { LocalDockerRuntime, parseDockerByteSize } from "../src/main/local-runtime/docker-runtime";
+import { isAllowedOAuthPopupNavigation, isOAuthPopupRequest } from "../src/main/window-manager";
 
 test("LocalWorkspaceFs lists, reads, writes, renames, deletes, and protects root/home", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nr-local-fs-"));
@@ -327,4 +334,294 @@ test("LocalDockerRuntime getMetrics returns host and docker CPU/RAM/Disk metrics
   const rejected = await dockerRuntime.getMetrics({ kind: "docker", containerName: "evil-container" });
   assert.equal(rejected.ok, false);
   assert.equal(rejected.source, "docker");
+});
+
+test("LocalWorkspaceGit initRepository creates empty git repo and guards unsafe targets", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nr-local-init-"));
+  const gitSvc = new LocalWorkspaceGit();
+  try {
+    const target = path.join(tmpRoot, "brand-new-app");
+    const created = await gitSvc.initRepository(target, { defaultBranch: "main" });
+    assert.equal(created.name, "brand-new-app");
+    assert.equal(created.branch, "main");
+    assert.equal(fs.existsSync(path.join(target, ".git")), true);
+
+    // Re-initializing an existing git repo must be rejected with clear guidance
+    await assert.rejects(
+      () => gitSvc.initRepository(target),
+      /already a Git repository/i,
+    );
+
+    // Unsafe clone URLs (flag injection or file://) must be rejected before spawning git
+    await assert.rejects(
+      () => gitSvc.cloneRepository({ url: "--upload-pack=evil", path: path.join(tmpRoot, "bad") }),
+      /Invalid repository URL/i,
+    );
+    await assert.rejects(
+      () => gitSvc.cloneRepository({ url: "file:///etc/passwd", path: path.join(tmpRoot, "bad2") }),
+      /Only HTTPS or SSH/i,
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("LocalDockerRuntime getDesktopUrl auto-starts stopped container and uses anti-black-screen Xvfb/x11vnc flags", async () => {
+  const calls: string[][] = [];
+  let running = false;
+  const runtime = new LocalDockerRuntime({
+    commandRunner: async (_cmd, args) => {
+      calls.push(args);
+      if (args[0] === "version") return { ok: true, stdout: "27.0.0", stderr: "" };
+      if (args[0] === "inspect") return { ok: true, stdout: running ? "true" : "false", stderr: "" };
+      if (args[0] === "start") {
+        running = true;
+        return { ok: true, stdout: "nr-local-box", stderr: "" };
+      }
+      if (args[0] === "port") {
+        assert.equal(running, true, "container must be started before reading mapped port");
+        return { ok: true, stdout: "127.0.0.1:52345", stderr: "" };
+      }
+      if (args[0] === "exec") {
+        const script = args[args.length - 1] || "";
+        assert.match(script, /-noxdamage/);
+        assert.match(script, /xsetroot -solid/);
+        assert.match(script, /0\.0\.0\.0:6080/);
+        assert.match(script, /rm -f \/tmp\/\.X1-lock/);
+        return { ok: true, stdout: "", stderr: "" };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+
+  const res = await runtime.getDesktopUrl("nr-local-box");
+  assert.equal(res.ok, true);
+  assert.equal(res.url, "http://127.0.0.1:52345/vnc.html?autoconnect=true&resize=scale");
+  assert.ok(calls.some((c) => c[0] === "start" && c[1] === "nr-local-box"));
+});
+
+test("LocalDockerRuntime detects Docker installed on disk as daemon_stopped instead of not_installed", async () => {
+  let started = false;
+  const runtime = new LocalDockerRuntime({
+    platform: "darwin",
+    sleep: async () => {},
+    fileExists: (p) => p === "/Applications/Docker.app",
+    commandRunner: async (cmd, args) => {
+      if (cmd === "docker" && args[0] === "version") {
+        return started
+          ? { ok: true, stdout: "27.3.0", stderr: "" }
+          : { ok: false, stdout: "", stderr: "spawn docker ENOENT" };
+      }
+      if (cmd === "docker" && args[0] === "--version") {
+        return { ok: false, stdout: "", stderr: "spawn docker ENOENT" };
+      }
+      if (cmd === "test") return { ok: false, stdout: "", stderr: "" };
+      if (cmd === "open" && args[1] === "Docker") {
+        started = true;
+        return { ok: true, stdout: "", stderr: "" };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+
+  const status = await runtime.getStatus();
+  assert.equal(status.dockerAvailable, false);
+  assert.equal(status.dockerCliInstalled, true);
+  assert.equal(status.dockerInstallState, "daemon_stopped");
+
+  // Even calling installDocker when already installed must start the daemon instead of running brew/dmg installer
+  const res = await runtime.installDocker();
+  assert.equal(res.ok, true);
+  assert.equal(res.status?.dockerAvailable, true);
+});
+
+test("LocalDockerRuntime getDesktopUrl opens loopback bridge for legacy containers without published port 6080", async () => {
+  const runtime = new LocalDockerRuntime({
+    commandRunner: async (_cmd, args) => {
+      if (args[0] === "version") return { ok: true, stdout: "27.0.0", stderr: "" };
+      if (args[0] === "inspect") return { ok: true, stdout: "true", stderr: "" };
+      if (args[0] === "exec") return { ok: true, stdout: "", stderr: "" };
+      if (args[0] === "port") return { ok: false, stdout: "", stderr: "" };
+      if (args[0] === "stop") return { ok: true, stdout: "", stderr: "" };
+      if (args[0] === "ps") return { ok: true, stdout: "", stderr: "" };
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+
+  try {
+    const first = await runtime.getDesktopUrl("nr-local-legacy");
+    assert.equal(first.ok, true);
+    assert.match(first.url || "", /^http:\/\/127\.0\.0\.1:\d+\/vnc\.html\?autoconnect=true&resize=scale$/);
+
+    // Second call reuses the same loopback bridge port
+    const second = await runtime.getDesktopUrl("nr-local-legacy");
+    assert.equal(second.ok, true);
+    assert.equal(second.url, first.url);
+
+    // Stopping container closes the loopback bridge cleanly
+    await runtime.stopContainer("nr-local-legacy");
+  } finally {
+    runtime.dispose();
+  }
+});
+
+test("LocalWorkspaceGit cloneRepository fetches connected OAuth credentials and never leaks tokens in errors", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nr-local-clone-auth-"));
+  const fetchCalls: Array<{ url: string; auth: string | null; body: any }> = [];
+  const gitSvc = new LocalWorkspaceGit({
+    getSyncCredentials: () => ({ apiUrl: "https://api.example.test", token: "nr-session-jwt" }),
+    fetchImpl: (async (url: string | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      fetchCalls.push({
+        url: String(url),
+        auth: headers.get("authorization"),
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      });
+      return new Response(
+        JSON.stringify({ connected: true, username: "x-access-token", token: "gho_super_secret_token_123" }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch,
+  });
+
+  try {
+    // Point at a non-existent repo URL so git clone fails quickly after requesting credentials
+    let caughtError = "";
+    try {
+      await gitSvc.cloneRepository({
+        url: "https://github.com/neuronrunner-nonexistent-org-xyz/nonexistent-repo-xyz.git",
+        path: path.join(tmpRoot, "repo"),
+        provider: "github",
+      });
+    } catch (err: any) {
+      caughtError = String(err?.message || "");
+    }
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].url, "https://api.example.test/sandbox/git/local-clone-credentials/");
+    assert.equal(fetchCalls[0].auth, "Bearer nr-session-jwt");
+    assert.deepEqual(fetchCalls[0].body, {
+      provider: "github",
+      repo_url: "https://github.com/neuronrunner-nonexistent-org-xyz/nonexistent-repo-xyz.git",
+    });
+    assert.ok(!caughtError.includes("gho_super_secret_token_123"), "token must never appear in error output");
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("WindowManager OAuth popup helpers allow only named OAuth frames and safe HTTPS/loopback navigations", () => {
+  assert.equal(isOAuthPopupRequest("about:blank", "neuronrunner_mcp_oauth"), true);
+  assert.equal(isOAuthPopupRequest("about:blank", "neuronrunner_github_connection"), true);
+  assert.equal(isOAuthPopupRequest("about:blank", "neuronrunner_gitlab_connection"), true);
+  assert.equal(isOAuthPopupRequest("about:blank", "random_frame"), false);
+  assert.equal(isOAuthPopupRequest("file:///etc/passwd", "neuronrunner_mcp_oauth"), false);
+
+  assert.equal(isAllowedOAuthPopupNavigation("about:blank", "http://127.0.0.1:41937"), true);
+  assert.equal(isAllowedOAuthPopupNavigation("https://github.com/login/oauth/authorize", "http://127.0.0.1:41937"), true);
+  assert.equal(isAllowedOAuthPopupNavigation("http://127.0.0.1:41937/integrations/oauth/callback", "http://127.0.0.1:41937"), true);
+  assert.equal(isAllowedOAuthPopupNavigation("file:///etc/passwd", "http://127.0.0.1:41937"), false);
+  assert.equal(isAllowedOAuthPopupNavigation("javascript:alert(1)", "http://127.0.0.1:41937"), false);
+});
+
+test("local-linter parsers normalize ESLint, tsc, Ruff, and ShellCheck outputs", () => {
+  const eslintOut = JSON.stringify([
+    {
+      filePath: "/repo/src/app.ts",
+      messages: [
+        { line: 4, column: 7, endLine: 4, endColumn: 12, severity: 2, message: "Unused var", ruleId: "no-unused-vars" },
+        { line: 9, column: 1, severity: 1, message: "Prefer const", ruleId: "prefer-const" },
+      ],
+    },
+  ]);
+  const eslintDiags = parseEslintJsonOutput(eslintOut);
+  assert.equal(eslintDiags.length, 2);
+  assert.equal(eslintDiags[0].severity, "error");
+  assert.equal(eslintDiags[0].code, "no-unused-vars");
+  assert.equal(eslintDiags[1].severity, "warning");
+
+  const tscOut = [
+    "src/app.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "src/other.ts(3,1): error TS2304: Cannot find name 'foo'.",
+  ].join("\n");
+  const tscDiags = parseTscOutput(tscOut, "/repo/src/app.ts", "/repo");
+  assert.equal(tscDiags.length, 1);
+  assert.equal(tscDiags[0].startLine, 12);
+  assert.equal(tscDiags[0].code, "TS2322");
+
+  const ruffOut = JSON.stringify([
+    { code: "F401", message: "`os` imported but unused", location: { row: 1, column: 8 }, end_location: { row: 1, column: 10 } },
+    { code: "E999", message: "SyntaxError: invalid syntax", location: { row: 5, column: 1 }, end_location: { row: 5, column: 3 } },
+  ]);
+  const ruffDiags = parseRuffJsonOutput(ruffOut);
+  assert.equal(ruffDiags.length, 2);
+  assert.equal(ruffDiags[0].severity, "warning");
+  assert.equal(ruffDiags[1].severity, "error");
+
+  const scOut = JSON.stringify([
+    { line: 3, column: 5, endLine: 3, endColumn: 9, level: "warning", code: 2086, message: "Double quote to prevent globbing." },
+  ]);
+  const scDiags = parseShellcheckJsonOutput(scOut);
+  assert.equal(scDiags.length, 1);
+  assert.equal(scDiags[0].code, "SC2086");
+});
+
+test("LocalWorkspaceGit getFileHeadAndDiff returns HEAD content for modified and untracked files", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nr-git-head-"));
+  const gitSvc = new LocalWorkspaceGit();
+  try {
+    execFileSync("git", ["init", "-b", "main"], { cwd: tmpDir });
+    execFileSync("git", ["config", "user.email", "dev@example.com"], { cwd: tmpDir });
+    execFileSync("git", ["config", "user.name", "Dev"], { cwd: tmpDir });
+
+    const tracked = path.join(tmpDir, "index.ts");
+    fs.writeFileSync(tracked, "export const a = 1;\nexport const b = 2;\n");
+    execFileSync("git", ["add", "index.ts"], { cwd: tmpDir });
+    execFileSync("git", ["commit", "-m", "initial"], { cwd: tmpDir });
+
+    // Modify tracked file
+    fs.writeFileSync(tracked, "export const a = 1;\nexport const b = 99;\nexport const c = 3;\n");
+    const modRes = await gitSvc.getFileHeadAndDiff(tracked);
+    assert.equal(modRes.isGitRepo, true);
+    assert.equal(modRes.isUntracked, false);
+    assert.equal(modRes.originalContent, "export const a = 1;\nexport const b = 2;\n");
+    assert.match(modRes.diff, /\+export const b = 99;/);
+
+    // Untracked file
+    const untracked = path.join(tmpDir, "new.ts");
+    fs.writeFileSync(untracked, "export const hello = true;\n");
+    const untrackedRes = await gitSvc.getFileHeadAndDiff(untracked);
+    assert.equal(untrackedRes.isGitRepo, true);
+    assert.equal(untrackedRes.isUntracked, true);
+    assert.equal(untrackedRes.originalContent, "");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("LocalDockerRuntime resizeDesktop validates bounds and runs xrandr inside managed containers", async () => {
+  const execCalls: string[][] = [];
+  const runtime = new LocalDockerRuntime({
+    commandRunner: async (_cmd, args) => {
+      execCalls.push(args);
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+
+  const badName = await runtime.resizeDesktop("unmanaged-box", 1280, 960);
+  assert.equal(badName.ok, false);
+
+  const badBounds = await runtime.resizeDesktop("nr-local-dev", 100, 100);
+  assert.equal(badBounds.ok, false);
+
+  const panelRes = await runtime.resizeDesktop("nr-local-dev", 1280, 960);
+  assert.equal(panelRes.ok, true);
+  assert.equal(panelRes.width, 1280);
+  assert.equal(panelRes.height, 960);
+  assert.match(execCalls[0].join(" "), /xrandr.*1280x960/);
+
+  const fullRes = await runtime.resizeDesktop("nr-local-dev", 1600, 900);
+  assert.equal(fullRes.ok, true);
+  assert.equal(fullRes.width, 1600);
+  assert.equal(fullRes.height, 900);
+  assert.match(execCalls[1].join(" "), /xrandr.*1600x900/);
 });

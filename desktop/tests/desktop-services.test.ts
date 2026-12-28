@@ -22,6 +22,8 @@ import { DockerInstaller, buildMacDmgInstallScript } from "../src/main/local-run
 import { isAllowedExternalUrl, isSameLoopbackOrigin } from "../src/main/window-manager";
 import {
   LocalDockerRuntime,
+  buildDockerGpuArgs,
+  isGpuDockerRunError,
   isManagedContainerName,
   sanitizeLocalContainerSlug,
   validatePortMappings,
@@ -1505,4 +1507,158 @@ test("Local MCP bridge URL rewriting, tool normalization, host config lifecycle,
     server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("LocalDockerRuntime detects GPU capabilities across platforms and safely falls back to CPU", async () => {
+  // 1. macOS Docker always disables GPU passthrough
+  const macRuntime = new LocalDockerRuntime({
+    platform: "darwin",
+    commandRunner: async () => ({ ok: true, stdout: "", stderr: "" }),
+  });
+  const macCap = await macRuntime.detectGpuCapability();
+  assert.equal(macCap.supported, false);
+  assert.equal(macCap.provider, "none");
+  assert.deepEqual(buildDockerGpuArgs(macCap, "auto", "darwin"), { args: [], provider: null });
+  assert.deepEqual(buildDockerGpuArgs({ supported: true, provider: "nvidia", label: "NVIDIA" }, "on", "darwin"), {
+    args: [],
+    provider: null,
+  });
+
+  // 2. Linux NVIDIA runtime -> passes --gpus all and labels container; gpuMode:"off" skips GPU flags
+  const nvidiaRuns: string[][] = [];
+  const nvidiaRuntime = new LocalDockerRuntime({
+    platform: "linux",
+    commandRunner: async (cmd, args) => {
+      if (cmd === "docker" && args[0] === "version") return { ok: true, stdout: "27.4.0", stderr: "" };
+      if (cmd === "docker" && args[0] === "info" && args.includes("{{json .Runtimes}}")) {
+        return { ok: true, stdout: JSON.stringify({ runc: {}, nvidia: { path: "nvidia-container-runtime" } }), stderr: "" };
+      }
+      if (cmd === "nvidia-smi") return { ok: true, stdout: "NVIDIA GeForce RTX 4090", stderr: "" };
+      if (cmd === "docker" && args[0] === "ps") return { ok: true, stdout: "", stderr: "" };
+      if (cmd === "docker" && args[0] === "image") return { ok: false, stdout: "", stderr: "not found" };
+      if (cmd === "docker" && args[0] === "run") {
+        nvidiaRuns.push(args);
+        return { ok: true, stdout: "deadbeef1234", stderr: "" };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+
+  const nvCap = await nvidiaRuntime.detectGpuCapability();
+  assert.equal(nvCap.supported, true);
+  assert.equal(nvCap.provider, "nvidia");
+  assert.match(nvCap.label, /RTX 4090/);
+
+  const nvCreated = await nvidiaRuntime.createContainer({ name: "ml-box", gpuMode: "auto" });
+  assert.equal(nvCreated.ok, true);
+  assert.equal(nvCreated.container?.gpuEnabled, true);
+  assert.equal(nvCreated.container?.gpuProvider, "nvidia");
+  assert.equal(nvCreated.gpuWarning, undefined);
+  assert.ok(nvidiaRuns[0].includes("--gpus"));
+  assert.ok(nvidiaRuns[0].includes("all"));
+  assert.ok(nvidiaRuns[0].includes("neuronrunner.gpu=true"));
+
+  const cpuOnly = await nvidiaRuntime.createContainer({ name: "cpu-box", gpuMode: "off" });
+  assert.equal(cpuOnly.ok, true);
+  assert.equal(cpuOnly.container?.gpuEnabled, undefined);
+  assert.ok(!nvidiaRuns[1].includes("--gpus"));
+
+  // 3. Linux AMD ROCm (/dev/kfd + /dev/dri) -> passes --device /dev/kfd --device /dev/dri
+  const amdRuns: string[][] = [];
+  const amdRuntime = new LocalDockerRuntime({
+    platform: "linux",
+    fileExists: (p) => p === "/dev/kfd" || p === "/dev/dri",
+    readDir: () => ["renderD128", "card0"],
+    commandRunner: async (cmd, args) => {
+      if (cmd === "docker" && args[0] === "version") return { ok: true, stdout: "27.4.0", stderr: "" };
+      if (cmd === "docker" && args[0] === "info") return { ok: true, stdout: JSON.stringify({ runc: {} }), stderr: "" };
+      if (cmd === "nvidia-smi") return { ok: false, stdout: "", stderr: "ENOENT" };
+      if (cmd === "docker" && args[0] === "ps") return { ok: true, stdout: "", stderr: "" };
+      if (cmd === "docker" && args[0] === "image") return { ok: false, stdout: "", stderr: "not found" };
+      if (cmd === "docker" && args[0] === "run") {
+        amdRuns.push(args);
+        return { ok: true, stdout: "abcd1234", stderr: "" };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+  const amdCreated = await amdRuntime.createContainer({ name: "rocm-box" });
+  assert.equal(amdCreated.ok, true);
+  assert.equal(amdCreated.container?.gpuEnabled, true);
+  assert.equal(amdCreated.container?.gpuProvider, "amd");
+  assert.ok(amdRuns[0].includes("/dev/kfd"));
+  assert.ok(amdRuns[0].includes("/dev/dri"));
+
+  // 4. Graceful CPU fallback when GPU docker run fails with runtime/driver error
+  const fallbackCalls: string[][] = [];
+  let runAttempt = 0;
+  const fallbackRuntime = new LocalDockerRuntime({
+    platform: "win32",
+    commandRunner: async (cmd, args) => {
+      if (cmd === "docker") fallbackCalls.push(args);
+      if (cmd === "docker" && args[0] === "version") return { ok: true, stdout: "27.4.0", stderr: "" };
+      if (cmd === "docker" && args[0] === "info") return { ok: true, stdout: JSON.stringify({ runc: {} }), stderr: "" };
+      if (cmd === "nvidia-smi") return { ok: true, stdout: "NVIDIA GeForce RTX 3080", stderr: "" };
+      if (cmd === "docker" && args[0] === "ps") return { ok: true, stdout: "", stderr: "" };
+      if (cmd === "docker" && args[0] === "image") return { ok: false, stdout: "", stderr: "not found" };
+      if (cmd === "docker" && args[0] === "run") {
+        runAttempt += 1;
+        if (runAttempt === 1) {
+          return {
+            ok: false,
+            stdout: "",
+            stderr: 'docker: Error response from daemon: could not select device driver "nvidia" with capabilities: [[gpu]].',
+          };
+        }
+        return { ok: true, stdout: "fallback999", stderr: "" };
+      }
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+
+  assert.equal(
+    isGpuDockerRunError('could not select device driver "nvidia" with capabilities: [[gpu]]'),
+    true
+  );
+  assert.equal(
+    isGpuDockerRunError("Unable to find image 'my-gpu-image:bad' locally"),
+    false
+  );
+
+  // 5. Linux host with NVIDIA GPU + /dev/dri but missing nvidia-container-toolkit reports toolkit warning instead of /dev/dri
+  const missingToolkitRuntime = new LocalDockerRuntime({
+    platform: "linux",
+    fileExists: (p) => p === "/dev/dri",
+    readDir: () => ["renderD128", "card0"],
+    commandRunner: async (cmd, args) => {
+      if (cmd === "docker" && args[0] === "info") return { ok: true, stdout: JSON.stringify({ runc: {} }), stderr: "" };
+      if (cmd === "nvidia-smi") return { ok: true, stdout: "NVIDIA GeForce RTX 4070", stderr: "" };
+      return { ok: true, stdout: "", stderr: "" };
+    },
+  });
+  const missingToolkitCap = await missingToolkitRuntime.detectGpuCapability();
+  assert.equal(missingToolkitCap.supported, false);
+  assert.equal(missingToolkitCap.provider, "nvidia");
+  assert.match(missingToolkitCap.reason || "", /nvidia-container-toolkit/i);
+
+  const fallbackRes = await fallbackRuntime.createContainer({ name: "wsl-box" });
+  assert.equal(fallbackRes.ok, true);
+  assert.equal(runAttempt, 2);
+  assert.equal(fallbackRes.container?.gpuEnabled, undefined);
+  assert.match(fallbackRes.gpuWarning || "", /CPU-only mode/i);
+  assert.ok(fallbackCalls.some((a) => a[0] === "rm" && a[1] === "-f" && a[2] === "nr-local-wsl-box"));
+});
+
+test("OpenCode preserves the tool patch and Antigravity completion does not erase arguments", () => {
+  const diff = "@@ -1 +1 @@\n-old\n+new";
+  const edit = parseCliStreamLine(JSON.stringify({
+    type: "tool_use", part: { id: "e", tool: "edit", state: {
+      status: "completed", input: { filePath: "a.ts" }, metadata: { diff }, output: "ok",
+    } },
+  }), "opencode");
+  assert.deepEqual(edit?.toolCall?.arguments, { filePath: "a.ts", diff });
+  const done = parseCliStreamLine(JSON.stringify({ event: "step_update", step_update: {
+    step_type: "tool", tool_name: "edit_file", state: "DONE", tool_id: "e", tool_info: { output: "ok" },
+  } }), "antigravity");
+  assert.equal(done?.toolCall?.arguments, undefined);
 });

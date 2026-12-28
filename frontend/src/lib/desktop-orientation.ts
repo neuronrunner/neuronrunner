@@ -1,9 +1,39 @@
 export type DesktopOrientation = "portrait" | "landscape";
+export type DesktopAspectMode = "panel" | "fullscreen";
 
 export const DESKTOP_RESOLUTIONS: Record<DesktopOrientation, { width: number; height: number }> = {
   portrait: { width: 540, height: 960 },
   landscape: { width: 1920, height: 1080 },
 };
+
+export interface DesktopAspectPreset {
+  mode: DesktopAspectMode;
+  width: number;
+  height: number;
+  cssRatio: string;
+  ratioExpr: string;
+}
+
+export const DESKTOP_ASPECT_PRESETS: Record<DesktopAspectMode, DesktopAspectPreset> = {
+  panel: {
+    mode: "panel",
+    width: 1280,
+    height: 960,
+    cssRatio: "4 / 3",
+    ratioExpr: "4 / 3",
+  },
+  fullscreen: {
+    mode: "fullscreen",
+    width: 1600,
+    height: 900,
+    cssRatio: "16 / 9",
+    ratioExpr: "16 / 9",
+  },
+};
+
+export function getDesktopAspectPreset(isFullscreen: boolean): DesktopAspectPreset {
+  return isFullscreen ? DESKTOP_ASPECT_PRESETS.fullscreen : DESKTOP_ASPECT_PRESETS.panel;
+}
 
 export const MIN_DESKTOP_WIDTH = 320;
 export const MAX_DESKTOP_WIDTH = 4096;

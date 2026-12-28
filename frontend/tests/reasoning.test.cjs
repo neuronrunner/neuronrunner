@@ -72,6 +72,8 @@ function load(filename) {
     if (id === "./search-models") return load(path.resolve(__dirname, "../src/stores/search-models.ts"));
     if (id === "./recent-models") return load(path.resolve(__dirname, "../src/stores/recent-models.ts"));
     if (id === "@/stores/chat-branch") return { useChatBranchStore: { getState: () => ({ pending: null, setPending() {} }) } };
+    if (id === "@/lib/browser-preview") return load(path.resolve(__dirname, "../src/lib/browser-preview.ts"));
+    if (id === "@/lib/agent-panel-triggers") return load(path.resolve(__dirname, "../src/lib/agent-panel-triggers.ts"));
     if (id === "@/lib/media-url") return load(path.resolve(__dirname, "../src/lib/media-url.ts"));
     if (id === "@cloud") return load(path.resolve(__dirname, "../src/extensions/noop/index.ts"));
     if (id.startsWith("@/components/chat/")) {

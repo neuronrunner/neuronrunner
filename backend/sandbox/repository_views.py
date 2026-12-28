@@ -194,6 +194,236 @@ def _get_user_github_token(user, account=None):
     return token
 
 
+class SandboxEditorLintView(APIView):
+    """Run project-installed linters (ESLint / tsc / Ruff / ShellCheck) for an open editor file."""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, sandbox_uuid):
+        import json as _json
+        import shlex
+        from pathlib import PurePosixPath
+        from .services.sandbox_service import SandboxBootstrapService
+        from .services.sandbox_session import get_sandbox_manager
+
+        project = _get_accessible_project(request.user, sandbox_uuid)
+        if not _has_live_runtime(project):
+            return Response({"ok": True, "diagnostics": [], "tools": []})
+
+        raw_file = str(request.query_params.get("file") or "").strip().replace("\\", "/")
+        if not raw_file or "\0" in raw_file:
+            return Response({"ok": False, "error": "file query parameter is required."}, status=400)
+        clean = raw_file.lstrip("/")
+        if clean.startswith("workspace/"):
+            target_posix = PurePosixPath("/" + clean)
+        else:
+            target_posix = PurePosixPath("/workspace") / clean
+        if ".." in target_posix.parts or ".git" in target_posix.parts:
+            return Response({"ok": False, "error": "Invalid file path."}, status=400)
+
+        lint_script = r"""
+import json, os, re, shutil, subprocess, sys
+from pathlib import Path
+
+target = Path(sys.argv[1]).resolve()
+workspace = Path("/workspace").resolve()
+if not target.is_relative_to(workspace) or not target.is_file():
+    print(json.dumps({"ok": True, "diagnostics": [], "tools": []}))
+    sys.exit(0)
+
+extra_paths = [os.path.expanduser("~/.local/bin"), "/home/linuxbrew/.linuxbrew/bin", "/usr/local/bin"]
+os.environ["PATH"] = ":".join(extra_paths + [os.environ.get("PATH", "")])
+
+ext = target.suffix.lower()
+diagnostics = []
+tools = []
+
+def find_up(start, rel):
+    cur = start
+    for _ in range(10):
+        cand = cur / rel
+        if cand.exists():
+            return cand
+        if cur == workspace or cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+def run(cmd, cwd, timeout=12):
+    try:
+        p = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
+        return p.stdout or "", p.stderr or ""
+    except Exception:
+        return "", ""
+
+if ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"):
+    eslint = find_up(target.parent, "node_modules/.bin/eslint")
+    if eslint:
+        out, _ = run([str(eslint), "--format", "json", "--no-color", str(target)], eslint.parent.parent.parent)
+        s = out.find("[")
+        e = out.rfind("]")
+        if s != -1 and e > s:
+            try:
+                data = json.loads(out[s:e+1])
+                tools.append("eslint")
+                for entry in data:
+                    for m in entry.get("messages") or []:
+                        if not isinstance(m.get("message"), str):
+                            continue
+                        sl = max(1, int(m.get("line") or 1))
+                        sc = max(1, int(m.get("column") or 1))
+                        el = max(sl, int(m.get("endLine") or sl))
+                        ec = max(sc + 1 if el == sl else 1, int(m.get("endColumn") or sc + 1))
+                        diagnostics.append({
+                            "startLine": sl, "startColumn": sc, "endLine": el, "endColumn": ec,
+                            "severity": "error" if m.get("severity") == 2 else "warning",
+                            "message": m["message"], "source": "eslint",
+                            "code": m.get("ruleId") or None,
+                        })
+            except Exception:
+                pass
+    if ext in (".ts", ".tsx"):
+        tsconfig = find_up(target.parent, "tsconfig.json")
+        tsc = find_up(tsconfig.parent, "node_modules/.bin/tsc") if tsconfig else None
+        if tsconfig and tsc:
+            out, err = run([str(tsc), "--noEmit", "--pretty", "false", "-p", str(tsconfig)], tsconfig.parent, timeout=15)
+            tools.append("tsc")
+            pat = re.compile(r"^(.+?)\((\d+),(\d+)\):\s+(error|warning)\s+(TS\d+):\s+(.+)$")
+            for line in (out + "\n" + err).splitlines():
+                mm = pat.match(line.strip())
+                if not mm:
+                    continue
+                f = (tsconfig.parent / mm.group(1).strip()).resolve()
+                if f != target:
+                    continue
+                ln, col = max(1, int(mm.group(2))), max(1, int(mm.group(3)))
+                diagnostics.append({
+                    "startLine": ln, "startColumn": col, "endLine": ln, "endColumn": col + 1,
+                    "severity": "warning" if mm.group(4) == "warning" else "error",
+                    "message": mm.group(6).strip(), "source": "tsc", "code": mm.group(5),
+                })
+elif ext == ".py":
+    ruff = shutil.which("ruff")
+    if ruff:
+        out, _ = run([ruff, "check", "--output-format", "json", str(target)], target.parent)
+        s = out.find("[")
+        e = out.rfind("]")
+        if s != -1 and e > s:
+            try:
+                data = json.loads(out[s:e+1])
+                tools.append("ruff")
+                for item in data:
+                    if not isinstance(item.get("message"), str):
+                        continue
+                    loc = item.get("location") or {}
+                    eloc = item.get("end_location") or {}
+                    sl = max(1, int(loc.get("row") or 1))
+                    sc = max(1, int(loc.get("column") or 1))
+                    el = max(sl, int(eloc.get("row") or sl))
+                    ec = max(sc + 1 if el == sl else 1, int(eloc.get("column") or sc + 1))
+                    code = item.get("code")
+                    sev = "error" if (isinstance(code, str) and (code.startswith("E9") or code.startswith("F82") or code == "syntax-error")) else "warning"
+                    diagnostics.append({
+                        "startLine": sl, "startColumn": sc, "endLine": el, "endColumn": ec,
+                        "severity": sev, "message": item["message"], "source": "ruff", "code": code,
+                    })
+            except Exception:
+                pass
+elif ext in (".sh", ".bash"):
+    sc_bin = shutil.which("shellcheck")
+    if sc_bin:
+        out, _ = run([sc_bin, "-f", "json", str(target)], target.parent)
+        s = out.find("[")
+        e = out.rfind("]")
+        if s != -1 and e > s:
+            try:
+                data = json.loads(out[s:e+1])
+                tools.append("shellcheck")
+                for item in data:
+                    if not isinstance(item.get("message"), str):
+                        continue
+                    sl = max(1, int(item.get("line") or 1))
+                    sc = max(1, int(item.get("column") or 1))
+                    el = max(sl, int(item.get("endLine") or sl))
+                    ec = max(sc + 1 if el == sl else 1, int(item.get("endColumn") or sc + 1))
+                    lvl = item.get("level")
+                    diagnostics.append({
+                        "startLine": sl, "startColumn": sc, "endLine": el, "endColumn": ec,
+                        "severity": "error" if lvl == "error" else ("info" if lvl in ("info", "style") else "warning"),
+                        "message": item["message"], "source": "shellcheck",
+                        "code": f"SC{item['code']}" if item.get("code") else None,
+                    })
+            except Exception:
+                pass
+
+print(json.dumps({"ok": True, "diagnostics": diagnostics[:200], "tools": tools}))
+"""
+        try:
+            filesystem = SandboxBootstrapService.ensure_workspace_sandbox(project.workspace)
+            runtime = get_sandbox_manager().get_or_create(filesystem)
+            cmd = f"python3 -c {shlex.quote(lint_script)} {shlex.quote(str(target_posix))}"
+            process = runtime.exec("bash", "-c", cmd, timeout=20)
+            output = "".join(chunk.decode() if isinstance(chunk, bytes) else chunk for chunk in process.stdout)
+            process.wait()
+            parsed = _json.loads(output.strip()) if output.strip() else {"ok": True, "diagnostics": [], "tools": []}
+            return Response(parsed)
+        except Exception:
+            return Response({"ok": True, "diagnostics": [], "tools": []})
+
+
+class LocalCloneCredentialsView(APIView):
+    """Return the signed-in user's own GitHub/GitLab OAuth token for Desktop local git clone.
+
+    Only returns the user's connected personal OAuth token (never server-wide fallback tokens)
+    and verifies the target HTTPS URL matches the provider's host.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        from urllib.parse import urlsplit
+
+        provider = str(request.data.get("provider") or "").strip().lower()
+        repo_url = str(request.data.get("repo_url") or "").strip()
+        if provider not in ("github", "gitlab"):
+            return Response({"error": "provider must be 'github' or 'gitlab'."}, status=400)
+
+        parsed = urlsplit(repo_url)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+            return Response({"error": "repo_url must be a clean HTTPS repository URL."}, status=400)
+
+        if provider == "github":
+            if parsed.hostname.lower() != "github.com":
+                return Response({"error": "repo_url host does not match GitHub."}, status=400)
+            connection = get_github_connection(request.user, _requested_account(request))
+            token = str((connection.extra_data or {}).get("access_token") or "").strip() if connection else ""
+            if not token:
+                return Response(
+                    {"connected": False},
+                    headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+                )
+            return Response(
+                {"connected": True, "username": "x-access-token", "token": token},
+                headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+            )
+
+        from authentication.gitlab_connection import _gitlab_config, fresh_gitlab_token, get_gitlab_connection
+
+        gitlab_base, _, _ = _gitlab_config()
+        allowed_host = (urlsplit(gitlab_base).hostname or "gitlab.com").lower()
+        if parsed.hostname.lower() != allowed_host:
+            return Response({"error": "repo_url host does not match configured GitLab."}, status=400)
+        connection = get_gitlab_connection(request.user)
+        token = str(fresh_gitlab_token(connection) or "").strip() if connection else ""
+        if not token:
+            return Response(
+                {"connected": False},
+                headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+            )
+        return Response(
+            {"connected": True, "username": "oauth2", "token": token},
+            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+        )
+
+
 class RepositoryWriteView(APIView):
     permission_classes = [permissions.IsAuthenticated]
     operation = "commit"

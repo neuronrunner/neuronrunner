@@ -8,8 +8,11 @@ import {
   type LocalRuntimeStatus,
 } from "@/lib/desktop-bridge";
 
+export type DockerSetupAction = "start" | "permissions" | "install";
+
 interface DesktopDockerSetupState {
   installing: boolean;
+  action: DockerSetupAction;
   progress: DockerInstallProgress | null;
   setProgress: (progress: DockerInstallProgress | null) => void;
   setInstalling: (installing: boolean) => void;
@@ -17,6 +20,7 @@ interface DesktopDockerSetupState {
 
 const useDesktopDockerSetupStore = create<DesktopDockerSetupState>((set) => ({
   installing: false,
+  action: "install",
   progress: null,
   setProgress: (progress) => set({ progress }),
   setInstalling: (installing) => set({ installing }),
@@ -54,6 +58,18 @@ export interface RunDockerSetupOptions {
   onStatus?: (status: LocalRuntimeStatus) => void;
 }
 
+export function resolveDockerSetupAction(
+  localStatus?: LocalRuntimeStatus | null
+): DockerSetupAction {
+  if (localStatus?.dockerInstallState === "permission_denied" || localStatus?.dockerPermissionDenied) {
+    return "permissions";
+  }
+  if (localStatus?.dockerInstallState === "daemon_stopped" || localStatus?.dockerCliInstalled) {
+    return "start";
+  }
+  return "install";
+}
+
 /**
  * Shared hook that coordinates one-click Docker install / daemon start across
  * DesktopChrome, DesktopControlCenter, and CreateVMDialog so progress stays
@@ -61,6 +77,7 @@ export interface RunDockerSetupOptions {
  */
 export function useDesktopDockerSetup(enabled = true) {
   const installing = useDesktopDockerSetupStore((s) => s.installing);
+  const action = useDesktopDockerSetupStore((s) => s.action);
   const progress = useDesktopDockerSetupStore((s) => s.progress);
 
   useEffect(() => {
@@ -74,21 +91,30 @@ export function useDesktopDockerSetup(enabled = true) {
     const bridge = getDesktopBridge();
     if (!bridge || useDesktopDockerSetupStore.getState().installing) return null;
 
+    const resolvedAction = resolveDockerSetupAction(options?.localStatus);
+    const defaultMessage =
+      resolvedAction === "start"
+        ? "Starting Docker…"
+        : resolvedAction === "permissions"
+          ? "Configuring Docker permissions…"
+          : "Preparing Docker installation…";
+
     useDesktopDockerSetupStore.setState({
       installing: true,
+      action: resolvedAction,
       progress: {
-        stage: "checking",
+        stage: resolvedAction === "start" ? "starting" : "checking",
         percent: 5,
-        message: options?.initialMessage || "Preparing Docker setup…",
+        message: options?.initialMessage || defaultMessage,
         done: false,
       },
     });
 
     try {
-      const isDaemonOnly = options?.localStatus?.dockerInstallState === "daemon_stopped";
-      const res = isDaemonOnly
-        ? await bridge.localRuntime.startDockerDaemon()
-        : await bridge.localRuntime.installDocker();
+      const res =
+        resolvedAction === "start" || resolvedAction === "permissions"
+          ? await bridge.localRuntime.startDockerDaemon()
+          : await bridge.localRuntime.installDocker();
       if (res.status) {
         options?.onStatus?.(res.status);
       }
@@ -101,6 +127,7 @@ export function useDesktopDockerSetup(enabled = true) {
 
   return {
     dockerInstalling: installing,
+    dockerSetupAction: action,
     dockerInstallProgress: progress,
     runDockerSetup,
   };

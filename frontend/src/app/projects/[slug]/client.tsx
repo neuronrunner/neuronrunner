@@ -33,6 +33,7 @@ import {
   LuUpload,
   LuX,
 } from "react-icons/lu";
+import { WorkspaceSidebarToggle } from "@/components/workspace-page-header";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -510,7 +511,10 @@ export default function ProjectDetailClient() {
   );
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 pb-12 pt-6 text-foreground sm:px-8 sm:pt-9 lg:px-10" aria-label={t("projectDetail.detailAria")}>
+    <main className="workspace-page relative flex h-full min-h-0 min-w-0 flex-col bg-background">
+      <WorkspaceSidebarToggle label={t("common.openSidebar", "Open sidebar")} />
+      <div className="workspace-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className="mx-auto w-full max-w-5xl px-4 pb-12 pt-14 text-foreground sm:px-8 lg:px-10" aria-label={t("projectDetail.detailAria")}>
       <Link to="/new" className="mb-6 inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground">
         <LuArrowLeft className="h-3.5 w-3.5" />{t("projectDetail.backToChats")}</Link>
       <header className="mb-7 flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
@@ -960,6 +964,8 @@ export default function ProjectDetailClient() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+        </div>
+      </div>
+    </main>
   );
 }

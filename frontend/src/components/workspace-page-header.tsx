@@ -44,7 +44,7 @@ export function WorkspaceSidebarToggle({ label }: { label: string }) {
       aria-label={label}
       title={label}
       onClick={() => useSidebarStore.getState().toggle()}
-      className="absolute left-3 top-2.5 z-40 inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
+      className="desktop-no-drag absolute left-[calc(0.75rem+var(--desktop-mac-traffic-inset,0px))] top-2.5 z-40 inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
     >
       <LuPanelLeftOpen className="h-5 w-5" />
     </button>

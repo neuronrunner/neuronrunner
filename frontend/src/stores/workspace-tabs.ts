@@ -59,11 +59,13 @@ interface WorkspaceTabsState {
   focusedPane: "left" | "right";
   draggedTabId: string | null;
   dragSourcePane: "left" | "right" | null;
+  pendingBrowserNavigation: { url: string; nonce: number } | null;
 
   openChatTab: (conversationUuid?: string, title?: string, inPane?: "left" | "right") => string;
   openFilesTab: () => string;
   openGitTab: () => string;
-  openBrowserTab: () => string;
+  openBrowserTab: (url?: string) => string;
+  consumePendingBrowserNavigation: (nonce: number) => void;
   openDesktopTab: () => string;
   openTerminalTab: (title?: string, inPane?: "left" | "right") => string;
   openFileTab: (
@@ -124,6 +126,7 @@ export const useWorkspaceTabsStore = create<WorkspaceTabsState>()(
       focusedPane: "left",
       draggedTabId: null,
       dragSourcePane: null,
+      pendingBrowserNavigation: null,
 
       setDraggingTab: (tabId, sourcePane = null) => {
         set({ draggedTabId: tabId, dragSourcePane: sourcePane });
@@ -144,6 +147,7 @@ export const useWorkspaceTabsStore = create<WorkspaceTabsState>()(
           focusedPane: "left",
           draggedTabId: null,
           dragSourcePane: null,
+          pendingBrowserNavigation: null,
         });
       },
 
@@ -568,17 +572,33 @@ export const useWorkspaceTabsStore = create<WorkspaceTabsState>()(
         return tab.id;
       },
 
-      openBrowserTab: () => {
-        const { splitTabs } = get();
+      openBrowserTab: (url) => {
+        const { splitTabs, pendingBrowserNavigation } = get();
         const existing = splitTabs.find(tab => tab.type === "browser");
         const tab: IWorkspaceTab = existing || { id: "tab-browser", type: "browser", title: "Browser" };
+        const trimmedUrl = typeof url === "string" ? url.trim() : "";
         set({
           splitTabs: existing ? splitTabs : [...splitTabs, tab],
           activeSplitTabId: tab.id,
           isSplit: true,
           focusedPane: "right",
+          ...(trimmedUrl
+            ? {
+                pendingBrowserNavigation: {
+                  url: trimmedUrl,
+                  nonce: (pendingBrowserNavigation?.nonce ?? 0) + 1,
+                },
+              }
+            : {}),
         });
         return tab.id;
+      },
+
+      consumePendingBrowserNavigation: (nonce) => {
+        const current = get().pendingBrowserNavigation;
+        if (current && current.nonce === nonce) {
+          set({ pendingBrowserNavigation: null });
+        }
       },
 
       openDesktopTab: () => {

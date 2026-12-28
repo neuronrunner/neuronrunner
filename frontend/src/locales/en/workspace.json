@@ -510,6 +510,28 @@
     "teamWorkspace": "Your team workspace"
   },
   "projects": {
+    "transfer": {
+      "linkedWorktree": "This folder is a linked Git worktree. Open the main checkout to copy the repository to another machine.",
+      "title": "Copy project to machine",
+      "computer": "This Computer",
+      "remote": "Remote VM",
+      "destination": "Destination machine",
+      "chooseMachine": "Choose a machine",
+      "loadingMachines": "Loading machines…",
+      "noMachines": "No destination is available. Start a Docker container or remote VM to copy there.",
+      "pickFolder": "Choose destination folder",
+      "folderError": "Could not open the folder picker.",
+      "folderName": "New project folder name",
+      "nameHint": "Use letters, numbers, dots, hyphens or underscores, starting with a letter or number.",
+      "scope": "Copies saved files and Git history into a new folder. Local .env files, dependency caches, Git hooks and chat history stay behind.",
+      "export": "Reading source project…",
+      "import": "Writing to destination…",
+      "copy": "Copy project",
+      "done": "Project copied to {{machine}}",
+      "failed": "Could not copy the project.",
+      "close": "Close",
+      "openFolder": "Open as Docker project"
+    },
     "selector": {
       "chooseProjectAria": "Choose project: {{name}}",
       "noProject": "No project",
@@ -830,6 +852,9 @@
       "browse": "Browse",
       "cpuLimit": "CPU limit",
       "memoryLimit": "RAM limit",
+      "gpuPassthrough": "GPU passthrough",
+      "gpuAutoHint": "Automatically pass through host GPU when supported (falls back to CPU if unavailable).",
+      "gpuDisabledHint": "Container will run in CPU-only mode without host GPU access.",
       "portsLabel": "Localhost ports (optional, bound to 127.0.0.1)",
       "useLocalInstead": "Use Local Docker",
       "creating": "Creating container…",
@@ -855,8 +880,12 @@
       "installDockerAuto": "Install Docker",
       "startDocker": "Start Docker",
       "fixPermissions": "Fix Permissions",
-      "installingDocker": "Setting up Docker…",
-      "installingDockerShort": "Setting up…"
+      "startingDocker": "Starting Docker…",
+      "startingDockerShort": "Starting…",
+      "fixingPermissions": "Configuring Docker permissions…",
+      "fixingPermissionsShort": "Configuring…",
+      "installingDocker": "Installing Docker…",
+      "installingDockerShort": "Installing…"
     }
   },
   "stores": {

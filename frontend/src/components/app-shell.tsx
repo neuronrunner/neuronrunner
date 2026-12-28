@@ -19,6 +19,12 @@ interface AppShellProps {
  * the full viewport. Keeping those rules here prevents individual pages from
  * compensating for the fixed navigation with hard-coded margins.
  */
+const SHELL_MODE_CLASSES: Record<AppShellMode, string> = {
+  page: "app-shell--page",
+  workspace: "app-shell--workspace",
+  "page-no-header": "app-shell--page-no-header",
+};
+
 export default function AppShell({
   children,
   navigation,
@@ -28,7 +34,7 @@ export default function AppShell({
   sidebarOpen = false,
 }: AppShellProps) {
   return (
-    <div className={cn("app-shell", `app-shell--${mode}`)}>
+    <div className={cn("app-shell", SHELL_MODE_CLASSES[mode])}>
       {navigation}
       {background}
 
