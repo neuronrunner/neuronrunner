@@ -15,6 +15,8 @@ from rest_framework.response import Response
 from utils.cache import is_request_cancelled
 
 from chat.models import Conversation, ConversationProviderSession, Message, Request as RequestModel
+from chat.services.harness_title import clean_title
+from chat.services.title_generation import save_generated_title
 from chat.services.request_events import emit_request_event, get_request_viewer_count
 
 from .serializers import serialize_request
@@ -558,7 +560,7 @@ def sync_local_run_finish(request):
     saved_msg: Message | None = None
     with transaction.atomic():
         req_obj = (
-            RequestModel.objects.select_for_update()
+            RequestModel.objects.select_for_update(of=("self",))
             .select_related("conversation", "parent")
             .filter(uuid=req_uuid, user=request.user)
             .first()
@@ -625,10 +627,23 @@ def sync_local_run_finish(request):
         )
 
         title = data.get("title")
-        if title and req_obj.conversation and not req_obj.conversation.title:
-            req_obj.conversation.title = str(title)[:255]
-            req_obj.conversation.save(update_fields=["title"])
+        provisional = data.get("provisional_title")
+        conv = req_obj.conversation
+        updated_title = None
+        if (conv and req_obj.parent and provisional and status_val == "completed"
+                and not was_already_completed and not req_obj.parent.parent_id
+                and provisional == req_obj.parent.content.strip().split("\n")[0].strip()[:80]
+                and not conv.messages.filter(role="user").exclude(pk=req_obj.parent.pk).exists()
+                and not conv.messages.filter(role="assistant").exclude(pk=saved_msg.pk).exists()):
+            updated_title = save_generated_title(conv, clean_title(title), original_title=provisional)
+        elif title and conv and not conv.title and not provisional:
+            conv.title = str(title)[:255]
+            conv.save(update_fields=["title"])
 
+    if updated_title:
+        emit_request_event(str(req_obj.uuid), "title", {
+            "title": updated_title, "conversation_id": str(conv.uuid),
+        })
     if saved_msg is not None:
         _update_search_vector_for_messages([saved_msg.pk])
 

@@ -1,5 +1,6 @@
 "use client";
 
+import useSandboxProjectsStore from "@/stores/sandbox-projects";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import {
@@ -34,6 +35,7 @@ import {
   getDesktopBridge,
   notifyLocalContainersChanged,
   type CloudSyncStatus,
+  type DesktopUpdateStatus,
   type DetectedIDE,
   type LocalAgentCapabilities,
   type LocalAgentTarget,
@@ -57,6 +59,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import DesktopUpdates from "./desktop-updates";
 import { Input } from "@/components/ui/input";
 
 export type DesktopControlTab = "servers" | "local" | "ssh" | "ports";
@@ -64,6 +67,8 @@ export type DesktopControlTab = "servers" | "local" | "ssh" | "ports";
 interface DesktopControlCenterProps {
   open: boolean;
   initialTab?: DesktopControlTab;
+  updateStatus: DesktopUpdateStatus | null;
+  onUpdateStatus: (status: DesktopUpdateStatus) => void;
   onClose: () => void;
   onStateUpdated?: () => void;
 }
@@ -71,6 +76,8 @@ interface DesktopControlCenterProps {
 export default function DesktopControlCenter({
   open,
   initialTab = "servers",
+  updateStatus,
+  onUpdateStatus,
   onClose,
   onStateUpdated,
 }: DesktopControlCenterProps) {
@@ -399,6 +406,7 @@ export default function DesktopControlCenter({
         currentTarget?.kind === "docker" &&
         currentTarget.containerName === container.containerName
       ) {
+        useSandboxProjectsStore.setState({ currentSandbox: null });
         setActiveLocalAgentTarget(null);
       }
       toaster.create({
@@ -584,7 +592,7 @@ export default function DesktopControlCenter({
 
         <div className="flex min-h-0 flex-1">
           {/* Sidebar tabs */}
-          <aside className="w-52 shrink-0 border-r border-border bg-muted/20 p-2.5">
+          <aside className="flex w-52 shrink-0 flex-col gap-4 overflow-y-auto border-r border-border bg-muted/20 p-2.5">
             <div className="flex flex-col gap-1">
               {navItems.map((item) => (
                 <button
@@ -603,6 +611,9 @@ export default function DesktopControlCenter({
                 </button>
               ))}
             </div>
+            {bridge.updater && (
+              <DesktopUpdates updater={bridge.updater} status={updateStatus} onStatus={onUpdateStatus} />
+            )}
           </aside>
 
           {/* Content */}

@@ -1,4 +1,17 @@
 {
+  "desktopUpdates": {
+    "noticeReady": "Güncelleme hazır",
+    "noticeDownloading": "Güncelleme indiriliyor",
+    "check": "Güncellemeleri denetle",
+    "checking": "Denetleniyor…",
+    "current": "Her şey güncel",
+    "available": "İndiriliyor…",
+    "downloading": "%{{percent}} indirildi",
+    "ready": "Kuruluma hazır",
+    "restart": "Yeniden başlat ve güncelle",
+    "failed": "Güncelleme başarısız. Tekrar deneyin.",
+    "noPending": "Bekleyen güncelleme yok"
+  },
   "common": {
     "cancel": "İptal",
     "save": "Kaydet",

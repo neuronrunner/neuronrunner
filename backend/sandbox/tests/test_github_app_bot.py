@@ -52,6 +52,8 @@ def _sign(body: bytes, secret: str) -> str:
 )
 class GitHubAppBotTests(TestCase):
     def setUp(self):
+        # Repository discovery would otherwise provision a real Docker workspace.
+        self.enterContext(patch("sandbox.repository_views.read_repository", return_value={"github_repository": "acme/app"}))
         cache.clear()
         self.user = User.objects.create_user(username="dev", email="dev@example.com", password="pw")
         self.workspace = Workspace.objects.create(owner=self.user, name="Team", slug="team")

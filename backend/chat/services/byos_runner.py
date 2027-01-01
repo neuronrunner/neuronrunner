@@ -16,6 +16,7 @@ from mcp.catalog import format_tool_name
 from sandbox.services.provider_keys import BYOS_PROVIDERS, credentials_for_request
 
 from .utils import sse_event
+from .harness_title import clean_title
 
 logger = logging.getLogger(__name__)
 
@@ -1781,6 +1782,20 @@ def _ensure_byos_mcp_files(runtime) -> bool:
     return all_ok
 
 
+def _guest_session_title(runtime, binary, sid, cwd):
+    if not sid or binary not in _RESUMABLE_CLI_BINARIES:
+        return ""
+    try:
+        code = Path(__file__).with_name("harness_title.py").read_text(encoding="utf-8")
+        proc = runtime.exec("python3", "-I", "-c", code, binary, sid, cwd, timeout=3)
+        if proc.wait(timeout=3) == 0:
+            raw = proc.stdout.read()
+            return clean_title((raw.decode() if isinstance(raw, bytes) else raw).strip())
+    except Exception:
+        logger.debug("Native session title unavailable", exc_info=True)
+    return ""
+
+
 def stream_byos_cli(
     chat_service,
     phases: list,
@@ -2214,6 +2229,14 @@ def stream_byos_cli(
     chat_service._last_context_tokens = last_step_context_tokens or None
     effective_session_id = captured_session_id or active_resume_id
     effective_cli_binary = captured_cli_binary or _DEFAULT_CLI_BINARIES.get(provider, '')
+    pending_title = getattr(chat_service, "_pending_harness_title", None)
+    if isinstance(pending_title, tuple):
+        chat_service._pending_harness_title = None
+        native = _guest_session_title(runtime, effective_cli_binary, effective_session_id, cwd)
+        try:
+            chat_service._harness_title_thread = chat_service._generate_chat_title(*pending_title, native_title=native)
+        except Exception:
+            logger.warning("Could not start conversation title generation", exc_info=True)
     if effective_session_id and effective_cli_binary in _RESUMABLE_CLI_BINARIES:
         chat_service._byos_session_update = {
             'provider': provider,

@@ -6,6 +6,7 @@ const rootDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 
 const sharedOptions = {
   bundle: true,
+  loader: { ".py": "text" },
   platform: "node",
   target: "node20",
   format: "cjs",

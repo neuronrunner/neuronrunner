@@ -240,7 +240,7 @@ export default function CreateProjectDialog({
         const duplicateExists = store.sandboxes.some(
           project =>
             project.workspace_uuid === workspaceUuid &&
-            (isLocalComputer ? project.runtime_kind === "local" : project.runtime_kind !== "local") &&
+            (isLocalComputer ? project.runtime_kind === "local" && !project.filesystem_path.startsWith("docker://") : project.runtime_kind !== "local") &&
             project.filesystem_path === targetPath,
         );
         if (duplicateExists) {

@@ -97,7 +97,7 @@ export function resolveSafeLocalPath(rawPath?: string | null): string {
   return path.resolve(input);
 }
 
-function isProtectedRoot(target: string): boolean {
+export function isProtectedRoot(target: string): boolean {
   const home = path.resolve(os.homedir());
   let homeReal = home;
   try {

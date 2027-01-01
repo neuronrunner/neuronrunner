@@ -1,5 +1,10 @@
+import type { IProject } from "@/stores/sandbox-projects";
 import type React from "react";
 import type { IconType } from "react-icons";
+
+export type MovableProject = Pick<IProject, "display_name" | "workspace_uuid" | "runtime_kind" | "filesystem_path" | "vm_uuid"> & {
+  uuid?: string;
+};
 
 export interface ExtensionRouteSpec {
   path: string;
@@ -51,6 +56,7 @@ export interface NeuronRunnerFrontendExtension {
   NavigationEffects: React.ComponentType;
   settingsTabs: ExtensionSettingsTabSpec[];
   WorkspaceToolbarLeading: React.ComponentType;
+  MoveProjectDialog?: React.ComponentType<{ project: MovableProject; onClose: () => void }>;
   SidebarMachineSwitcher?: React.ComponentType<SidebarMachineSwitcherProps>;
   getWorkspaceToolbarActions: (helpers: { openDesktopTab?: () => void }) => ExtensionToolbarActionSpec[];
   DesktopTabPanel: React.ComponentType<{ sandboxUuid?: string | null }>;

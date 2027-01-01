@@ -1,3 +1,5 @@
+import { exportProject, importProject } from "../local-workspace/project-transfer";
+import { parseDockerFsUri } from "../local-workspace/local-fs";
 import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
@@ -48,21 +50,9 @@ export interface IPCServices {
   getLoopbackOrigin: () => string;
 }
 
-function resolveAppVersion(): string {
-  if (app.isPackaged) return app.getVersion();
-  try {
-    const pkgPath = path.resolve(__dirname, "..", "..", "package.json");
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version?: string };
-    if (pkg.version) return pkg.version;
-  } catch {
-    // Fallback to Electron app version
-  }
-  return app.getVersion();
-}
-
 export function registerIpcHandlers(services: IPCServices): void {
   ipcMain.handle("nr:app:info", (): DesktopAppInfo => ({
-    version: resolveAppVersion(),
+    version: services.updater.getStatus().currentVersion,
     electronVersion: process.versions.electron || "",
     platform: process.platform,
     arch: process.arch,
@@ -450,6 +440,33 @@ export function registerIpcHandlers(services: IPCServices): void {
   ipcMain.handle("nr:localAgent:flushSync", () => services.cloudSync.flush());
 
   // ─── Local Computer Filesystem, Git & Terminal ─────────────────────────
+  async function requireRunningContainer(name: string) {
+    const result = await services.localRuntime.listContainers();
+    if (!result.ok || !result.containers?.some(c => c.containerName === name && c.state === "running")) {
+      throw new Error("Start the Desktop container first.");
+    }
+  }
+  ipcMain.handle("nr:localFs:exportProject", async (_event, source: string) => {
+    const docker = parseDockerFsUri(source);
+    if (docker) await requireRunningContainer(docker.containerName);
+    const choice = await dialog.showMessageBox({
+      message: "Allow project transfer?",
+      detail: source + "\nThis includes hidden files, Git history and any secrets in this directory.",
+      buttons: ["Cancel", "Allow transfer"], cancelId: 0, defaultId: 0,
+    });
+    return choice.response === 1 ? exportProject(source) : null;
+  });
+  ipcMain.handle("nr:localFs:importProject", async (_event, container: string | null, name: string, archive: Uint8Array) => {
+    if (container) {
+      await requireRunningContainer(container);
+      return importProject(`docker://${container}/workspace`, name, archive);
+    }
+    const result = await dialog.showOpenDialog({
+      title: "Select parent folder for " + name, properties: ["openDirectory", "createDirectory"],
+    });
+    if (result.canceled || !result.filePaths.length) return null;
+    return importProject(result.filePaths[0], name, archive);
+  });
   ipcMain.handle("nr:localFs:getFileHost", () => getFileHost());
   ipcMain.handle("nr:localFs:list", (_event, rootPath?: string | null) =>
     services.localFs.list(rootPath),

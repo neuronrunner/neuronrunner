@@ -49,6 +49,7 @@ export interface ConversationContextResponse {
   last_request_usage: LastRequestUsage | null;
   breakdown: ContextBreakdownItem[];
   sync: ContextSyncStatus;
+  compacted?: boolean;
 }
 
 export type ContextRingTone = "healthy" | "warning" | "critical";
@@ -281,5 +282,24 @@ export function mergeDraftIntoContext(
     breakdown,
     draft_tokens: draftTokens,
     ring_tone: getContextRingTone(remainingPercent),
+  };
+}
+
+
+export function applyLocalUsage(base: ConversationContextResponse, usage: import("./desktop-bridge-types").LocalContextUsage): ConversationContextResponse {
+  const used = usage.usedTokens;
+  const percent = Math.min(100, (used / usage.limit) * 100);
+  return {
+    ...base,
+    model: { ...base.model, context_length: usage.limit },
+    context_limit: usage.limit,
+    used_tokens: used,
+    remaining_tokens: Math.max(0, usage.limit - used),
+    used_percent: percent,
+    remaining_percent: 100 - percent,
+    source: usage.source,
+    compacted: usage.compacted,
+    breakdown: [{ key: "session_overhead", tokens: used, count: 1 }],
+    sync: { ...base.sync, mode: usage.resumed ? "resume" : "fresh" },
   };
 }

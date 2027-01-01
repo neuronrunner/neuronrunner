@@ -112,7 +112,7 @@ export default function OssSidebarMachineSwitcher({
     () =>
       projects.filter(
         (p) =>
-          p.runtime_kind === "local" &&
+          p.runtime_kind === "local" && !p.filesystem_path.startsWith("docker://") &&
           (!workspaceUuid || p.workspace_uuid === workspaceUuid),
       ),
     [projects, workspaceUuid],
@@ -155,6 +155,12 @@ export default function OssSidebarMachineSwitcher({
       ]);
       if (seq !== refreshSeqRef.current) return;
       setLocalStatus(st);
+      const active = getActiveLocalAgentTarget();
+      if (st.dockerAvailable && st.managedContainers && active?.kind === "docker" &&
+          !st.managedContainers.some(c => c.containerName === active.containerName)) {
+        setActiveLocalAgentTarget(null);
+        useSandboxProjectsStore.setState({ currentSandbox: null });
+      }
       setSshCount(sshList.length);
     } catch {
       // Ignore transient IPC errors

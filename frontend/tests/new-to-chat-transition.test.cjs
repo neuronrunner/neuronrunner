@@ -147,6 +147,14 @@ test("ChatWorkspace preserves activeSessionKey and renders user message immediat
   const makeHook = (obj) => Object.assign((sel) => (sel ? sel(obj) : obj), { getState: () => obj, setState: () => {} });
 
   loaded.require = (id) => {
+    if (id === "@/components/chat/message-order") {
+      const file = path.join(srcDir, "components/chat/message-order.ts");
+      const ordering = new Module(file, module);
+      ordering._compile(ts.transpileModule(fs.readFileSync(file, "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+      }).outputText, file);
+      return ordering.exports;
+    }
     if (id === "@/lib/env") return { env: { API_URL: "http://test" } };
     if (id === "@/lib/navigation") return { useParams, usePathname: () => "/new", useRouter: () => ({ push: () => {}, replace: () => {}, back: () => {} }) };
     if (id === "@/lib/utils") return { cn: (...a) => a.filter(Boolean).join(" "), formatModelIdentifier: (m) => m };

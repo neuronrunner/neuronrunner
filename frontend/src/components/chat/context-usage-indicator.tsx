@@ -15,6 +15,7 @@ import { extractModelKey } from "@/lib/reasoning";
 import {
   type ContextBreakdownKey,
   type ConversationContextResponse,
+  applyLocalUsage,
   estimateLocalContextUsage,
   formatCompactTokens,
   formatContextPercent,
@@ -161,6 +162,11 @@ const ContextUsageIndicator: React.FC<ContextUsageIndicatorProps> = ({
   const activeBase = useMemo(() => {
     const serverModelKey = extractModelKey(serverData?.model?.name).toLowerCase();
     const currentModelKey = extractModelKey(currentModel).toLowerCase();
+    const last = messages[messages.length - 1];
+    if (last?.localContext) {
+      return extractModelKey(last.model).toLowerCase() === currentModelKey
+        ? applyLocalUsage(localFallback, last.localContext) : localFallback;
+    }
     const modelMatches =
       !currentModelKey || !serverModelKey || serverModelKey === currentModelKey;
     if (
@@ -171,7 +177,7 @@ const ContextUsageIndicator: React.FC<ContextUsageIndicatorProps> = ({
       return serverData;
     }
     return localFallback;
-  }, [serverData, conversationId, currentModel, localFallback]);
+  }, [serverData, conversationId, currentModel, localFallback, messages]);
 
   const snapshot = useMemo(
     () => mergeDraftIntoContext(activeBase, draftMessage, stagedFiles),
@@ -217,6 +223,7 @@ const ContextUsageIndicator: React.FC<ContextUsageIndicatorProps> = ({
   });
 
   const syncLabel = useMemo(() => {
+    if (snapshot.compacted) return t("composer.context.compacted");
     if (!snapshot.model.is_byos) return null;
     if (snapshot.sync.mode === "resume") {
       return t("composer.context.syncResume");
@@ -225,7 +232,7 @@ const ContextUsageIndicator: React.FC<ContextUsageIndicatorProps> = ({
       return t("composer.context.syncDelta", { count: snapshot.sync.delta_turns });
     }
     return t("composer.context.syncFresh");
-  }, [snapshot.model.is_byos, snapshot.sync.mode, snapshot.sync.delta_turns, t]);
+  }, [snapshot.compacted, snapshot.model.is_byos, snapshot.sync.mode, snapshot.sync.delta_turns, t]);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -399,7 +406,7 @@ const ContextUsageIndicator: React.FC<ContextUsageIndicatorProps> = ({
           </div>
 
           {/* Footer metadata: cache + cross-agent sync status */}
-          {(syncLabel || (snapshot.last_request_usage?.cached_input_tokens || 0) > 0 || snapshot.source === "estimated") && (
+          {(syncLabel || activeBase.breakdown.some(item => item.key === "session_overhead" && item.tokens > 0) || (snapshot.last_request_usage?.cached_input_tokens || 0) > 0 || snapshot.source === "estimated") && (
             <div className="border-t border-border/60 pt-2 flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-muted-foreground">
               <div className="flex items-center gap-1.5 flex-wrap">
                 {syncLabel && (

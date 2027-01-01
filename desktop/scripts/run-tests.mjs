@@ -22,6 +22,7 @@ for (const file of testFiles) {
     entryPoints: [path.join(testsDir, file)],
     outfile,
     bundle: true,
+    loader: { ".py": "text" },
     platform: "node",
     target: "node20",
     format: "cjs",

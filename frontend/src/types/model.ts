@@ -25,6 +25,7 @@ export interface Model {
   is_byok?: boolean;
   is_byos?: boolean;
   provider_name?: string;
+  external_model_id?: string | null;
   is_reasoning?: boolean;
   reasoning_mode?: ReasoningMode;
   reasoning_tiers?: ReasoningTier[];

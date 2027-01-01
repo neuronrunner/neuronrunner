@@ -847,7 +847,9 @@ class BYOSTitleTests(TransactionTestCase):
             mock_openai.return_value.chat.completions.create.return_value.choices = [
                 SimpleNamespace(message=SimpleNamespace(content='Elon Musk Güncel Haberler'))
             ]
-            thread = svc._start_title_generation()
+            # BYOS defers to the guest's native title; without one, the auxiliary model runs.
+            self.assertIsNone(svc._start_title_generation())
+            thread = svc._generate_chat_title(*svc._pending_harness_title)
             self.assertIsNotNone(thread)
             thread.join(3)
 

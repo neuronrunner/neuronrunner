@@ -275,7 +275,18 @@ export interface LocalAgentCapabilities {
   activeRunIds: string[];
 }
 
+export interface LocalContextUsage {
+  usedTokens: number;
+  limit: number;
+  source: "provider_usage" | "estimated";
+  resumed: boolean;
+  compacted: boolean;
+}
+
 export interface StartLocalAgentRunInput {
+  history?: { messages: Array<{ role: "user" | "assistant"; content: string }>; compacted: boolean };
+  contextLimit?: number;
+  systemPrompt?: string;
   conversationId?: string;
   requestId?: string;
   userMessageId?: string;
@@ -286,6 +297,7 @@ export interface StartLocalAgentRunInput {
   provider?: LocalAgentProvider;
   modelName?: string;
   target: LocalAgentTarget;
+  reasoningEffort?: string;
   resumeSessionId?: string;
 }
 
@@ -531,6 +543,8 @@ export interface DesktopBridgeAPI {
   };
 
   localFs: {
+    exportProject: (source: string) => Promise<Uint8Array | null>;
+    importProject: (container: string | null, name: string, archive: Uint8Array) => Promise<string | null>;
     getFileHost?: () => Promise<{ homeDirectory: string; deviceId: string }>;
     list: (rootPath?: string | null) => Promise<LocalFsListResult>;
     read: (filePath: string) => Promise<LocalFsReadResult>;
