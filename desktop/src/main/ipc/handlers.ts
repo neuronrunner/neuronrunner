@@ -426,6 +426,11 @@ export function registerIpcHandlers(services: IPCServices): void {
   ipcMain.handle("nr:localAgent:getCapabilities", (_event, target?: LocalAgentTarget | null) =>
     services.localAgent.getCapabilities(target),
   );
+  ipcMain.handle(
+    "nr:localAgent:getQuota",
+    (_event, provider: string, target?: LocalAgentTarget | null, options?: { forceRefresh?: boolean }) =>
+      services.localAgent.getQuota(provider, target, options),
+  );
   ipcMain.handle("nr:localAgent:startRun", (_event, input: StartLocalAgentRunInput) => {
     return services.localAgent.startRun(input);
   });

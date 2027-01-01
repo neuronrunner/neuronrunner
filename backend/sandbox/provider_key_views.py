@@ -68,6 +68,72 @@ def _get_running_vm_runtime(workspace):
         return None
 
 
+def _get_existing_live_vm_runtime(workspace, request=None):
+    """Return ``(runtime, owned_handle, runtime_scope)`` for an ALREADY running VM/container.
+
+    Never cold-starts a stopped VM and checks ``registry.runtime.is_runtime_active`` before
+    connecting to a remote runtime so suspended Sprites VMs are never woken unbilled.
+    """
+    from core.extensions import registry as ext_registry
+    from sandbox.models import Sandbox
+    from sandbox.services.runtime_provider import connect_runtime
+    from sandbox.services.sandbox_session import _session_key, get_sandbox_manager, selected_runtime
+
+    def _is_active(object_id: str | None) -> bool:
+        if not object_id:
+            return False
+        hook = ext_registry.runtime.is_runtime_active
+        return True if hook is None else bool(hook(object_id))
+
+    try:
+        headers = getattr(request, 'headers', None)
+        vm_header = str(
+            (headers.get('X-VM-ID') if headers is not None else '')
+            or (getattr(request, 'META', {}).get('HTTP_X_VM_ID') if request is not None else '')
+            or ''
+        ).strip()
+        runtime_name = selected_runtime()
+        projects = list(Sandbox.objects.filter(workspace=workspace).order_by('-updated_at')[:10])
+        if not projects:
+            return None, False, runtime_name or vm_header or 'default'
+
+        # Prefer the sandbox linked to the caller's selected VM (when provided via X-VM-ID).
+        if vm_header and ext_registry.runtime.get_project_runtime_uuid is not None:
+            matched = [
+                p for p in projects
+                if ext_registry.runtime.get_project_runtime_uuid(p) == vm_header
+            ]
+            if matched:
+                projects = matched + [p for p in projects if p not in matched]
+
+        manager = get_sandbox_manager()
+        for project in projects:
+            if runtime_name:
+                session_key = f"named:{project.workspace_id}:{runtime_name}"
+                cached = manager._get_cached_live_sandbox(project, session_key)
+                if cached is not None:
+                    return cached, False, f"named:{runtime_name}"
+            cached = manager._get_cached_live_sandbox(project, _session_key(project))
+            if cached is not None:
+                return cached, False, project.sandbox_object_id or vm_header or 'default'
+
+        for project in projects:
+            object_id = getattr(project, 'sandbox_object_id', '') or ''
+            if not object_id or not _is_active(object_id):
+                continue
+            try:
+                candidate = connect_runtime(object_id, start=False)
+                if candidate is not None and candidate.poll() is None:
+                    return candidate, True, object_id
+                if candidate is not None and hasattr(candidate, 'close'):
+                    candidate.close()
+            except Exception:
+                continue
+    except Exception:
+        return None, False, 'default'
+    return None, False, 'default'
+
+
 def sync_byos_models_for_provider(workspace, provider_key, user, status_out=None, *, runtime=None):
     """Sync BYOS Model records from the VM CLI or built-in CLI roster (no backend HTTP calls)."""
     from sandbox.services.byos_models import fetch_live_byos_models_with_status
@@ -506,6 +572,44 @@ class WorkspaceProviderRefreshModelsView(APIView):
             'warning': sync_status.get('warning'),
             'models': [{'name': m.name, 'display_name': m.display_name} for m in models],
         })
+
+
+class WorkspaceProviderUsageView(APIView):
+    """Return live subscription quota usage for a connected BYOS CLI harness on the active VM."""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, workspace_uuid):
+        from sandbox.services.byos_usage import fetch_vm_byos_usage
+
+        membership = get_object_or_404(
+            WorkspaceMembership.objects.select_related('workspace'),
+            workspace_id=workspace_uuid,
+            user=request.user,
+        )
+        workspace = membership.workspace
+        provider = str(request.query_params.get('provider') or '').strip()
+        if provider not in BYOS_PROVIDERS:
+            return Response({'error': 'Invalid BYOS subscription provider.'}, status=400)
+
+        force_refresh = str(request.query_params.get('refresh') or '').lower() in ('1', 'true', 'yes')
+        runtime, owned_handle, runtime_scope = _get_existing_live_vm_runtime(workspace, request=request)
+        try:
+            payload = fetch_vm_byos_usage(
+                provider,
+                runtime=runtime,
+                workspace_id=str(workspace.pk),
+                runtime_scope=runtime_scope,
+                force_refresh=force_refresh,
+            )
+        finally:
+            if owned_handle and runtime is not None and hasattr(runtime, 'close'):
+                try:
+                    runtime.close()
+                except Exception:
+                    pass
+        response = Response(payload)
+        response['Cache-Control'] = 'no-store'
+        return response
 
 
 class WorkspaceLLMSetupView(APIView):

@@ -15,6 +15,7 @@ from .provider_key_views import (
     WorkspaceProviderKeysView,
     WorkspaceProviderRefreshModelsView,
     WorkspaceProviderRemoteModelsView,
+    WorkspaceProviderUsageView,
     WorkspaceProviderVMLoginPrepareView,
 )
 from .runtime_views import WorkspaceRuntimeDetailView, WorkspaceRuntimesView
@@ -114,6 +115,7 @@ urlpatterns = [
     path("workspaces/<uuid:workspace_uuid>/provider-keys/vm-login/", WorkspaceProviderVMLoginPrepareView.as_view(), name="workspace-provider-keys-vm-login"),
     path("workspaces/<uuid:workspace_uuid>/provider-keys/refresh-models/", WorkspaceProviderRefreshModelsView.as_view(), name="workspace-provider-keys-refresh-models"),
     path("workspaces/<uuid:workspace_uuid>/provider-keys/remote-models/", WorkspaceProviderRemoteModelsView.as_view(), name="workspace-provider-keys-remote-models"),
+    path("workspaces/<uuid:workspace_uuid>/provider-keys/usage/", WorkspaceProviderUsageView.as_view(), name="workspace-provider-keys-usage"),
     path("workspaces/<uuid:workspace_uuid>/llm-setup/", WorkspaceLLMSetupView.as_view(), name="workspace-llm-setup"),
     path("workspaces/<uuid:workspace_uuid>/vm-secrets/", WorkspaceVMSecretsView.as_view(), name="workspace-vm-secrets"),
     path("workspaces/<uuid:workspace_uuid>/vm-secrets/bulk-import/", WorkspaceVMSecretBulkImportView.as_view(), name="workspace-vm-secrets-bulk-import"),
