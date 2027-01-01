@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { useTranslation } from "react-i18next";
+import React, { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import {
   LuBox,
   LuCheck,
@@ -18,8 +18,18 @@ import {
   LuSquare,
   LuTerminal,
   LuTrash2,
+  LuTriangleAlert,
 } from "react-icons/lu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { toaster } from "@/components/ui/toaster";
 import { cn } from "@/lib/utils";
 import useWorkspacesStore from "@/stores/workspaces";
@@ -83,8 +93,12 @@ export default function OssSidebarMachineSwitcher({
   const [sshCount, setSshCount] = useState(0);
   const [localLoading, setLocalLoading] = useState(false);
   const [localBusyName, setLocalBusyName] = useState<string | null>(null);
+  const [containerToDelete, setContainerToDelete] = useState<LocalDockerContainer | null>(null);
+  const [containerDeleteConfirmText, setContainerDeleteConfirmText] = useState("");
+  const [isDeletingContainer, setIsDeletingContainer] = useState(false);
   const [renamingContainer, setRenamingContainer] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const refreshSeqRef = useRef(0);
   const [activeLocalTarget, setLocalTargetState] = useState<LocalAgentTarget | null>(() =>
     getActiveLocalAgentTarget(),
   );
@@ -114,20 +128,40 @@ export default function OssSidebarMachineSwitcher({
     if (workspaceUuid) void fetch(workspaceUuid);
   }, [workspaceUuid, fetch]);
 
+  const isContainerDeleteConfirmed = useMemo(() => {
+    if (!containerToDelete) return false;
+    const trimmed = containerDeleteConfirmText.trim();
+    return (
+      trimmed.toLowerCase() === "delete" ||
+      trimmed === containerToDelete.name ||
+      trimmed === containerToDelete.containerName
+    );
+  }, [containerDeleteConfirmText, containerToDelete]);
+
+  const applyManagedContainers = useCallback((containers?: LocalDockerContainer[]) => {
+    if (!Array.isArray(containers)) return;
+    refreshSeqRef.current += 1;
+    setLocalStatus((prev) => (prev ? { ...prev, managedContainers: containers } : prev));
+  }, []);
+
   const refreshDesktopState = useCallback(async () => {
     if (!desktopBridge) return;
+    const seq = ++refreshSeqRef.current;
     setLocalLoading(true);
     try {
       const [st, sshList] = await Promise.all([
         desktopBridge.localRuntime.getStatus(),
         desktopBridge.ssh.list().catch(() => []),
       ]);
+      if (seq !== refreshSeqRef.current) return;
       setLocalStatus(st);
       setSshCount(sshList.length);
     } catch {
       // Ignore transient IPC errors
     } finally {
-      setLocalLoading(false);
+      if (seq === refreshSeqRef.current) {
+        setLocalLoading(false);
+      }
     }
   }, [desktopBridge]);
 
@@ -249,7 +283,7 @@ export default function OssSidebarMachineSwitcher({
 
   const handleLocalContainerAction = async (
     container: LocalDockerContainer,
-    action: "start" | "stop" | "remove",
+    action: "start" | "stop",
     e?: React.MouseEvent,
   ) => {
     if (e) e.stopPropagation();
@@ -259,9 +293,7 @@ export default function OssSidebarMachineSwitcher({
       const res =
         action === "start"
           ? await desktopBridge.localRuntime.startContainer(container.containerName)
-          : action === "stop"
-            ? await desktopBridge.localRuntime.stopContainer(container.containerName)
-            : await desktopBridge.localRuntime.removeContainer(container.containerName);
+          : await desktopBridge.localRuntime.stopContainer(container.containerName);
       if (!res.ok) {
         toaster.create({
           title: `Failed to ${action} container`,
@@ -270,8 +302,9 @@ export default function OssSidebarMachineSwitcher({
         });
         return;
       }
+      applyManagedContainers(res.containers);
       if (
-        (action === "stop" || action === "remove") &&
+        action === "stop" &&
         activeLocalTarget?.kind === "docker" &&
         activeLocalTarget.containerName === container.containerName
       ) {
@@ -280,8 +313,50 @@ export default function OssSidebarMachineSwitcher({
         resetChatForMachineSwitch({ pathname, push: router.push, chatMode: "chat" });
       }
       notifyLocalContainersChanged();
-      await refreshDesktopState();
     } finally {
+      setLocalBusyName(null);
+    }
+  };
+
+  const handleConfirmDeleteLocalContainer = async () => {
+    if (!desktopBridge || !containerToDelete || !isContainerDeleteConfirmed || isDeletingContainer) {
+      return;
+    }
+    const container = containerToDelete;
+    setIsDeletingContainer(true);
+    setLocalBusyName(container.containerName);
+    try {
+      const res = await desktopBridge.localRuntime.removeContainer(container.containerName);
+      if (!res.ok) {
+        toaster.create({
+          title: t("vm.localDocker.actionErrorTitle", { defaultValue: "Local Docker action failed" }),
+          description: res.error || "Docker operation failed.",
+          type: "error",
+        });
+        return;
+      }
+      applyManagedContainers(res.containers);
+      if (
+        activeLocalTarget?.kind === "docker" &&
+        activeLocalTarget.containerName === container.containerName
+      ) {
+        setActiveLocalAgentTarget(null);
+        useSandboxProjectsStore.setState({ currentSandbox: null });
+        resetChatForMachineSwitch({ pathname, push: router.push, chatMode: "chat" });
+      }
+      toaster.create({
+        title: t("vm.localDocker.removedTitle", { defaultValue: "Local container removed" }),
+        description: t("vm.localDocker.removedDesc", {
+          name: container.name,
+          defaultValue: `${container.name} has been permanently deleted.`,
+        }),
+        type: "info",
+      });
+      setContainerToDelete(null);
+      setContainerDeleteConfirmText("");
+      notifyLocalContainersChanged();
+    } finally {
+      setIsDeletingContainer(false);
       setLocalBusyName(null);
     }
   };
@@ -300,6 +375,7 @@ export default function OssSidebarMachineSwitcher({
         });
         return;
       }
+      applyManagedContainers(res.containers);
       if (
         activeLocalTarget?.kind === "docker" &&
         activeLocalTarget.containerName === container.containerName &&
@@ -754,8 +830,15 @@ export default function OssSidebarMachineSwitcher({
                           {c.managed && (
                             <button
                               type="button"
-                              onClick={(e) => void handleLocalContainerAction(c, "remove", e)}
-                              className="rounded p-1 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                              disabled={isBusy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpen(false);
+                                setContainerDeleteConfirmText("");
+                                setContainerToDelete(c);
+                              }}
+                              title={t("vm.localDocker.removeButton", { defaultValue: "Remove" })}
+                              className="rounded p-1 text-muted-foreground hover:bg-destructive/15 hover:text-destructive disabled:opacity-50"
                             >
                               <LuTrash2 className="h-3 w-3" />
                             </button>
@@ -792,6 +875,116 @@ export default function OssSidebarMachineSwitcher({
           <LuPlus className="h-3.5 w-3.5" />
         </button>
       )}
+
+      {/* Delete Local Docker Container Confirmation Dialog */}
+      <Dialog
+        open={Boolean(containerToDelete)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !isDeletingContainer) {
+            setContainerToDelete(null);
+            setContainerDeleteConfirmText("");
+          }
+        }}
+      >
+        <DialogContent className="max-w-md rounded-2xl border border-border bg-card p-6 shadow-2xl">
+          <DialogHeader className="flex flex-col gap-1 text-left">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
+                <LuTriangleAlert className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <DialogTitle className="text-sm font-semibold text-foreground">
+                  {t("vm.localDocker.deleteDialogTitle", {
+                    name: containerToDelete?.name,
+                    defaultValue: `Delete ${containerToDelete?.name || ""}?`,
+                  })}
+                </DialogTitle>
+                <p className="truncate font-mono text-[11px] text-muted-foreground">
+                  {t("vm.localDocker.deleteDialogSubtitle", {
+                    containerName: containerToDelete?.containerName,
+                    defaultValue: `${containerToDelete?.containerName || ""} · Local Docker Container`,
+                  })}
+                </p>
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="space-y-3.5 py-1 text-xs">
+            <p className="leading-relaxed text-muted-foreground">
+              {t("vm.localDocker.deleteDialogWarning", {
+                defaultValue:
+                  "This action cannot be undone. Deleting this container will stop its running processes and permanently remove its container filesystem and any unpushed files inside /workspace (host-mounted folders remain untouched).",
+              })}
+            </p>
+
+            <div className="space-y-2 pt-0.5">
+              <label
+                htmlFor="oss-sidebar-docker-delete-confirmation"
+                className="block text-[11px] leading-relaxed text-muted-foreground"
+              >
+                <Trans
+                  i18nKey="vm.localDocker.confirmLabel"
+                  ns="workspace"
+                  values={{ name: containerToDelete?.name || "" }}
+                  defaults="To confirm, type <name>{{name}}</name> below:"
+                  components={{
+                    name: (
+                      <span className="font-mono font-semibold text-foreground select-all bg-muted px-1.5 py-0.5 rounded border border-border/70" />
+                    ),
+                  }}
+                />
+              </label>
+              <Input
+                id="oss-sidebar-docker-delete-confirmation"
+                value={containerDeleteConfirmText}
+                onChange={(e) => setContainerDeleteConfirmText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && isContainerDeleteConfirmed && !isDeletingContainer) {
+                    e.preventDefault();
+                    void handleConfirmDeleteLocalContainer();
+                  }
+                }}
+                placeholder={containerToDelete?.name}
+                className="h-9 font-mono text-xs border-border bg-background focus-visible:ring-destructive/30 focus-visible:border-destructive"
+                autoFocus
+                autoComplete="off"
+                spellCheck={false}
+                disabled={isDeletingContainer}
+              />
+            </div>
+          </div>
+
+          <DialogFooter className="mt-2 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end sm:gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setContainerToDelete(null);
+                setContainerDeleteConfirmText("");
+              }}
+              disabled={isDeletingContainer}
+              className="w-full sm:w-auto text-xs"
+            >
+              {t("common.cancel", { defaultValue: "Cancel" })}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              onClick={() => void handleConfirmDeleteLocalContainer()}
+              disabled={!isContainerDeleteConfirmed || isDeletingContainer}
+              loading={isDeletingContainer}
+              className="w-full sm:w-auto text-xs gap-1.5 font-medium"
+            >
+              <LuTrash2 className="h-3.5 w-3.5" />
+              {isDeletingContainer
+                ? t("vm.localDocker.deletingContainer", { defaultValue: "Deleting…" })
+                : t("vm.localDocker.deleteContainerButton", { defaultValue: "Delete Container" })}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

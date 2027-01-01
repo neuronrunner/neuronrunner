@@ -138,6 +138,8 @@ function loadTsModule(filename) {
 
   let source = fs.readFileSync(resolved, "utf8");
   source = source.replace(/import\.meta\.env/g, "process.env");
+  // Browser workers refer to their module URL. This loader compiles to CommonJS.
+  source = source.replace(/import\.meta\.url/g, () => JSON.stringify(require("node:url").pathToFileURL(resolved).href));
   const { outputText } = ts.transpileModule(source, {
     fileName: resolved,
     compilerOptions: {
@@ -192,9 +194,8 @@ const pages = [
   {
     route: "/",
     entry: path.join(srcDir, "components/landing-page.tsx"),
-    title: "Neuron Runner — Open-Source AI Agent Workspace with Docker Sandboxes",
-    description:
-      "Self-hosted AI development workspace with isolated Docker containers, interactive browser terminal, Monaco editor, Git/GitHub PR studio, BYOK, and MCP support.",
+    title: require("../src/locales/en/landing.json").seo.landing.title,
+    description: require("../src/locales/en/landing.json").seo.landing.description,
     outFiles: [path.join(distDir, "index.html")],
   },
   {
@@ -207,6 +208,13 @@ const pages = [
       path.join(distDir, "integrations.html"),
       path.join(distDir, "integrations", "index.html"),
     ],
+  },
+  {
+    route: "/changelog",
+    entry: path.join(srcDir, "app/changelog/page.tsx"),
+    title: "Changelog — Neuron Runner",
+    description: "New features and fixes in Neuron Runner and Neuron Runner Desktop.",
+    outFiles: [path.join(distDir, "changelog.html"), path.join(distDir, "changelog", "index.html")],
   },
   {
     route: "/download",
@@ -224,7 +232,7 @@ const pages = [
     entry: path.join(srcDir, "app/docs/client.tsx"),
     title: "Documentation — Neuron Runner",
     description:
-      "Guides for installing, configuring and extending NeuronRunner, the open-source self-hosted AI coding workspace.",
+      "Run Claude Code, Codex, OpenCode, and Antigravity in Local Docker, Local Folders, Cloud VMs, SSH servers, or self-hosted deployments.",
     outFiles: [
       path.join(distDir, "docs.html"),
       path.join(distDir, "docs", "index.html"),

@@ -39,6 +39,9 @@
       "manageApiKeys": "Manage API keys",
       "oauthConnectBadge": "Connect in sandbox",
       "reconnect": "Reconnect in sandbox",
+      "searchPlaceholder": "Search agents...",
+      "clearSearch": "Clear search",
+      "noMatchingAgents": "No matching agents",
       "agents": {
         "neuron": {
           "name": "Neuron Agent",
@@ -124,8 +127,8 @@
   },
   "seo": {
     "landing": {
-      "title": "Neuron Runner — Cloud AI Agents with Isolated Linux sandbox & Live VNC",
-      "description": "Every project gets an isolated Linux sandbox, live VNC desktop, browser, and terminal. Delegate a task — your agent writes, runs, and ships code in the cloud without touching your machine."
+      "title": "Neuron Runner — Give your AI agent a computer. Locally or in the cloud.",
+      "description": "Run your agent in a local Docker container or on a remote cloud VM. Follow its work live from anywhere."
     },
     "pricing": {
       "title": "Pricing & Compute Plans",
@@ -133,11 +136,48 @@
       "description": "Per-second cloud sandbox compute and subscription plans for autonomous AI agents: Free ($10 starter credit), Pro ($20), Max ($50) and Team ($200), with dedicated Linux VMs, BYOS and BYOK at 0% markup."
     }
   },
+  "changelog": "Changelog",
+  "tour": {
+    "prompt": "Prompt",
+    "play": "Play demo",
+    "pause": "Pause demo",
+    "cloudAction": "Launch in cloud",
+    "localAction": "Download Desktop",
+    "subscriptions": "Use your existing subscription",
+    "sleepHint": "See what happens when your laptop goes to sleep.",
+    "awake": "Laptop awake",
+    "asleep": "Laptop asleep",
+    "localRun": "Running locally",
+    "localSleep": "Paused during sleep",
+    "localBody": "Run your agent in a container on your computer. Use your own CPU and memory with no cloud compute charges.",
+    "cloudRun": "Running in the cloud",
+    "cloudSleep": "Still running in the cloud",
+    "cloudBody": "Run builds and tests on a dedicated remote machine. Your agent keeps working even when your laptop sleeps.",
+    "sshLink": "Already have a server? Connect via SSH",
+    "close": "Close your laptop.",
+    "continue": "Keep building.",
+    "mobile": "Follow your cloud agent from your phone. Check test results and review the pull request when it’s ready.",
+    "stack": "Works with your stack.",
+    "integrations": "Explore integrations",
+    "open": "Open source. Yours to inspect.",
+    "inspect": "Read the code, check how agents run and host Neuron Runner on your own infrastructure.",
+    "costQ": "What does local execution cost?",
+    "costA": "Local runs use your own hardware. There’s no cloud compute fee, but your model subscription or API usage may still cost money.",
+    "keysQ": "Can I use my own API keys?",
+    "keysA": "Yes. Connect a supported subscription or bring an API key from your model provider.",
+    "folderQ": "Can I run without Docker?",
+    "folderA": "Yes. Open a local project folder in Desktop. On Linux, folder mode uses bubblewrap for isolation.",
+    "sshQ": "Can I use my own server?",
+    "sshA": "Yes. Add your server over SSH in Desktop and choose it as your workspace.",
+    "hostQ": "Can I self-host Neuron Runner?",
+    "hostA": "Yes. Deploy the backend and web app on your infrastructure using the instructions in the GitHub repository.",
+    "final": "Give your agent its first task."
+  },
   "hero": {
     "badge": "Open-source cloud agents · Dedicated Linux sandbox & Live VNC",
-    "titleLine1": "Your agent works in the cloud.",
-    "titleLine2": "With its own computer.",
-    "subtitle": "Every project gets an isolated Linux sandbox, live VNC desktop, browser, and terminal. Delegate a task — your agent writes, runs, and ships code in the cloud without touching your machine.",
+    "titleLine1": "Give your AI agent a computer.",
+    "titleLine2": "Locally or in the cloud.",
+    "subtitle": "Run your agent in a local Docker container or on a remote cloud VM. Follow its work live from anywhere.",
     "launchCta": "Launch an agent",
     "signInCta": "Sign in",
     "chipsAriaLabel": "Supported workflows",
@@ -364,8 +404,8 @@
     }
   },
   "cta": {
-    "title": "Spin up your cloud agent in seconds.",
-    "description": "Connect a repository, pick a frontier model, and let your agent build, test, and ship from its own cloud machine.",
+    "title": "Where will your agent run?",
+    "description": "Choose local Docker to avoid cloud compute costs, or use a cloud VM to keep working when your laptop is off.",
     "launchButton": "Launch your cloud agent",
     "pricingButton": "View detailed pricing",
     "discordButton": "Questions? Chat directly with the founder on Discord"

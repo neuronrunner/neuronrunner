@@ -1,5 +1,6 @@
 """Workspace Git operations and GitHub pull request reads."""
 from authentication.github_connection import get_github_connection
+import json
 import logging
 import os
 import re
@@ -76,7 +77,8 @@ def _db_environment_status(workspace, req_path: str, user) -> dict | None:
     default_branch = (env.default_branch or "main").strip() or "main"
     gh_repo = (env.repo_full_name or "").strip() or None
     branches: list[dict] = []
-    if gh_repo and "/" in gh_repo:
+    history: list[dict] = []
+    if gh_repo and ".." not in gh_repo and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", gh_repo):
         headers = {"Accept": "application/vnd.github+json"}
         token = _get_user_github_token(user) if user else None
         if token:
@@ -96,6 +98,32 @@ def _db_environment_status(workspace, req_path: str, user) -> dict | None:
                         branches.append({"name": name, "remote": name != default_branch})
         except (requests.RequestException, ValueError, TypeError):
             pass
+        try:
+            commits_resp = requests.get(
+                f"https://api.github.com/repos/{gh_repo}/commits",
+                headers=headers,
+                params={"sha": default_branch, "per_page": 20},
+                timeout=6,
+                allow_redirects=False,
+            )
+            if commits_resp.status_code == 200:
+                for item in commits_resp.json():
+                    sha = (item.get("sha") or "").strip()
+                    commit_obj = item.get("commit") or {}
+                    msg = str(commit_obj.get("message") or "").splitlines()[0].strip() if commit_obj.get("message") else ""
+                    author_obj = commit_obj.get("author") or {}
+                    parents = [p.get("sha") for p in (item.get("parents") or []) if isinstance(p, dict) and p.get("sha")]
+                    if sha:
+                        history.append({
+                            "hash": sha,
+                            "parents": parents,
+                            "refs": [default_branch] if not history else [],
+                            "subject": msg,
+                            "author": str(author_obj.get("name") or (item.get("author") or {}).get("login") or ""),
+                            "date": str(author_obj.get("date") or ""),
+                        })
+        except (requests.RequestException, ValueError, TypeError):
+            pass
     if not any(b["name"] == default_branch for b in branches):
         branches.insert(0, {"name": default_branch, "remote": False})
     return {
@@ -105,15 +133,16 @@ def _db_environment_status(workspace, req_path: str, user) -> dict | None:
         "remote_url": (env.repo_url or "").strip() or None,
         "branch": default_branch,
         "branches": branches,
-        "head_commit": "",
-        "upstream": None,
+        "head_commit": history[0]["hash"] if history else "",
+        "upstream": f"origin/{default_branch}" if history else None,
         "ahead": 0,
         "behind": 0,
+        "offline": True,
         "files": [],
-        "history": [],
+        "history": history,
         "history_has_next": False,
         "history_next_offset": None,
-        "total_commits": 0,
+        "total_commits": len(history),
     }
 
 
@@ -146,7 +175,19 @@ class RepositoryReadView(APIView):
                     return Response(fallback)
             return _no_vm_response()
         try:
-            payload = read_repository(project, self.operation, req_path, request.query_params.get("file", ""), data={"mode": request.query_params.get("mode", "all"), "offset": request.query_params.get("offset", "0"), "head": request.query_params.get("head", "")})
+            payload = read_repository(
+                project,
+                self.operation,
+                req_path,
+                request.query_params.get("file", ""),
+                data={
+                    "mode": request.query_params.get("mode", "all"),
+                    "offset": request.query_params.get("offset", "0"),
+                    "head": request.query_params.get("head", ""),
+                    "hash": request.query_params.get("hash", ""),
+                    "file": request.query_params.get("file", ""),
+                },
+            )
             if self.operation == "list" and isinstance(payload, dict):
                 live = list(payload.get("repositories") or [])
                 seen = {item.get("path") for item in live if isinstance(item, dict)}
@@ -181,15 +222,27 @@ class RepositoryHistoryView(RepositoryReadView):
     operation = "history"
 
 
+class RepositoryCommitDetailsView(RepositoryReadView):
+    operation = "commit_details"
+
+
+class RepositoryStashListView(RepositoryReadView):
+    operation = "stash_list"
+
+
+class RepositoryBlameView(RepositoryReadView):
+    operation = "blame"
+
+
 def _requested_account(request):
     data = request.data if isinstance(getattr(request, "data", None), dict) else {}
     return request.query_params.get("account") or data.get("account")
 
 
-def _get_user_github_token(user, account=None):
+def _get_user_github_token(user, account=None, allow_server_fallback: bool = True):
     connection = get_github_connection(user, account)
     token = (connection.extra_data or {}).get("access_token") if connection else None
-    if not token:
+    if not token and allow_server_fallback:
         token = getattr(settings, "GITHUB_TOKEN", None) or os.getenv("GITHUB_TOKEN")
     return token
 
@@ -433,12 +486,29 @@ class RepositoryWriteView(APIView):
         if not _has_running_vm(project):
             return _no_vm_response()
         fetch_flag = request.data.get("fetch") is True
-        data = {"message": request.data.get("message"), "branch": request.data.get("branch"), "create": request.data.get("create") is True,
-                "files": request.data.get("files"), "all": request.data.get("all") is True, "staged_only": request.data.get("staged_only") is True,
-                "author": request.user.get_full_name() or request.user.username, "email": request.user.email}
+        data = {
+            "message": request.data.get("message"),
+            "branch": request.data.get("branch"),
+            "create": request.data.get("create") is True,
+            "files": request.data.get("files"),
+            "all": request.data.get("all") is True,
+            "staged_only": request.data.get("staged_only") is True,
+            "amend": request.data.get("amend") is True,
+            "publish": request.data.get("publish") is True,
+            "force": request.data.get("force") is True,
+            "file": request.data.get("file"),
+            "patch": request.data.get("patch"),
+            "mode": request.data.get("mode"),
+            "ref": request.data.get("ref"),
+            "pop": request.data.get("pop") is True,
+            "include_untracked": request.data.get("include_untracked") is True,
+            "strategy": request.data.get("strategy"),
+            "author": request.user.get_full_name() or request.user.username,
+            "email": request.user.email,
+        }
         if fetch_flag:
             data["fetch"] = True
-        if self.operation == "push" or fetch_flag:
+        if self.operation in {"push", "pull", "fetch"} or fetch_flag:
             token = _get_user_github_token(request.user, _requested_account(request))
             if token:
                 data["token"] = token
@@ -688,6 +758,14 @@ class RepositoryPushView(RepositoryWriteView):
     operation = "push"
 
 
+class RepositoryPullView(RepositoryWriteView):
+    operation = "pull"
+
+
+class RepositoryFetchView(RepositoryWriteView):
+    operation = "fetch"
+
+
 class RepositoryStageView(RepositoryWriteView):
     operation = "stage"
 
@@ -696,25 +774,232 @@ class RepositoryUnstageView(RepositoryWriteView):
     operation = "unstage"
 
 
+class RepositoryDiscardView(RepositoryWriteView):
+    operation = "discard"
+
+
+class RepositoryUndoCommitView(RepositoryWriteView):
+    operation = "undo_commit"
+
+
+class RepositoryHunkView(RepositoryWriteView):
+    operation = "hunk"
+
+
+class RepositoryStashPushView(RepositoryWriteView):
+    operation = "stash_push"
+
+
+class RepositoryStashApplyView(RepositoryWriteView):
+    operation = "stash_apply"
+
+
+class RepositoryStashDropView(RepositoryWriteView):
+    operation = "stash_drop"
+
+
+class RepositoryConflictResolveView(RepositoryWriteView):
+    operation = "conflict_resolve"
+
+
+class RepositoryBranchDeleteView(RepositoryWriteView):
+    operation = "branch_delete"
+
+
+class RepositoryBranchMergeView(RepositoryWriteView):
+    operation = "branch_merge"
+
+
+def _heuristic_commit_message(files: list[dict], diff: str) -> str:
+    paths = [str(f.get("path") or "") for f in files if isinstance(f, dict) and f.get("path")]
+    if not paths:
+        return "chore: update workspace files"
+    all_docs = all(re.search(r"\.(md|mdx|txt|rst)$", p, re.I) or p.startswith("docs/") for p in paths)
+    all_tests = all(re.search(r"(^|/)(__tests__|tests?|spec)/|\.(test|spec)\.[a-z]+$", p, re.I) for p in paths)
+    all_styles = all(re.search(r"\.(css|scss|sass|less)$", p, re.I) for p in paths)
+    all_config = all(re.search(r"\.(json|ya?ml|toml|lock)$|Dockerfile$", p, re.I) for p in paths)
+    all_new = all((f.get("status") in ("added", "untracked")) for f in files if isinstance(f, dict))
+    all_del = all((f.get("status") == "deleted") for f in files if isinstance(f, dict))
+
+    if all_docs:
+        ctype = "docs"
+    elif all_tests:
+        ctype = "test"
+    elif all_styles:
+        ctype = "style"
+    elif all_config:
+        ctype = "chore"
+    elif all_new:
+        ctype = "feat"
+    elif all_del:
+        ctype = "refactor"
+    elif re.search(r"\bfix(es|ed)?\b|\bbug\b|\berror\b", (diff or "")[:2000], re.I):
+        ctype = "fix"
+    else:
+        ctype = "feat"
+
+    segments = []
+    for p in paths:
+        parts = [s for s in p.split("/") if s and s not in ("src", "core", "app")]
+        if len(parts) > 1:
+            segments.append(parts[0])
+    scope = ""
+    if segments and len(segments) == len(paths) and all(s == segments[0] for s in segments) and re.fullmatch(r"[A-Za-z0-9._-]{2,24}", segments[0]):
+        scope = segments[0].lower()
+    prefix = f"{ctype}({scope})" if scope else ctype
+    if len(files) == 1:
+        st = files[0].get("status", "modified")
+        base = paths[0].rsplit("/", 1)[-1]
+        verb = "add" if st in ("added", "untracked") else "remove" if st == "deleted" else "rename" if st == "renamed" else "update"
+        return f"{prefix}: {verb} {base}"
+    names = [p.rsplit("/", 1)[-1] for p in paths[:2]]
+    verb = "add" if all_new else "remove" if all_del else "update"
+    rest = len(paths) - len(names)
+    if rest > 0:
+        return f"{prefix}: {verb} {', '.join(names)} and {rest} more file{'s' if rest != 1 else ''}"
+    return f"{prefix}: {verb} {' and '.join(names)}"
+
+
+class RepositoryGenerateCommitMessageView(APIView):
+    """Generate a Conventional Commit message from the repository diff using the workspace's auxiliary BYOK LLM."""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, sandbox_uuid):
+        from .services.provider_keys import auxiliary_target
+
+        project = _get_accessible_project(request.user, sandbox_uuid)
+        diff = request.data.get("diff")
+        files = request.data.get("files")
+
+        if not isinstance(diff, str) or not diff.strip():
+            if not _has_running_vm(project):
+                return _no_vm_response()
+            try:
+                pending = read_repository(
+                    project,
+                    "pending_diff",
+                    request.data.get("path", "/workspace"),
+                    data={"staged_only": request.data.get("staged_only") is True},
+                )
+                diff = str(pending.get("diff") or "")
+                files = pending.get("files") or []
+            except RepositoryUnavailable as error:
+                return Response({"error": str(error), "code": error.code}, status=404)
+            except ValueError as error:
+                return Response({"error": str(error)}, status=400)
+            except (OSError, subprocess.TimeoutExpired):
+                return Response({"error": "Git could not inspect changes. Refresh and try again."}, status=400)
+            except Exception:
+                logger.exception("Generating commit message failed while reading diff")
+                return Response({"error": "The workspace is temporarily unavailable."}, status=503)
+
+        files_list = files if isinstance(files, list) else []
+        if not diff.strip() and not files_list:
+            return Response({"error": "No changes to describe."}, status=400)
+
+        target = auxiliary_target(getattr(project, "workspace", None))
+        if target:
+            file_summary = "\n".join(
+                f"- {f.get('status', 'modified')}: {f.get('path', '')}"
+                for f in files_list[:30]
+                if isinstance(f, dict) and f.get("path")
+            )
+            prompt = (
+                "Write a single concise Conventional Commit message (e.g. `feat(git): add split diff viewer` "
+                "or `fix(auth): handle empty token`) summarizing the git changes below.\n"
+                "Rules:\n"
+                "- Output ONLY the commit message text (no quotes, no backticks, no markdown, no explanation).\n"
+                "- Keep the first line <= 72 characters, imperative lowercase mood.\n"
+                "- Do not add a body unless there are multiple distinct major changes.\n\n"
+                f"Changed files:\n{file_summary or '(see diff)'}\n\n"
+                f"Diff:\n{diff[:10000]}"
+            )
+            try:
+                endpoint = f"{target['base_url'].rstrip('/')}/chat/completions"
+                resp = requests.post(
+                    endpoint,
+                    headers={
+                        "Authorization": f"Bearer {target['api_key']}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": target["model"],
+                        "messages": [
+                            {"role": "system", "content": "You write crisp Conventional Commit messages."},
+                            {"role": "user", "content": prompt},
+                        ],
+                        "temperature": 0.2,
+                        "max_tokens": 120,
+                    },
+                    timeout=18,
+                    allow_redirects=False,
+                )
+                if resp.status_code == 200:
+                    body = resp.json()
+                    content = (
+                        (((body.get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+                    ).strip()
+                    # Strip wrapping code fences or quotes if the model added any
+                    content = re.sub(r"^```[a-z]*\s*|\s*```$", "", content).strip().strip('"').strip("'").strip("`")
+                    if content:
+                        return Response({"message": content[:500], "source": "ai", "model": target["model"]})
+            except Exception:
+                logger.warning("AI commit message generation fell back to heuristic", exc_info=True)
+
+        return Response({
+            "message": _heuristic_commit_message(files_list, diff),
+            "source": "heuristic",
+        })
+
+
 # Every pull request request needs owner/repo, and reading it means a round trip to the workspace VM.
 # The list page alone fires several of these at once, so remember the answer briefly.
 _GITHUB_REPO_CACHE_KEY = "sandbox:github-repo:{project}:{path}"
 _GITHUB_REPO_CACHE_SECONDS = 120
-_GITHUB_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_GITHUB_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9_.-]+$")
+_INVALID_GIT_REF_CHARS_RE = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
+
+
+def _is_valid_github_repo_slug(slug: str) -> bool:
+    if not slug or not _GITHUB_REPO_SLUG_RE.fullmatch(slug):
+        return False
+    _owner, name = slug.split("/", 1)
+    return name not in (".", "..") and ".." not in name
+
+
+def _validate_git_ref_name(ref: str) -> str | None:
+    cleaned = str(ref or "").strip()
+    if not cleaned or len(cleaned) > 255:
+        return None
+    if cleaned.startswith("/") or cleaned.endswith("/") or cleaned.endswith(".lock"):
+        return None
+    if ".." in cleaned or "@{" in cleaned or "//" in cleaned:
+        return None
+    if _INVALID_GIT_REF_CHARS_RE.search(cleaned):
+        return None
+    parts = cleaned.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    return cleaned
 
 
 def _get_github_repo_context(user, sandbox_uuid, request):
     project = _get_accessible_project(user, sandbox_uuid)
-    if request.method == "GET":
-        explicit_repo = (request.query_params.get("repo") or "").strip()
-        if explicit_repo:
-            if not _GITHUB_REPO_SLUG_RE.fullmatch(explicit_repo) or ".." in explicit_repo:
-                return None, None, Response({"error": "Invalid GitHub repository slug."}, status=400)
-            token = _get_user_github_token(user)
-            headers = {"Accept": "application/vnd.github+json"}
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
-            return explicit_repo, headers, None
+    is_read_method = getattr(request, "method", "GET").upper() in ("GET", "HEAD", "OPTIONS")
+    explicit_repo = (request.query_params.get("repo") or "").strip()
+    if not explicit_repo and hasattr(request, "data") and isinstance(request.data, dict):
+        explicit_repo = str(request.data.get("repo") or "").strip()
+    if explicit_repo:
+        if not _is_valid_github_repo_slug(explicit_repo):
+            return None, None, Response({"error": "Invalid GitHub repository slug."}, status=400)
+        # Never fall back to server-wide GITHUB_TOKEN for explicit_repo (prevents cross-tenant access)
+        token = _get_user_github_token(user, allow_server_fallback=False)
+        headers = {"Accept": "application/vnd.github+json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        elif not is_read_method:
+            return None, None, Response({"error": "Connect your GitHub account to perform this action."}, status=401)
+        return explicit_repo, headers, None
     req_path = request.query_params.get("path")
     if not req_path and hasattr(request, "data") and isinstance(request.data, dict):
         req_path = request.data.get("path")
@@ -749,7 +1034,8 @@ def _get_github_repo_context(user, sandbox_uuid, request):
             return None, None, _no_vm_response()
     if not repo:
         return None, None, None
-    token = _get_user_github_token(user)
+    # Mutations always require the caller's own GitHub OAuth token (no server-wide token fallback)
+    token = _get_user_github_token(user, allow_server_fallback=is_read_method)
     headers = {"Accept": "application/vnd.github+json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -1113,6 +1399,8 @@ def _serialize_pr_detail(repo: str, item: dict) -> dict:
         "review_comments_count": item.get("review_comments", 0),
         "mergeable": item.get("mergeable"),
         "mergeable_state": item.get("mergeable_state"),
+        "auto_merge": bool(item.get("auto_merge")),
+        "auto_merge_method": ((item.get("auto_merge") or {}).get("merge_method") or "").lower() or None,
     }
 
 
@@ -1279,11 +1567,12 @@ class RepositoryPullRequestMergeView(APIView):
             payload["sha"] = sha
 
         delete_branch = bool(data.get("delete_branch"))
-        head_branch = str(data.get("head") or "").strip()
-        base_branch = str(data.get("base") or "").strip()
+        head_branch = ""
+        base_branch = ""
+        head_repo_full_name = ""
 
         try:
-            if delete_branch and not head_branch:
+            if delete_branch:
                 pr_res = requests.get(
                     f"https://api.github.com/repos/{repo}/pulls/{pull_number}",
                     headers=headers,
@@ -1292,8 +1581,10 @@ class RepositoryPullRequestMergeView(APIView):
                 )
                 if pr_res.status_code == 200:
                     pr_json = pr_res.json()
-                    head_branch = ((pr_json.get("head") or {}).get("ref") or "").strip()
-                    base_branch = base_branch or ((pr_json.get("base") or {}).get("ref") or "").strip()
+                    head_obj = pr_json.get("head") or {}
+                    head_branch = (head_obj.get("ref") or "").strip()
+                    head_repo_full_name = ((head_obj.get("repo") or {}).get("full_name") or "").strip()
+                    base_branch = ((pr_json.get("base") or {}).get("ref") or "").strip()
 
             response = requests.put(
                 f"https://api.github.com/repos/{repo}/pulls/{pull_number}/merge",
@@ -1313,13 +1604,15 @@ class RepositoryPullRequestMergeView(APIView):
 
             merge_data = response.json() if response.content else {}
             branch_deleted = False
+            safe_head_ref = _validate_git_ref_name(head_branch)
             if (
                 delete_branch
-                and head_branch
-                and head_branch not in ("main", "master", base_branch)
+                and safe_head_ref
+                and head_repo_full_name.lower() == repo.lower()
+                and safe_head_ref not in ("main", "master", base_branch)
             ):
                 del_res = requests.delete(
-                    f"https://api.github.com/repos/{repo}/git/refs/heads/{quote(head_branch, safe='/')}",
+                    f"https://api.github.com/repos/{repo}/git/refs/heads/{quote(safe_head_ref, safe='/')}",
                     headers=headers,
                     timeout=10,
                     allow_redirects=False,
@@ -1463,6 +1756,66 @@ class RepositoryPullRequestCommitsView(APIView):
             return Response({"error": "Pull request commits could not be loaded from GitHub. Try again."}, status=502)
 
 
+def _resolve_pr_post_headers(
+    repo: str,
+    user_headers: dict[str, str],
+    post_as: str,
+    *,
+    is_approval: bool = False,
+) -> tuple[dict[str, str] | None, str, Response | None]:
+    """Resolves GitHub posting headers for PR comments & reviews.
+
+    - `"user"` (default): always posts from the authenticated user's own GitHub account.
+    - `"bot"`: posts as the NeuronRunner GitHub App (`neuronrunner[bot]`); rejects approvals
+      and requires both App installation and verified user repository access.
+    - `"auto"`: prefers `neuronrunner[bot]` for non-approval AI comments/reviews when installed,
+      otherwise falls back cleanly to the user's GitHub account.
+    """
+    from sandbox.services.github_app import (
+        get_bot_headers_for_repo,
+        verify_user_repo_access_for_bot,
+    )
+
+    mode = (post_as or "user").strip().lower()
+    if mode not in ("user", "bot", "auto"):
+        return None, "user", Response({"error": "Invalid post_as value. Choose 'user', 'bot', or 'auto'."}, status=400)
+
+    if mode == "user":
+        return user_headers, "user", None
+
+    if is_approval:
+        if mode == "bot":
+            return (
+                None,
+                "user",
+                Response({"error": "PR approvals must be submitted from your personal GitHub account."}, status=400),
+            )
+        return user_headers, "user", None
+
+    bot_headers, _inst_id = get_bot_headers_for_repo(repo)
+    if bot_headers:
+        if verify_user_repo_access_for_bot(repo, user_headers):
+            return bot_headers, "bot", None
+        if mode == "bot":
+            return (
+                None,
+                "user",
+                Response(
+                    {"error": "You do not have write permission to post as NeuronRunner Bot on this repository."},
+                    status=403,
+                ),
+            )
+        return user_headers, "user", None
+
+    if mode == "bot":
+        return (
+            None,
+            "user",
+            Response({"error": "NeuronRunner GitHub App is not installed on this repository."}, status=400),
+        )
+    return user_headers, "user", None
+
+
 class RepositoryPullRequestCommentsView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
@@ -1529,6 +1882,8 @@ class RepositoryPullRequestCommentsView(APIView):
                             "path": c.get("path"),
                             "line": c.get("line") or c.get("original_line"),
                             "side": c.get("side") or "RIGHT",
+                            "start_line": c.get("start_line") or c.get("original_start_line"),
+                            "start_side": c.get("start_side"),
                             "diff_hunk": c.get("diff_hunk"),
                             "in_reply_to_id": c.get("in_reply_to_id"),
                         })
@@ -1555,6 +1910,14 @@ class RepositoryPullRequestCommentsView(APIView):
         if not body:
             return Response({"error": "Comment cannot be empty."}, status=400)
 
+        post_headers, posted_as, identity_err = _resolve_pr_post_headers(
+            repo,
+            headers,
+            str(data.get("post_as") or "user"),
+        )
+        if identity_err or post_headers is None:
+            return identity_err
+
         file_path = str(data.get("path") or "").strip()
         in_reply_to = data.get("in_reply_to")
 
@@ -1577,7 +1940,7 @@ class RepositoryPullRequestCommentsView(APIView):
                     if not commit_id:
                         pr_res = requests.get(
                             f"https://api.github.com/repos/{repo}/pulls/{pull_number}",
-                            headers=headers,
+                            headers=post_headers,
                             timeout=10,
                             allow_redirects=False,
                         )
@@ -1594,10 +1957,25 @@ class RepositoryPullRequestCommentsView(APIView):
                         "line": line_num,
                         "side": side,
                     })
+                    raw_start_line = data.get("start_line")
+                    if raw_start_line is not None:
+                        try:
+                            start_line_num = int(raw_start_line)
+                        except (TypeError, ValueError):
+                            return Response({"error": "start_line must be a positive integer."}, status=400)
+                        if start_line_num <= 0:
+                            return Response({"error": "start_line must be a positive integer."}, status=400)
+                        start_side = str(data.get("start_side") or side).upper()
+                        if start_side not in ("LEFT", "RIGHT"):
+                            return Response({"error": "start_side must be LEFT or RIGHT."}, status=400)
+                        if start_side == side and start_line_num >= line_num:
+                            return Response({"error": "start_line must be less than line on the same diff side."}, status=400)
+                        review_payload["start_line"] = start_line_num
+                        review_payload["start_side"] = start_side
 
                 res = requests.post(
                     f"https://api.github.com/repos/{repo}/pulls/{pull_number}/comments",
-                    headers=headers,
+                    headers=post_headers,
                     json=review_payload,
                     timeout=15,
                     allow_redirects=False,
@@ -1620,14 +1998,16 @@ class RepositoryPullRequestCommentsView(APIView):
                     "path": c.get("path") or file_path,
                     "line": c.get("line") or c.get("original_line"),
                     "side": c.get("side") or "RIGHT",
+                    "start_line": c.get("start_line") or c.get("original_start_line"),
+                    "start_side": c.get("start_side"),
                     "diff_hunk": c.get("diff_hunk"),
                     "in_reply_to_id": c.get("in_reply_to_id"),
                 }
-                return Response({"repository": repo, "comment": comment}, status=201)
+                return Response({"repository": repo, "comment": comment, "posted_as": posted_as}, status=201)
 
             res = requests.post(
                 f"https://api.github.com/repos/{repo}/issues/{pull_number}/comments",
-                headers=headers,
+                headers=post_headers,
                 json={"body": body},
                 timeout=15,
                 allow_redirects=False,
@@ -1648,7 +2028,7 @@ class RepositoryPullRequestCommentsView(APIView):
                 "body": c.get("body") or body,
                 "type": "issue_comment",
             }
-            return Response({"repository": repo, "comment": comment}, status=201)
+            return Response({"repository": repo, "comment": comment, "posted_as": posted_as}, status=201)
         except (requests.RequestException, ValueError, KeyError, TypeError):
             return Response({"error": "Comment could not be posted to GitHub. Try again."}, status=502)
 
@@ -1698,7 +2078,11 @@ class RepositoryPullRequestCommentDetailView(APIView):
                     "type": "review_comment" if comment_type == "review_comment" else "issue_comment",
                     "path": c.get("path"),
                     "line": c.get("line") or c.get("original_line"),
+                    "side": c.get("side") or "RIGHT",
+                    "start_line": c.get("start_line") or c.get("original_start_line"),
+                    "start_side": c.get("start_side"),
                     "diff_hunk": c.get("diff_hunk"),
+                    "in_reply_to_id": c.get("in_reply_to_id"),
                 },
             })
         except (requests.RequestException, ValueError, KeyError, TypeError):
@@ -1788,6 +2172,15 @@ class RepositoryPullRequestReviewsView(APIView):
         if event in ("COMMENT", "REQUEST_CHANGES") and not body and not raw_comments:
             return Response({"error": "Review comment body is required for comments or change requests."}, status=400)
 
+        post_headers, posted_as, identity_err = _resolve_pr_post_headers(
+            repo,
+            headers,
+            str(data.get("post_as") or "user"),
+            is_approval=(event == "APPROVE"),
+        )
+        if identity_err or post_headers is None:
+            return identity_err
+
         payload: dict = {"event": event, "body": body}
         commit_id = str(data.get("commit_id") or "").strip()
         if commit_id:
@@ -1816,7 +2209,7 @@ class RepositoryPullRequestReviewsView(APIView):
         try:
             res = requests.post(
                 f"https://api.github.com/repos/{repo}/pulls/{pull_number}/reviews",
-                headers=headers,
+                headers=post_headers,
                 json=payload,
                 timeout=15,
                 allow_redirects=False,
@@ -1838,7 +2231,7 @@ class RepositoryPullRequestReviewsView(APIView):
                 "commit_id": r.get("commit_id") or commit_id,
                 "url": r.get("html_url") or "",
             }
-            return Response({"repository": repo, "review": review}, status=201)
+            return Response({"repository": repo, "review": review, "posted_as": posted_as}, status=201)
         except (requests.RequestException, ValueError, KeyError, TypeError):
             return Response({"error": "Review could not be submitted to GitHub. Try again."}, status=502)
 
@@ -2236,3 +2629,566 @@ class RepositoryPullRequestCheckDetailView(APIView):
             return Response({"error": msg}, status=400 if chk_res.status_code in (403, 422) else 502)
         except requests.RequestException:
             return Response({"error": "Check re-run request failed. Try again."}, status=502)
+
+
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_PR_GRAPHQL_ID_RE = re.compile(r"^[A-Za-z0-9_=+-]{6,120}$")
+
+
+class RepositoryPullRequestReviewThreadsView(APIView):
+    """List GraphQL review thread resolved states and resolve/unresolve inline review threads."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, sandbox_uuid, pull_number):
+        repo, headers, error_response = _get_github_repo_context(request.user, sandbox_uuid, request)
+        if error_response:
+            return error_response
+        if not repo or "Authorization" not in headers or "/" not in repo:
+            return Response({"repository": repo, "pull_number": pull_number, "threads": []})
+
+        owner, name = repo.split("/", 1)
+        query = (
+            "query($owner: String!, $name: String!, $number: Int!) {"
+            "  repository(owner: $owner, name: $name) {"
+            "    pullRequest(number: $number) {"
+            "      reviewThreads(first: 100) {"
+            "        nodes {"
+            "          id"
+            "          isResolved"
+            "          isOutdated"
+            "          path"
+            "          line"
+            "          originalLine"
+            "          diffSide"
+            "          comments(first: 1) { nodes { databaseId } }"
+            "        }"
+            "      }"
+            "    }"
+            "  }"
+            "}"
+        )
+        try:
+            res = requests.post(
+                "https://api.github.com/graphql",
+                headers=headers,
+                json={"query": query, "variables": {"owner": owner, "name": name, "number": int(pull_number)}},
+                timeout=15,
+                allow_redirects=False,
+            )
+            if res.status_code != 200:
+                return _handle_github_error(res, "Could not load review threads.")
+            payload = res.json() if res.content else {}
+            nodes = (
+                ((((payload.get("data") or {}).get("repository") or {}).get("pullRequest") or {}).get("reviewThreads") or {}).get("nodes")
+                or []
+            )
+            threads = []
+            for node in nodes:
+                if not isinstance(node, dict) or not node.get("id"):
+                    continue
+                first_comments = (node.get("comments") or {}).get("nodes") or []
+                root_id = first_comments[0].get("databaseId") if first_comments and isinstance(first_comments[0], dict) else None
+                threads.append({
+                    "id": node.get("id"),
+                    "is_resolved": bool(node.get("isResolved")),
+                    "is_outdated": bool(node.get("isOutdated")),
+                    "path": node.get("path") or "",
+                    "line": node.get("line") or node.get("originalLine") or 0,
+                    "side": "LEFT" if node.get("diffSide") == "LEFT" else "RIGHT",
+                    "root_comment_id": root_id,
+                })
+            return Response({"repository": repo, "pull_number": pull_number, "threads": threads})
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            return Response({"error": "Could not load review threads from GitHub."}, status=502)
+
+    def post(self, request, sandbox_uuid, pull_number):
+        repo, headers, error_response = _get_github_repo_context(request.user, sandbox_uuid, request)
+        if error_response:
+            return error_response
+        if not repo:
+            return Response({"error": "This repository is not connected to GitHub."}, status=400)
+        if "Authorization" not in headers:
+            return Response({"error": "Connect your GitHub account to resolve review threads."}, status=401)
+
+        data = request.data if isinstance(request.data, dict) else {}
+        thread_id = str(data.get("thread_id") or "").strip()
+        if not thread_id or not _PR_GRAPHQL_ID_RE.fullmatch(thread_id):
+            return Response({"error": "A valid review thread ID is required."}, status=400)
+        raw_resolved = data.get("resolved", True)
+        if not isinstance(raw_resolved, bool):
+            return Response({"error": "Field 'resolved' must be a boolean."}, status=400)
+        want_resolved = raw_resolved
+
+        try:
+            # Verify the review thread actually belongs to this repository and pull request
+            verify_query = (
+                "query($threadId: ID!) {"
+                "  node(id: $threadId) {"
+                "    ... on PullRequestReviewThread {"
+                "      pullRequest { number repository { nameWithOwner } }"
+                "    }"
+                "  }"
+                "}"
+            )
+            verify_res = requests.post(
+                "https://api.github.com/graphql",
+                headers=headers,
+                json={"query": verify_query, "variables": {"threadId": thread_id}},
+                timeout=12,
+                allow_redirects=False,
+            )
+            if verify_res.status_code == 200:
+                v_pr = (((verify_res.json().get("data") or {}).get("node") or {}).get("pullRequest") or {})
+                v_num = v_pr.get("number")
+                v_repo = ((v_pr.get("repository") or {}).get("nameWithOwner") or "").lower()
+                if v_num != int(pull_number) or v_repo != repo.lower():
+                    return Response({"error": "Review thread does not belong to this pull request."}, status=403)
+
+            mutation = (
+                "mutation($threadId: ID!) { resolveReviewThread(input: {threadId: $threadId}) { thread { id isResolved } } }"
+                if want_resolved
+                else "mutation($threadId: ID!) { unresolveReviewThread(input: {threadId: $threadId}) { thread { id isResolved } } }"
+            )
+            res = requests.post(
+                "https://api.github.com/graphql",
+                headers=headers,
+                json={"query": mutation, "variables": {"threadId": thread_id}},
+                timeout=15,
+                allow_redirects=False,
+            )
+            if res.status_code != 200:
+                return _handle_github_error(res, "Could not update review thread state.")
+            gql = res.json() if res.content else {}
+            if isinstance(gql, dict) and gql.get("errors"):
+                first = gql["errors"][0]
+                msg = first.get("message") if isinstance(first, dict) else "Could not update review thread."
+                return Response({"error": msg or "Could not update review thread."}, status=400)
+            key = "resolveReviewThread" if want_resolved else "unresolveReviewThread"
+            thread_out = (((gql.get("data") or {}).get(key) or {}).get("thread") or {})
+            return Response({
+                "repository": repo,
+                "thread_id": thread_out.get("id") or thread_id,
+                "is_resolved": bool(thread_out.get("isResolved", want_resolved)),
+            })
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            return Response({"error": "Could not update review thread on GitHub. Try again."}, status=502)
+
+
+class RepositoryPullRequestCommitDetailView(APIView):
+    """Fetch changed files & patches for a single commit in a pull request."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, sandbox_uuid, pull_number, commit_sha):
+        sha = str(commit_sha or "").strip()
+        if not _COMMIT_SHA_RE.fullmatch(sha):
+            return Response({"error": "Invalid commit SHA."}, status=400)
+        repo, headers, error_response = _get_github_repo_context(request.user, sandbox_uuid, request)
+        if error_response:
+            return error_response
+        if not repo:
+            return Response({"repository": None, "pull_number": pull_number, "sha": sha, "files": []})
+
+        try:
+            res = requests.get(
+                f"https://api.github.com/repos/{repo}/commits/{sha}",
+                headers=headers,
+                timeout=15,
+                allow_redirects=False,
+            )
+            if res.status_code != 200:
+                return _handle_github_error(res, "Commit not found.")
+            data = res.json() if res.content else {}
+            raw_files = data.get("files") if isinstance(data, dict) else []
+            files = []
+            for f in raw_files or []:
+                if not isinstance(f, dict) or not f.get("filename"):
+                    continue
+                files.append({
+                    "sha": f.get("sha") or "",
+                    "filename": f.get("filename"),
+                    "status": f.get("status") or "modified",
+                    "additions": int(f.get("additions") or 0),
+                    "deletions": int(f.get("deletions") or 0),
+                    "changes": int(f.get("changes") or 0),
+                    "patch": f.get("patch") or "",
+                    "previous_filename": f.get("previous_filename"),
+                })
+            return Response({
+                "repository": repo,
+                "pull_number": pull_number,
+                "sha": sha,
+                "files": files,
+            })
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            return Response({"error": "Commit diff could not be loaded from GitHub."}, status=502)
+
+
+class RepositoryPullRequestAutoMergeView(APIView):
+    """Enable or disable GitHub Auto-Merge on a pull request via GraphQL."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, sandbox_uuid, pull_number):
+        repo, headers, error_response = _get_github_repo_context(request.user, sandbox_uuid, request)
+        if error_response:
+            return error_response
+        if not repo:
+            return Response({"error": "This repository is not connected to GitHub."}, status=400)
+        if "Authorization" not in headers:
+            return Response({"error": "Connect your GitHub account to configure auto-merge."}, status=401)
+
+        data = request.data if isinstance(request.data, dict) else {}
+        raw_enabled = data.get("enabled", True)
+        if not isinstance(raw_enabled, bool):
+            return Response({"error": "Field 'enabled' must be a boolean."}, status=400)
+        enabled = raw_enabled
+        merge_method = str(data.get("merge_method") or "squash").strip().upper()
+        if merge_method not in ("MERGE", "SQUASH", "REBASE"):
+            return Response({"error": "Invalid merge method."}, status=400)
+
+        try:
+            pr_res = requests.get(
+                f"https://api.github.com/repos/{repo}/pulls/{pull_number}",
+                headers=headers,
+                timeout=15,
+                allow_redirects=False,
+            )
+            if pr_res.status_code != 200:
+                return _handle_github_error(pr_res, "Pull request not found.")
+            pr_item = pr_res.json()
+            node_id = pr_item.get("node_id")
+            if not node_id:
+                return Response({"error": "Could not resolve pull request GraphQL ID."}, status=400)
+
+            if enabled:
+                expected_head_oid = str(data.get("sha") or ((pr_item.get("head") or {}).get("sha") or "")).strip()
+                variables: dict = {
+                    "pullRequestId": node_id,
+                    "mergeMethod": merge_method,
+                }
+                if expected_head_oid:
+                    variables["expectedHeadOid"] = expected_head_oid
+                commit_title = str(data.get("commit_title") or "").strip()
+                commit_message = str(data.get("commit_message") or "").strip()
+                if commit_title and merge_method != "REBASE":
+                    variables["commitHeadline"] = commit_title
+                if commit_message and merge_method != "REBASE":
+                    variables["commitBody"] = commit_message
+                mutation = (
+                    "mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!, $expectedHeadOid: GitObjectID, $commitHeadline: String, $commitBody: String) {"
+                    "  enablePullRequestAutoMerge(input: {pullRequestId: $pullRequestId, mergeMethod: $mergeMethod, expectedHeadOid: $expectedHeadOid, commitHeadline: $commitHeadline, commitBody: $commitBody}) {"
+                    "    pullRequest { autoMergeRequest { mergeMethod } }"
+                    "  }"
+                    "}"
+                )
+            else:
+                variables = {"pullRequestId": node_id}
+                mutation = (
+                    "mutation($pullRequestId: ID!) {"
+                    "  disablePullRequestAutoMerge(input: {pullRequestId: $pullRequestId}) {"
+                    "    pullRequest { autoMergeRequest { mergeMethod } }"
+                    "  }"
+                    "}"
+                )
+
+            gql_res = requests.post(
+                "https://api.github.com/graphql",
+                headers=headers,
+                json={"query": mutation, "variables": variables},
+                timeout=15,
+                allow_redirects=False,
+            )
+            if gql_res.status_code != 200:
+                return _handle_github_error(gql_res, "Could not update auto-merge on GitHub.")
+            gql = gql_res.json() if gql_res.content else {}
+            if isinstance(gql, dict) and gql.get("errors"):
+                first = gql["errors"][0]
+                msg = first.get("message") if isinstance(first, dict) else "GitHub rejected auto-merge request."
+                return Response({"error": msg or "GitHub rejected auto-merge request."}, status=400)
+
+            refreshed = requests.get(
+                f"https://api.github.com/repos/{repo}/pulls/{pull_number}",
+                headers=headers,
+                timeout=15,
+                allow_redirects=False,
+            )
+            if refreshed.status_code == 200:
+                pr_out = _serialize_pr_detail(repo, refreshed.json())
+            else:
+                pr_out = _serialize_pr_detail(repo, pr_item)
+                pr_out["auto_merge"] = enabled
+                pr_out["auto_merge_method"] = merge_method.lower() if enabled else None
+            return Response({"repository": repo, "auto_merge": enabled, "pull_request": pr_out})
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            return Response({"error": "Auto-merge could not be updated on GitHub. Try again."}, status=502)
+
+
+class RepositoryPullRequestApplySuggestionView(APIView):
+    """Apply a GitHub ```suggestion code block directly to the PR head branch via Contents API."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, sandbox_uuid, pull_number):
+        import base64
+
+        repo, headers, error_response = _get_github_repo_context(request.user, sandbox_uuid, request)
+        if error_response:
+            return error_response
+        if not repo:
+            return Response({"error": "This repository is not connected to GitHub."}, status=400)
+        if "Authorization" not in headers:
+            return Response({"error": "Connect your GitHub account to apply suggestions."}, status=401)
+
+        data = request.data if isinstance(request.data, dict) else {}
+        file_path = str(data.get("file_path") or "").strip().lstrip("/")
+        path_parts = file_path.split("/") if file_path else []
+        if not file_path or any(p in ("", ".", "..") for p in path_parts):
+            return Response({"error": "Invalid target file path."}, status=400)
+        suggestion = data.get("suggestion")
+        if not isinstance(suggestion, str):
+            return Response({"error": "Suggestion text is required."}, status=400)
+
+        try:
+            end_line = int(data.get("line") if data.get("line") is not None else 0)
+            raw_start = data.get("start_line")
+            start_line = int(raw_start) if raw_start is not None else end_line
+        except (TypeError, ValueError):
+            return Response({"error": "Valid line numbers are required."}, status=400)
+        if end_line <= 0 or start_line <= 0 or start_line > end_line:
+            return Response({"error": "Invalid suggestion line range."}, status=400)
+
+        expected_head_sha = str(data.get("expected_head_sha") or "").strip()
+        commit_message = str(data.get("commit_message") or "").strip() or f"Apply suggestion to {file_path}"
+
+        try:
+            pr_res = requests.get(
+                f"https://api.github.com/repos/{repo}/pulls/{pull_number}",
+                headers=headers,
+                timeout=15,
+                allow_redirects=False,
+            )
+            if pr_res.status_code != 200:
+                return _handle_github_error(pr_res, "Pull request not found.")
+            pr_json = pr_res.json()
+            if str(pr_json.get("state") or "").lower() != "open":
+                return Response({"error": "Cannot apply suggestions to a closed or merged pull request."}, status=400)
+
+            head_obj = pr_json.get("head") or {}
+            head_branch = (head_obj.get("ref") or "").strip()
+            head_sha = (head_obj.get("sha") or "").strip()
+            target_repo = ((head_obj.get("repo") or {}).get("full_name") or "").strip()
+            if not head_branch or not target_repo or not _is_valid_github_repo_slug(target_repo):
+                return Response({"error": "Could not resolve pull request head repository or branch."}, status=400)
+            if target_repo.lower() != repo.lower() and not pr_json.get("maintainer_can_modify"):
+                return Response({"error": "Maintainer edits are disabled on this fork pull request."}, status=403)
+            if expected_head_sha and head_sha and expected_head_sha != head_sha:
+                return Response(
+                    {"error": "Pull request head changed since this suggestion was loaded. Refresh and try again."},
+                    status=409,
+                )
+
+            encoded_path = quote(file_path, safe="/")
+            content_res = requests.get(
+                f"https://api.github.com/repos/{target_repo}/contents/{encoded_path}",
+                headers=headers,
+                params={"ref": head_branch},
+                timeout=15,
+                allow_redirects=False,
+            )
+            if content_res.status_code != 200:
+                return _handle_github_error(content_res, f"Could not read {file_path} on branch {head_branch}.")
+            content_json = content_res.json()
+            if not isinstance(content_json, dict) or content_json.get("type") != "file":
+                return Response({"error": f"{file_path} is not a regular text file."}, status=400)
+            if content_json.get("encoding") != "base64":
+                return Response({"error": "File is too large or unsupported for direct suggestion commits."}, status=400)
+            file_sha = content_json.get("sha")
+            raw_b64 = content_json.get("content") or ""
+            if not file_sha:
+                return Response({"error": "File metadata could not be resolved."}, status=400)
+
+            original_text = base64.b64decode(raw_b64).decode("utf-8") if raw_b64 else ""
+            eol = "\r\n" if "\r\n" in original_text else "\n"
+            has_trailing_nl = original_text.endswith("\n")
+            normalized_orig = original_text.replace("\r\n", "\n")
+            if has_trailing_nl:
+                normalized_orig = normalized_orig[:-1]
+            lines = normalized_orig.split("\n") if normalized_orig != "" else []
+            if end_line > len(lines):
+                return Response(
+                    {"error": f"Line {end_line} is out of range for {file_path} ({len(lines)} lines). The file may have changed."},
+                    status=400,
+                )
+
+            replacement_lines = suggestion.replace("\r\n", "\n").split("\n") if suggestion != "" else []
+            updated_lines = lines[: start_line - 1] + replacement_lines + lines[end_line:]
+            if not updated_lines:
+                updated_text = ""
+            else:
+                updated_text = eol.join(updated_lines) + (eol if has_trailing_nl else "")
+
+            put_res = requests.put(
+                f"https://api.github.com/repos/{target_repo}/contents/{encoded_path}",
+                headers=headers,
+                json={
+                    "message": commit_message,
+                    "content": base64.b64encode(updated_text.encode("utf-8")).decode("ascii"),
+                    "sha": file_sha,
+                    "branch": head_branch,
+                },
+                timeout=20,
+                allow_redirects=False,
+            )
+            if put_res.status_code not in (200, 201):
+                if put_res.status_code in (409, 422):
+                    return Response(
+                        {"error": _extract_github_error_message(put_res, "Could not commit suggestion to branch.")},
+                        status=400,
+                    )
+                return _handle_github_error(put_res, "Could not commit suggestion.")
+            put_json = put_res.json() if put_res.content else {}
+            commit_sha = ((put_json.get("commit") or {}).get("sha") or "")
+            return Response({
+                "repository": target_repo,
+                "applied": True,
+                "branch": head_branch,
+                "commit_sha": commit_sha,
+                "file_path": file_path,
+            })
+        except UnicodeDecodeError:
+            return Response({"error": "Cannot apply text suggestion to a binary file."}, status=400)
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            return Response({"error": "Suggestion could not be applied on GitHub. Try again."}, status=502)
+
+
+class RepositoryPullRequestGenerateDescriptionView(APIView):
+    """Generate a PR title and structured Markdown description from base...head comparison."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, sandbox_uuid):
+        from .services.provider_keys import auxiliary_target
+
+        repo, headers, error_response = _get_github_repo_context(request.user, sandbox_uuid, request)
+        if error_response:
+            return error_response
+        if not repo:
+            return Response({"error": "This repository is not connected to GitHub."}, status=400)
+
+        data = request.data if isinstance(request.data, dict) else {}
+        base_branch = _validate_git_ref_name(str(data.get("base") or ""))
+        head_branch = _validate_git_ref_name(str(data.get("head") or ""))
+        if not base_branch or not head_branch:
+            return Response({"error": "Valid base and head branch names are required."}, status=400)
+
+        commits_list: list[str] = []
+        files_list: list[dict] = []
+        diff_chunks: list[str] = []
+
+        try:
+            cmp_res = requests.get(
+                f"https://api.github.com/repos/{repo}/compare/{quote(base_branch, safe='/')}...{quote(head_branch, safe='/')}",
+                headers=headers,
+                timeout=15,
+                allow_redirects=False,
+            )
+            if cmp_res.status_code == 200:
+                cmp_data = cmp_res.json() if cmp_res.content else {}
+                for c in (cmp_data.get("commits") or [])[:25]:
+                    msg = ((c.get("commit") or {}).get("message") or "").splitlines()[0].strip()
+                    if msg:
+                        commits_list.append(msg)
+                for f in (cmp_data.get("files") or [])[:35]:
+                    if isinstance(f, dict) and f.get("filename"):
+                        files_list.append({
+                            "filename": f.get("filename"),
+                            "status": f.get("status") or "modified",
+                            "additions": int(f.get("additions") or 0),
+                            "deletions": int(f.get("deletions") or 0),
+                        })
+                        if f.get("patch") and len("\n".join(diff_chunks)) < 10_000:
+                            diff_chunks.append(f"### {f.get('filename')}\n{str(f.get('patch'))[:1200]}")
+        except (requests.RequestException, ValueError, TypeError):
+            logger.debug("Compare lookup failed for PR description generation", exc_info=True)
+
+        # Detect linked issues from branch name or commit messages (e.g. issue/12-foo or #12)
+        linked_nums = sorted({
+            int(m)
+            for m in re.findall(r"(?:issue[/-]|#)(\d+)", f"{head_branch}\n" + "\n".join(commits_list), flags=re.IGNORECASE)
+        })
+
+        # Fallback heuristic title & body
+        humanized = re.sub(r"^(feat|fix|chore|refactor|docs|bugfix|hotfix|issue)[/-]", r"\1: ", head_branch, flags=re.IGNORECASE)
+        humanized = re.sub(r"[-_]+", " ", humanized).strip()
+        fallback_title = commits_list[-1][:120] if len(commits_list) == 1 else (humanized or head_branch)
+        body_lines = ["## Summary"]
+        if commits_list:
+            body_lines.extend(f"- {m}" for m in commits_list[:10])
+        else:
+            body_lines.append(f"- Changes from `{head_branch}` into `{base_branch}`")
+        if files_list:
+            body_lines.append("")
+            body_lines.append("## Changed Files")
+            body_lines.extend(
+                f"- `{f['filename']}` ({f['status']}, +{f['additions']} -{f['deletions']})"
+                for f in files_list[:15]
+            )
+        body_lines.extend(["", "## Test Plan", "- [ ] Verified changes locally", "- [ ] Checked CI / automated tests"])
+        if linked_nums:
+            body_lines.extend(["", *[f"Closes #{n}" for n in linked_nums[:5]]])
+        fallback_body = "\n".join(body_lines)
+
+        project = _get_accessible_project(request.user, sandbox_uuid)
+        target = auxiliary_target(getattr(project, "workspace", None))
+        if target and (commits_list or files_list):
+            prompt = (
+                f"Generate a clear GitHub Pull Request title and Markdown description for merging `{head_branch}` into `{base_branch}`.\n"
+                "Return strict JSON with keys `title` (<= 80 chars, concise) and `body` (Markdown with `## Summary`, `## Key Changes`, `## Test Plan`).\n"
+                + (f"Include `Closes #{linked_nums[0]}` at the end if relevant.\n" if linked_nums else "")
+                + "\nCommits:\n"
+                + ("\n".join(f"- {m}" for m in commits_list[:20]) or "(none)")
+                + "\n\nFiles:\n"
+                + ("\n".join(f"- {f['filename']} ({f['status']}, +{f['additions']} -{f['deletions']})" for f in files_list[:25]) or "(none)")
+                + ("\n\nPatches:\n" + "\n\n".join(diff_chunks)[:8000] if diff_chunks else "")
+            )
+            try:
+                endpoint = f"{target['base_url'].rstrip('/')}/chat/completions"
+                resp = requests.post(
+                    endpoint,
+                    headers={
+                        "Authorization": f"Bearer {target['api_key']}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": target["model"],
+                        "messages": [
+                            {"role": "system", "content": "You write clear, accurate GitHub Pull Request descriptions. Return valid JSON only."},
+                            {"role": "user", "content": prompt},
+                        ],
+                        "temperature": 0.2,
+                        "max_tokens": 700,
+                    },
+                    timeout=20,
+                    allow_redirects=False,
+                )
+                if resp.status_code == 200:
+                    raw = ((((resp.json().get("choices") or [{}])[0]).get("message") or {}).get("content") or "").strip()
+                    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw).strip()
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, dict) and str(parsed.get("title") or "").strip():
+                        return Response({
+                            "title": str(parsed.get("title")).strip()[:200],
+                            "body": str(parsed.get("body") or fallback_body).strip(),
+                            "source": "ai",
+                            "model": target["model"],
+                        })
+            except Exception:
+                logger.warning("AI PR description generation fell back to heuristic", exc_info=True)
+
+        return Response({
+            "title": fallback_title,
+            "body": fallback_body,
+            "source": "heuristic",
+        })

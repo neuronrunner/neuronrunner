@@ -12,14 +12,49 @@
   },
   "article": {
     "copyHeadingTitle": "Copy link to heading",
-    "empty": "No documentation pages found in the docs/ folder."
+    "empty": "No documentation pages found in the docs/ folder.",
+    "zoomImage": "Zoom image"
+  },
+  "overview": {
+    "localBadge": "$0/hr · Desktop",
+    "localTitle": "On this computer",
+    "localDesc": "Install Desktop and run agents in a Local Docker container or local project folder.",
+    "localCta": "Install Desktop",
+    "cloudBadge": "No download",
+    "cloudTitle": "In the cloud",
+    "cloudDesc": "Sign in on the web, wake a Cloud VM in seconds, and keep tasks running with your lid closed.",
+    "cloudCta": "Explore Cloud VMs",
+    "sshBadge": "BYO Server",
+    "sshTitle": "On your own server",
+    "sshDesc": "Connect a Linux or GPU server via SSH in Desktop Control Center and open it in your IDE.",
+    "sshCta": "Configure SSH",
+    "diagramCaption": "Machine switcher · Agent chat · Tools panel",
+    "calloutMachine": "Machine switcher",
+    "calloutMachineDesc": "Pick Local Docker, Local Folder, Cloud VM, or SSH and monitor live CPU/RAM.",
+    "calloutChat": "Agent chat",
+    "calloutChatDesc": "Choose Claude Code, Codex, OpenCode, or Antigravity and watch tool calls stream.",
+    "calloutTools": "Tools panel",
+    "calloutToolsDesc": "Review Git diffs, edit files, run Terminal commands, or open live Preview / VNC.",
+    "firstTaskCta": "Run your first task",
+    "selfHostCta": "Self-host Neuron Runner"
+  },
+  "notFound": {
+    "seoTitle": "Page not found — Neuron Runner Docs",
+    "title": "Documentation page not found",
+    "description": "The requested documentation page does not exist.",
+    "subtitle": "There is no guide at /docs/{{slug}}. It may have been moved or the URL may contain a typo.",
+    "goOverview": "Go to Getting Started",
+    "searchDocs": "Search docs",
+    "suggested": "Suggested pages"
   },
   "feedback": {
     "title": "Was this documentation page helpful?",
     "subtitle": "Your feedback helps us continuously refine and improve our developer guides.",
-    "thanks": "Thank you for your feedback!",
+    "thanks": "Feedback saved. Thank you!",
     "yes": "Yes",
-    "needsWork": "Needs Work"
+    "needsWork": "Needs Work",
+    "notePlaceholder": "Optional: tell us what was missing, broken, or unclear...",
+    "reportIssue": "Report issue on GitHub"
   },
   "pagination": {
     "prev": "Previous Article",
@@ -29,11 +64,13 @@
     "onThisPage": "On This Page",
     "linkCopied": "Link copied!",
     "copyPageLink": "Copy page link",
+    "copyMarkdown": "Copy as Markdown",
+    "markdownCopied": "Markdown copied!",
     "askAi": "Ask AI about this topic",
     "startCoding": "Start Coding",
     "editPage": "Edit this page on GitHub",
     "tryItTitle": "Try it in your workspace",
-    "tryItDesc": "Open a workspace and ask the agent to run these steps in its sandbox."
+    "tryItDesc": "Open a workspace with this guide's context prefilled in chat."
   },
   "codeTabs": {
     "copySnippet": "Copy snippet",
@@ -41,8 +78,9 @@
     "copy": "Copy"
   },
   "searchDialog": {
-    "placeholder": "Search docs, APIs, CLI, guides (Press Esc to exit)...",
+    "placeholder": "Search docs, guides, commands, or error messages (Esc to close)...",
     "empty": "No matching documentation articles found.",
+    "clear": "Clear",
     "jump": "Jump",
     "navigate": "Navigate",
     "select": "Select",

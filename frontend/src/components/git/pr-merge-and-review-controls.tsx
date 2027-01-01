@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   LuCheck,
@@ -15,6 +15,8 @@ import {
   LuMessageSquare,
   LuRotateCcw,
   LuSend,
+  LuSparkles,
+  LuZap,
 } from "react-icons/lu";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -23,6 +25,7 @@ import { toaster } from "@/components/ui/toaster";
 import {
   mergePullRequest,
   repositoryError,
+  setPullRequestAutoMerge,
   submitPullRequestReview,
   updatePullRequest,
   type PullRequestDetailData,
@@ -33,19 +36,25 @@ import { cn } from "@/lib/utils";
 interface PullRequestMergeSectionProps {
   vmUuid?: string;
   repoPath?: string;
+  repoSlug?: string;
   pull: PullRequestDetailData;
   failingChecksCount: number;
+  pendingChecksCount?: number;
   onPullUpdated: (updated: PullRequestDetailData) => void;
   onMerged: () => void;
+  onResolveConflictsWithAI?: () => void;
 }
 
 export function PullRequestMergeSection({
   vmUuid,
   repoPath,
+  repoSlug,
   pull,
   failingChecksCount,
+  pendingChecksCount = 0,
   onPullUpdated,
   onMerged,
+  onResolveConflictsWithAI,
 }: PullRequestMergeSectionProps) {
   const { t } = useTranslation("git");
   const [mergeMethod, setMergeMethod] = useState<"merge" | "squash" | "rebase">("squash");
@@ -54,10 +63,17 @@ export function PullRequestMergeSection({
   const [commitMessage, setCommitMessage] = useState("");
   const [deleteBranch, setDeleteBranch] = useState(true);
   const [merging, setMerging] = useState(false);
+  const [togglingAutoMerge, setTogglingAutoMerge] = useState(false);
   const [togglingState, setTogglingState] = useState(false);
   const [togglingDraft, setTogglingDraft] = useState(false);
 
-  if (!vmUuid || !repoPath) return null;
+  useEffect(() => {
+    setCommitTitle(`${pull.title} (#${pull.number})`);
+    setCommitMessage("");
+    setShowMergeForm(false);
+  }, [pull.number, pull.title]);
+
+  if (!vmUuid || (!repoPath && !repoSlug)) return null;
 
   const isMerged = pull.state === "merged" || Boolean(pull.merged_at);
   const isClosed = pull.state === "closed" && !isMerged;
@@ -68,7 +84,8 @@ export function PullRequestMergeSection({
     setTogglingDraft(true);
     try {
       const res = await updatePullRequest(vmUuid, pull.number, {
-        path: repoPath,
+        path: repoPath || "",
+        repo: repoSlug,
         draft: nextDraft,
       });
       if (res.pull_request) onPullUpdated(res.pull_request);
@@ -87,7 +104,8 @@ export function PullRequestMergeSection({
     setTogglingState(true);
     try {
       const res = await updatePullRequest(vmUuid, pull.number, {
-        path: repoPath,
+        path: repoPath || "",
+        repo: repoSlug,
         state: nextState,
       });
       if (res.pull_request) onPullUpdated(res.pull_request);
@@ -105,11 +123,37 @@ export function PullRequestMergeSection({
     }
   };
 
+  const handleToggleAutoMerge = async (enabled: boolean) => {
+    setTogglingAutoMerge(true);
+    try {
+      const res = await setPullRequestAutoMerge(vmUuid, pull.number, {
+        path: repoPath || "",
+        repo: repoSlug,
+        enabled,
+        merge_method: mergeMethod,
+        commit_title: commitTitle.trim() || undefined,
+        sha: pull.head_sha || undefined,
+      });
+      if (res.pull_request) onPullUpdated(res.pull_request);
+      toaster.create({
+        title: enabled
+          ? `Auto-merge enabled (${mergeMethod}) for PR #${pull.number}`
+          : `Auto-merge disabled for PR #${pull.number}`,
+        type: "success",
+      });
+    } catch (err) {
+      toaster.create({ title: repositoryError(err), type: "error" });
+    } finally {
+      setTogglingAutoMerge(false);
+    }
+  };
+
   const handleConfirmMerge = async () => {
     setMerging(true);
     try {
       const res = await mergePullRequest(vmUuid, pull.number, {
-        path: repoPath,
+        path: repoPath || "",
+        repo: repoSlug,
         merge_method: mergeMethod,
         commit_title: commitTitle.trim() || undefined,
         commit_message: commitMessage,
@@ -283,6 +327,36 @@ export function PullRequestMergeSection({
                 </Button>
               )}
 
+              {hasConflicts && onResolveConflictsWithAI && (
+                <Button
+                  size="sm"
+                  onClick={onResolveConflictsWithAI}
+                  className="h-8 gap-1.5 bg-indigo-600 text-xs text-white hover:bg-indigo-700"
+                >
+                  <LuSparkles className="h-3.5 w-3.5" />
+                  <span>Resolve Conflicts with AI</span>
+                </Button>
+              )}
+
+              {!hasConflicts && (pull.auto_merge || pendingChecksCount > 0 || failingChecksCount > 0) && (
+                <Button
+                  type="button"
+                  variant={pull.auto_merge ? "secondary" : "outline"}
+                  size="sm"
+                  loading={togglingAutoMerge}
+                  onClick={() => void handleToggleAutoMerge(!pull.auto_merge)}
+                  className={cn(
+                    "h-8 gap-1.5 text-xs",
+                    pull.auto_merge &&
+                      "border-indigo-500/35 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+                  )}
+                  title="Automatically merge once all required checks and reviews pass"
+                >
+                  <LuZap className="h-3.5 w-3.5" />
+                  <span>{pull.auto_merge ? "Auto-merge ON" : "Auto-merge"}</span>
+                </Button>
+              )}
+
               <Button
                 variant="ghost"
                 size="sm"
@@ -369,6 +443,7 @@ export function PullRequestMergeSection({
 interface PullRequestReviewComposerProps {
   vmUuid?: string;
   repoPath?: string;
+  repoSlug?: string;
   pullNumber: number;
   headSha?: string;
   onReviewSubmitted: (review: PullRequestReview) => void;
@@ -380,6 +455,7 @@ interface PullRequestReviewComposerProps {
 export function PullRequestReviewComposer({
   vmUuid,
   repoPath,
+  repoSlug,
   pullNumber,
   headSha,
   onReviewSubmitted,
@@ -399,7 +475,12 @@ export function PullRequestReviewComposer({
   const [body, setBody] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  if (!vmUuid || !repoPath) return null;
+  useEffect(() => {
+    setBody("");
+    setEvent("APPROVE");
+  }, [pullNumber]);
+
+  if (!vmUuid || (!repoPath && !repoSlug)) return null;
   if (isControlled && !open) return null;
 
   const submit = async (e: React.FormEvent) => {
@@ -412,7 +493,8 @@ export function PullRequestReviewComposer({
     setSubmitting(true);
     try {
       const res = await submitPullRequestReview(vmUuid, pullNumber, {
-        path: repoPath,
+        path: repoPath || "",
+        repo: repoSlug,
         event,
         body: body.trim(),
         commit_id: headSha,

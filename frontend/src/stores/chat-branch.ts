@@ -49,3 +49,18 @@ export function getActiveWorktreeForProject(projectUuid?: string | null): Active
   if (!projectUuid) return null;
   return useChatBranchStore.getState().activeByProject[projectUuid] || null;
 }
+
+export function getWorktreeProjectKey(input: {
+  localTarget?: { kind: string; folderPath?: string; containerName?: string; workdir?: string } | null;
+  projectUuid?: string | null;
+}): string | null {
+  const lt = input.localTarget;
+  if (lt?.kind === "docker" && lt.containerName) {
+    const wd = (lt.workdir || "/workspace").replace(/\/+$/, "") || "/workspace";
+    return wd !== "/workspace" ? `docker:${lt.containerName}:${wd}` : null;
+  }
+  if ((lt?.kind === "local" || lt?.kind === "folder") && lt.folderPath) {
+    return input.projectUuid || `local:${lt.folderPath.replace(/\\/g, "/").replace(/\/+$/, "")}`;
+  }
+  return input.projectUuid || null;
+}

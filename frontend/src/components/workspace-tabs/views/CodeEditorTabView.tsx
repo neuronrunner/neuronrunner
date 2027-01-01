@@ -9,6 +9,7 @@ import {
   LuChevronUp,
   LuCircleAlert,
   LuFileCode2,
+  LuGitCommitHorizontal,
   LuGitCompareArrows,
   LuInfo,
   LuLoader,
@@ -30,7 +31,10 @@ import {
 } from "@/lib/desktop-bridge";
 import { API_BASE, authedAxios } from "@/lib/axios";
 import {
+  LOCAL_REPOSITORY_UUID,
   repositoryRequest,
+  type RepositoryBlameLine,
+  type RepositoryBlameResponse,
   type WorkspaceRepository,
 } from "@/lib/repository-api";
 import {
@@ -325,6 +329,10 @@ export const CodeEditorTabView: React.FC<Props> = ({ tab }) => {
   });
   const [showDiffView, setShowDiffView] = useState(false);
   const [diffInline, setDiffInline] = useState(false);
+  const [gitRepoLoc, setGitRepoLoc] = useState<{ uuid: string; repoPath: string; relativeFile: string } | null>(null);
+  const [blameEnabled, setBlameEnabled] = useState(false);
+  const [blameLoading, setBlameLoading] = useState(false);
+  const [blameByLine, setBlameByLine] = useState<Map<number, RepositoryBlameLine>>(() => new Map());
 
   // Linting / Problems state
   const [externalDiagnostics, setExternalDiagnostics] = useState<EditorDiagnostic[]>([]);
@@ -438,11 +446,26 @@ export const CodeEditorTabView: React.FC<Props> = ({ tab }) => {
           const data = res?.ok ? (res.data as LocalGitFileHeadResult | undefined) : undefined;
           if (!data?.isGitRepo) {
             setIsGitTrackedOrRepo(false);
+            setGitRepoLoc(null);
             setHeadContent(null);
             setGitChanges({ added: [], modified: [], deleted: [] });
             return;
           }
           setIsGitTrackedOrRepo(true);
+          if (data.repoRoot && data.relativePath) {
+            const dockerPrefix = localFilePath.match(/^(docker:\/\/[^/]+)/)?.[1] || "";
+            const canonicalRepoPath =
+              dockerPrefix && !data.repoRoot.startsWith("docker://")
+                ? `${dockerPrefix}${data.repoRoot.startsWith("/") ? data.repoRoot : `/${data.repoRoot}`}`
+                : data.repoRoot;
+            setGitRepoLoc({
+              uuid: LOCAL_REPOSITORY_UUID,
+              repoPath: canonicalRepoPath,
+              relativeFile: data.relativePath,
+            });
+          } else {
+            setGitRepoLoc(null);
+          }
           if (data.originalContent !== null && data.originalContent !== undefined) {
             setHeadContent(data.originalContent);
             setGitChanges(computeLineChangesFromContents(data.originalContent, contentRef.current));
@@ -469,10 +492,16 @@ export const CodeEditorTabView: React.FC<Props> = ({ tab }) => {
           const match = findEnclosingRepo(tab.filePath, repos);
           if (!match) {
             setIsGitTrackedOrRepo(false);
+            setGitRepoLoc(null);
             setHeadContent(null);
             setGitChanges({ added: [], modified: [], deleted: [] });
             return;
           }
+          setGitRepoLoc({
+            uuid: sandboxUuid,
+            repoPath: match.repoPath,
+            relativeFile: match.relativeFile,
+          });
           const diffRes = await repositoryRequest<{ diff?: string; truncated?: boolean }>(
             sandboxUuid,
             "git/file-diff",
@@ -514,6 +543,39 @@ export const CodeEditorTabView: React.FC<Props> = ({ tab }) => {
       controller.abort();
     };
   }, [isLoading, tab.isContentLoaded, tab.filePath, isLocalFile, localFilePath, desktopBridge, sandboxUuid, refreshTick]);
+
+  // Load per-line Git Blame when user toggles Blame on
+  useEffect(() => {
+    if (!blameEnabled || !gitRepoLoc) {
+      setBlameLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setBlameLoading(true);
+    repositoryRequest<RepositoryBlameResponse>(
+      gitRepoLoc.uuid,
+      "git/blame",
+      { path: gitRepoLoc.repoPath, file: gitRepoLoc.relativeFile },
+      controller.signal,
+    )
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const map = new Map<number, RepositoryBlameLine>();
+        for (const entry of res?.lines || []) {
+          map.set(entry.line, entry);
+        }
+        setBlameByLine(map);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setBlameByLine(new Map());
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setBlameLoading(false);
+      });
+    return () => controller.abort();
+  }, [blameEnabled, gitRepoLoc, refreshTick]);
+
+  const activeLineBlame = blameEnabled ? blameByLine.get(cursorPos.line) || null : null;
 
   // Recompute Git gutter markers live as the user edits against HEAD content
   useEffect(() => {
@@ -966,6 +1028,19 @@ export const CodeEditorTabView: React.FC<Props> = ({ tab }) => {
             </span>
           )}
 
+          {gitRepoLoc && !showDiffView && (
+            <Button
+              size="xs"
+              variant={blameEnabled ? "secondary" : "outline"}
+              onClick={() => setBlameEnabled((v) => !v)}
+              className="h-[24px] px-2 text-[11px] gap-1"
+              title="Toggle inline Git Blame for current line"
+            >
+              <LuGitCommitHorizontal className="h-3 w-3" />
+              <span>Blame</span>
+            </Button>
+          )}
+
           {canShowDiff && (
             <Button
               size="xs"
@@ -1028,6 +1103,36 @@ export const CodeEditorTabView: React.FC<Props> = ({ tab }) => {
           </Button>
         </div>
       </div>
+
+      {/* Inline Git Blame bar for active line */}
+      {blameEnabled && !showDiffView && (
+        <div className="flex items-center gap-2 border-b border-border/40 bg-muted/25 px-3 py-1 text-[11px] text-muted-foreground shrink-0">
+          <LuGitCommitHorizontal className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+          <span className="font-mono text-[10px] text-foreground/70 shrink-0">L{cursorPos.line}</span>
+          {blameLoading ? (
+            <span>Loading git blame…</span>
+          ) : activeLineBlame ? (
+            <>
+              <span className="font-medium text-foreground truncate max-w-[140px]">
+                {activeLineBlame.author || "Uncommitted"}
+              </span>
+              {activeLineBlame.date && (
+                <span className="shrink-0 text-[10px] opacity-80">
+                  {new Date(activeLineBlame.date).toLocaleDateString()}
+                </span>
+              )}
+              <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-[9.5px] text-foreground/80">
+                {activeLineBlame.hash.slice(0, 7)}
+              </span>
+              <span className="min-w-0 flex-1 truncate text-foreground/85" title={activeLineBlame.summary}>
+                {activeLineBlame.summary || "Not committed yet"}
+              </span>
+            </>
+          ) : (
+            <span>Not committed yet (untracked or unsaved line)</span>
+          )}
+        </div>
+      )}
 
       {/* Monaco Editor / DiffEditor Container */}
       <div className="flex-1 w-full min-h-0 relative bg-background">

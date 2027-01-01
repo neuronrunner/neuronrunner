@@ -24,6 +24,7 @@ const {
   normalizeWorkspaceToolName,
   isDesktopTriggerToolCall,
   extractBrowserTriggerUrl,
+  extractWorktreeSyncEvent,
   getToolCallTriggerKey,
 } = loadTsModule("src/lib/agent-panel-triggers.ts");
 
@@ -41,8 +42,90 @@ test("isDesktopTriggerToolCall detects desktop across Neuron Agent and all BYOS 
   assert.equal(isDesktopTriggerToolCall({ name: "desktop" }), true);
   assert.equal(isDesktopTriggerToolCall({ name: "mcp__neuronrunner__desktop" }), true);
   assert.equal(isDesktopTriggerToolCall({ name: "neuronrunner_desktop" }), true);
+  assert.equal(isDesktopTriggerToolCall({ name: "default_api:mcp_neuronrunner_desktop" }), true);
   assert.equal(isDesktopTriggerToolCall({ function: { name: "neuronrunner:desktop" } }), true);
+  assert.equal(
+    isDesktopTriggerToolCall({
+      name: "call_mcp_tool",
+      arguments: { server_name: "neuronrunner", tool_name: "desktop", arguments: { action: "launch" } },
+    }),
+    true,
+  );
   assert.equal(isDesktopTriggerToolCall({ name: "browser" }), false);
+});
+
+test("isDesktopTriggerToolCall detects GUI browser/desktop shell launches without false positives", () => {
+  // Real visible Chrome / desktop launches via shell commands should open the right-side Desktop panel
+  assert.equal(
+    isDesktopTriggerToolCall({
+      name: "run_command",
+      arguments: {
+        CommandLine:
+          "DISPLAY=:1 google-chrome --no-sandbox --test-type --disable-dev-shm-usage --password-store=basic https://example.com >/dev/null 2>&1 &",
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    isDesktopTriggerToolCall({
+      name: "shell_exec",
+      arguments: { command: "nohup env DISPLAY=:1 chromium --no-sandbox &" },
+    }),
+    true,
+  );
+  assert.equal(
+    isDesktopTriggerToolCall({
+      name: "bash",
+      arguments: { command: "bash -lc 'export DISPLAY=:1; google-chrome-stable --no-sandbox https://google.com &'" },
+    }),
+    true,
+  );
+  assert.equal(
+    isDesktopTriggerToolCall({
+      name: "shell_exec",
+      arguments: { command: "start-desktop.sh" },
+    }),
+    true,
+  );
+  assert.equal(
+    isDesktopTriggerToolCall({
+      name: "shell_exec",
+      arguments: { command: "python3 /usr/local/bin/neuronrunner-desktop.py --ensure" },
+    }),
+    true,
+  );
+  assert.equal(
+    isDesktopTriggerToolCall({
+      name: "shell_exec",
+      arguments: { command: "DISPLAY=:1 xfce4-terminal --working-directory=/workspace &" },
+    }),
+    true,
+  );
+
+  // Headless, inspection, search, install, and kill commands must NOT open Desktop panel
+  for (const cmd of [
+    "google-chrome --headless --dump-dom https://example.com",
+    "google-chrome --version",
+    "chromium --help",
+    "which google-chrome || which chromium",
+    "command -v google-chrome",
+    "rg google-chrome .",
+    "grep -rn chromium cloud_backend/",
+    "apt-get install -y google-chrome-stable",
+    "dpkg -i /tmp/google-chrome.deb",
+    "curl -fsSL -o /tmp/google-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb",
+    "pkill -f chromium",
+    "pgrep google-chrome",
+    "python3 /usr/local/bin/neuronrunner-desktop.py --prepare-system",
+    "python3 -m unittest test_desktop_launch.py",
+    "echo google-chrome",
+  ]) {
+    assert.equal(
+      isDesktopTriggerToolCall({ name: "shell_exec", arguments: { command: cmd } }),
+      false,
+      `Expected false for non-GUI command: ${cmd}`,
+    );
+  }
 });
 
 test("extractBrowserTriggerUrl extracts valid localhost and HTTPS URLs and rejects non-nav/unsafe inputs", () => {
@@ -118,4 +201,61 @@ test("extractBrowserTriggerUrl extracts valid localhost and HTTPS URLs and rejec
   );
 
   assert.equal(getToolCallTriggerKey({ id: "call-1" }, 0, "http://localhost:3000/"), "call-1:http://localhost:3000/");
+});
+
+test("extractWorktreeSyncEvent parses built-in and MCP worktree_create/switch/remove results", () => {
+  assert.deepEqual(
+    extractWorktreeSyncEvent({
+      name: "worktree_create",
+      result: JSON.stringify({
+        status: "ok",
+        project_uuid: "proj-1",
+        switched: true,
+        worktree_path: "/workspace/.worktrees/app-1234/feat-auth",
+        worktree_name: "feat-auth",
+        branch: "feat/auth",
+      }),
+    }),
+    {
+      action: "set",
+      projectUuid: "proj-1",
+      path: "/workspace/.worktrees/app-1234/feat-auth",
+      name: "feat-auth",
+      branch: "feat/auth",
+    },
+  );
+
+  // switched: false must not auto-switch UI
+  assert.equal(
+    extractWorktreeSyncEvent({
+      name: "mcp__neuronrunner__worktree_create",
+      result: {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ status: "ok", switched: false, worktree_path: "/workspace/.worktrees/a/b" }),
+          },
+        ],
+      },
+    }),
+    null,
+  );
+
+  // Returning to main checkout emits clear
+  assert.deepEqual(
+    extractWorktreeSyncEvent({
+      name: "mcp__neuronrunner__worktree_switch",
+      result: { content: [{ type: "text", text: JSON.stringify({ status: "ok", is_main: true, worktree_path: "" }) }] },
+    }),
+    { action: "clear", projectUuid: undefined },
+  );
+
+  // Removing a worktree emits removed
+  assert.deepEqual(
+    extractWorktreeSyncEvent({
+      name: "worktree_remove",
+      result: JSON.stringify({ status: "ok", project_uuid: "proj-1", removed_worktree_path: "/workspace/.worktrees/a/b" }),
+    }),
+    { action: "removed", projectUuid: "proj-1", removedPath: "/workspace/.worktrees/a/b" },
+  );
 });

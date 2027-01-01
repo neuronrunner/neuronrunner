@@ -103,8 +103,8 @@
   },
   "seo": {
     "landing": {
-      "title": "Neuron Runner — Agentes de IA na nuvem com VM Linux isolada e VNC ao vivo",
-      "description": "Cada projeto recebe uma VM Linux isolada, desktop VNC ao vivo, navegador e terminal. Delegue uma tarefa — seu agente escreve, executa e entrega código na nuvem sem tocar na sua máquina."
+      "title": "Neuron Runner — Dê um computador ao seu agente de IA. Localmente ou na nuvem.",
+      "description": "Execute seu agente em um contêiner Docker local ou em uma VM remota na nuvem. Acompanhe o trabalho ao vivo de qualquer lugar."
     },
     "pricing": {
       "title": "Preços e planos de computação",
@@ -112,11 +112,48 @@
       "description": "Computação de sandbox na nuvem por segundo e planos de assinatura para agentes de IA autônomos: Free (US$ 10 de crédito inicial), Pro (US$ 20), Max (US$ 50) e Team (US$ 200), com VMs Linux dedicadas, BYOS e BYOK sem markup."
     }
   },
+  "changelog": "Novidades",
+  "tour": {
+    "prompt": "Instrução",
+    "play": "Reproduzir demo",
+    "pause": "Pausar demo",
+    "cloudAction": "Iniciar na nuvem",
+    "localAction": "Baixar Desktop",
+    "subscriptions": "Use sua assinatura atual",
+    "sleepHint": "Veja o que acontece quando o notebook entra em suspensão.",
+    "awake": "Notebook ativo",
+    "asleep": "Em suspensão",
+    "localRun": "Rodando localmente",
+    "localSleep": "Pausado durante a suspensão",
+    "localBody": "Use o processador e a memória do computador em um contêiner local, sem custos de computação na nuvem.",
+    "cloudRun": "Rodando na nuvem",
+    "cloudSleep": "Continua na nuvem",
+    "cloudBody": "Execute builds e testes em uma máquina remota dedicada. Seu agente continua trabalhando com o notebook em suspensão.",
+    "sshLink": "Já tem servidor? Conecte via SSH",
+    "close": "Feche o notebook.",
+    "continue": "Continue criando.",
+    "mobile": "Acompanhe o agente na nuvem pelo celular. Confira os testes e revise o pull request quando estiver pronto.",
+    "stack": "Funciona com suas ferramentas.",
+    "integrations": "Ver integrações",
+    "open": "Código aberto para explorar.",
+    "inspect": "Confira como os agentes funcionam e hospede o Neuron Runner na sua infraestrutura.",
+    "costQ": "Quanto custa executar localmente?",
+    "costA": "Você usa seu hardware sem pagar por computação na nuvem. O provedor pode cobrar pelo modelo ou pelo uso da API.",
+    "keysQ": "Posso usar minhas chaves de API?",
+    "keysA": "Sim. Conecte uma assinatura compatível ou use uma chave de API do seu provedor.",
+    "folderQ": "Posso trabalhar sem Docker?",
+    "folderA": "Sim. Abra uma pasta de projeto local no Desktop. No Linux, o bubblewrap faz o isolamento.",
+    "sshQ": "Posso usar meu servidor?",
+    "sshA": "Sim. Adicione o servidor via SSH no Desktop e escolha-o como espaço de trabalho.",
+    "hostQ": "Posso hospedar o Neuron Runner?",
+    "hostA": "Sim. Siga as instruções do repositório no GitHub para implantar o backend e o aplicativo web.",
+    "final": "Dê ao seu agente a primeira tarefa."
+  },
   "hero": {
     "badge": "Agentes na nuvem open source · VM Linux dedicada e VNC ao vivo",
-    "titleLine1": "Seu agente trabalha na nuvem.",
-    "titleLine2": "Com o próprio computador.",
-    "subtitle": "Cada projeto recebe uma VM Linux isolada, desktop VNC ao vivo, navegador e terminal. Delegue uma tarefa — seu agente escreve, executa e entrega código na nuvem sem tocar na sua máquina.",
+    "titleLine1": "Dê um computador ao seu agente de IA.",
+    "titleLine2": "Localmente ou na nuvem.",
+    "subtitle": "Execute seu agente em um contêiner Docker local ou em uma VM remota na nuvem. Acompanhe o trabalho ao vivo de qualquer lugar.",
     "launchCta": "Iniciar um agente",
     "signInCta": "Entrar",
     "chipsAriaLabel": "Fluxos de trabalho compatíveis",
@@ -343,8 +380,8 @@
     }
   },
   "cta": {
-    "title": "Inicie seu agente na nuvem em segundos.",
-    "description": "Conecte um repositório, escolha um modelo de ponta e deixe seu agente construir, testar e entregar direto da própria máquina na nuvem.",
+    "title": "Onde seu agente vai trabalhar?",
+    "description": "Use o Docker local para evitar custos de computação na nuvem. Com uma VM na nuvem, seu agente continua trabalhando mesmo com o computador desligado.",
     "launchButton": "Inicie seu agente na nuvem",
     "pricingButton": "Ver preços detalhados",
     "discordButton": "Dúvidas? Converse diretamente com o fundador no Discord"

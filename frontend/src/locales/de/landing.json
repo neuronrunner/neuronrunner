@@ -103,8 +103,8 @@
   },
   "seo": {
     "landing": {
-      "title": "Neuron Runner — Cloud-KI-Agenten mit isolierter Linux-VM & Live-VNC",
-      "description": "Jedes Projekt erhält eine isolierte Linux-VM, einen Live-VNC-Desktop, Browser und Terminal. Delegiere eine Aufgabe — dein Agent schreibt, testet und liefert Code in der Cloud, ohne deinen Rechner zu berühren."
+      "title": "Neuron Runner — Gib deinem KI-Agenten einen Computer. Lokal oder in der Cloud.",
+      "description": "Starte deinen Agenten in einem lokalen Docker-Container oder auf einer entfernten Cloud-VM. Verfolge seine Arbeit von überall live."
     },
     "pricing": {
       "title": "Preise & Compute-Tarife",
@@ -112,11 +112,48 @@
       "description": "Sekundengenaue Cloud-Sandbox-Rechenleistung und Abopläne für autonome KI-Agenten: Free ($10 Startguthaben), Pro ($20), Max ($50) und Team ($200), mit dedizierten Linux-VMs sowie BYOS und BYOK ohne Aufschlag."
     }
   },
+  "changelog": "Änderungen",
+  "tour": {
+    "prompt": "Auftrag",
+    "play": "Demo abspielen",
+    "pause": "Demo anhalten",
+    "cloudAction": "In der Cloud starten",
+    "localAction": "Desktop-App laden",
+    "subscriptions": "Nutze dein bestehendes Abo",
+    "sleepHint": "Was passiert, wenn dein Laptop in den Ruhezustand wechselt?",
+    "awake": "Laptop aktiv",
+    "asleep": "Ruhezustand",
+    "localRun": "Läuft lokal",
+    "localSleep": "Im Ruhezustand pausiert",
+    "localBody": "Nutze CPU und Arbeitsspeicher deines Rechners für einen lokalen Container. Es fallen keine Cloud-Rechenkosten an.",
+    "cloudRun": "Läuft in der Cloud",
+    "cloudSleep": "Läuft in der Cloud weiter",
+    "cloudBody": "Starte Builds und Tests auf einer dedizierten VM. Dein Agent arbeitet weiter, wenn dein Laptop schläft.",
+    "sshLink": "Eigener Server? Per SSH verbinden",
+    "close": "Laptop zuklappen.",
+    "continue": "Weiterentwickeln.",
+    "mobile": "Verfolge deinen Cloud-Agenten auf dem Handy. Prüfe Testergebnisse und den fertigen Pull Request.",
+    "stack": "Passt zu deinen Tools.",
+    "integrations": "Integrationen ansehen",
+    "open": "Offener Quellcode.",
+    "inspect": "Prüfe, wie Agenten arbeiten, und betreibe Neuron Runner auf deiner eigenen Infrastruktur.",
+    "costQ": "Was kostet die lokale Ausführung?",
+    "costA": "Du nutzt eigene Hardware ohne Cloud-Rechenkosten. Für Modellabos oder API-Aufrufe können Kosten anfallen.",
+    "keysQ": "Kann ich eigene API-Schlüssel nutzen?",
+    "keysA": "Ja. Verbinde ein unterstütztes Abo oder nutze den API-Schlüssel deines Modellanbieters.",
+    "folderQ": "Geht es ohne Docker?",
+    "folderA": "Ja. Öffne in der Desktop-App einen lokalen Projektordner. Unter Linux isoliert bubblewrap den Ordner.",
+    "sshQ": "Kann ich meinen Server nutzen?",
+    "sshA": "Ja. Füge ihn in der Desktop-App per SSH hinzu und wähle ihn als Arbeitsbereich.",
+    "hostQ": "Kann ich Neuron Runner selbst hosten?",
+    "hostA": "Ja. Im GitHub-Repository findest du die Anleitung für Backend und Web-App.",
+    "final": "Gib deinem Agenten den ersten Auftrag."
+  },
   "hero": {
     "badge": "Open-Source-Cloud-Agenten · Dedizierte Linux-VM & Live-VNC",
-    "titleLine1": "Dein Agent arbeitet in der Cloud.",
-    "titleLine2": "Mit seinem eigenen Computer.",
-    "subtitle": "Jedes Projekt erhält eine isolierte Linux-VM, einen Live-VNC-Desktop, Browser und Terminal. Delegiere eine Aufgabe — dein Agent schreibt, testet und liefert Code in der Cloud, ohne deinen Rechner zu berühren.",
+    "titleLine1": "Gib deinem KI-Agenten einen Computer.",
+    "titleLine2": "Lokal oder in der Cloud.",
+    "subtitle": "Starte deinen Agenten in einem lokalen Docker-Container oder auf einer entfernten Cloud-VM. Verfolge seine Arbeit von überall live.",
     "launchCta": "Agenten starten",
     "signInCta": "Anmelden",
     "chipsAriaLabel": "Unterstützte Workflows",
@@ -343,8 +380,8 @@
     }
   },
   "cta": {
-    "title": "Starte deinen Cloud-Agenten in Sekunden.",
-    "description": "Verbinde ein Repository, wähle ein Frontier-Modell und lass deinen Agenten auf seiner eigenen Cloud-Maschine bauen, testen und ausliefern.",
+    "title": "Wo soll dein Agent arbeiten?",
+    "description": "Mit Docker vor Ort sparst du dir die Cloud-Rechenkosten. Auf einer Cloud-VM arbeitet dein Agent auch bei ausgeschaltetem Laptop weiter.",
     "launchButton": "Cloud-Agenten starten",
     "pricingButton": "Detaillierte Preise ansehen",
     "discordButton": "Fragen? Chatte direkt mit dem Gründer auf Discord"

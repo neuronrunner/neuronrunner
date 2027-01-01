@@ -50,6 +50,21 @@ import {
 } from "@/lib/reasoning";
 import useWorkspacesStore from "@/stores/workspaces";
 import { toaster } from "@/components/ui/toaster";
+import {
+    LOCAL_AGENT_PROVIDER_CHANGED_EVENT,
+    LOCAL_AGENT_TARGET_CHANGED_EVENT,
+    getActiveLocalAgentProvider,
+    getActiveLocalAgentTarget,
+    type ActiveLocalAgentSelection,
+} from "@/lib/request-stream";
+import type { LocalAgentTarget } from "@/lib/desktop-bridge-types";
+
+const LOCAL_PROVIDER_TO_MODEL_SCOPE: Record<Exclude<ActiveLocalAgentSelection, "neuron">, string> = {
+    claude: "anthropic_sub",
+    codex: "openai_sub",
+    opencode: "opencode_sub",
+    antigravity: "antigravity_sub",
+};
 
 interface ModelWithType {
     name?: string;
@@ -117,6 +132,33 @@ const PromptInput: React.FC<PromptInputProps> = ({
     const { t, i18n } = useTranslation("chat");
     const [message, setMessage] = useState(initialValue || "");
     const [isMobile, setIsMobile] = useState(false);
+    const [activeLocalTarget, setActiveLocalTargetState] = useState<LocalAgentTarget | null>(() =>
+        typeof getActiveLocalAgentTarget === "function" ? getActiveLocalAgentTarget() : null
+    );
+    const [activeLocalProvider, setActiveLocalProviderState] = useState<ActiveLocalAgentSelection | null>(() =>
+        typeof getActiveLocalAgentProvider === "function" ? getActiveLocalAgentProvider() : null
+    );
+
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const onTargetChanged = () =>
+            setActiveLocalTargetState(typeof getActiveLocalAgentTarget === "function" ? getActiveLocalAgentTarget() : null);
+        const onProviderChanged = () =>
+            setActiveLocalProviderState(typeof getActiveLocalAgentProvider === "function" ? getActiveLocalAgentProvider() : null);
+        window.addEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+        window.addEventListener(LOCAL_AGENT_PROVIDER_CHANGED_EVENT, onProviderChanged);
+        return () => {
+            window.removeEventListener(LOCAL_AGENT_TARGET_CHANGED_EVENT, onTargetChanged);
+            window.removeEventListener(LOCAL_AGENT_PROVIDER_CHANGED_EVENT, onProviderChanged);
+        };
+    }, []);
+
+    const localProviderScope = useMemo(() => {
+        if (!activeLocalTarget) return null;
+        if (!activeLocalProvider) return activeLocalTarget.kind === "docker" ? "opencode_sub" : null;
+        if (activeLocalProvider === "neuron") return "neuron";
+        return LOCAL_PROVIDER_TO_MODEL_SCOPE[activeLocalProvider] ?? null;
+    }, [activeLocalProvider, activeLocalTarget]);
 
     useEffect(() => {
         const checkMobile = () => {
@@ -777,7 +819,20 @@ const PromptInput: React.FC<PromptInputProps> = ({
             add(rm);
         });
         const normalizedCurrent = currentModel ? normalizeModelName(currentModel) : "";
-        if (normalizedCurrent) {
+        const currentObj = (searchResults || []).find((m: any) => m.name === normalizedCurrent);
+        const inferredCurrentScope = (() => {
+            const p = currentObj?.provider_name;
+            if (p === "anthropic_sub" || normalizedCurrent.includes("-byos-claude-")) return "anthropic_sub";
+            if (p === "openai_sub" || normalizedCurrent.includes("-byos-gpt-") || normalizedCurrent.includes("-byos-codex-")) return "openai_sub";
+            if (p === "antigravity_sub" || normalizedCurrent.includes("-byos-antigravity-")) return "antigravity_sub";
+            if (p === "opencode_sub" || normalizedCurrent.includes("-byos-opencode-")) return "opencode_sub";
+            return "neuron";
+        })();
+
+        // Filter models to only those belonging to the currently active Cloud / Local Agent.
+        const activeProviderMatch = localProviderScope || inferredCurrentScope;
+
+        if (normalizedCurrent && (!localProviderScope || inferredCurrentScope === localProviderScope)) {
             add({
                 name: normalizedCurrent,
                 display_name: cleanDisplayNameStr(normalizedCurrent),
@@ -790,17 +845,6 @@ const PromptInput: React.FC<PromptInputProps> = ({
         if ((recentModels || []).length === 0 && (searchResults || []).length === 0) {
             DEFAULT_PLATFORM_MODELS.forEach(add);
         }
-
-        // Filter models to only those belonging to the currently active Cloud Agent
-        const activeProviderMatch = (() => {
-            const currentObj = (searchResults || []).find((m: any) => m.name === normalizedCurrent);
-            const p = currentObj?.provider_name;
-            if (p === "anthropic_sub" || normalizedCurrent.includes("-byos-claude-")) return "anthropic_sub";
-            if (p === "openai_sub" || normalizedCurrent.includes("-byos-gpt-") || normalizedCurrent.includes("-byos-codex-")) return "openai_sub";
-            if (p === "antigravity_sub" || normalizedCurrent.includes("-byos-antigravity-")) return "antigravity_sub";
-            if (p === "opencode_sub" || normalizedCurrent.includes("-byos-opencode-")) return "opencode_sub";
-            return "neuron";
-        })();
 
         const inferProvider = (m: AvailableModelItem): string => {
             if (m.providerName === "anthropic_sub" || m.name.includes("-byos-claude-")) return "anthropic_sub";
@@ -860,7 +904,7 @@ const PromptInput: React.FC<PromptInputProps> = ({
             (a, b) => Number(Boolean(b.isFreeTier)) - Number(Boolean(a.isFreeTier))
         );
         return grouped;
-    }, [currentModel, defaultReasoningEffort, reasoningMode, reasoningTiers, recentModels, searchResults, showReasoningOptions]);
+    }, [currentModel, defaultReasoningEffort, localProviderScope, reasoningMode, reasoningTiers, recentModels, searchResults, showReasoningOptions]);
 
     const findMatchingModelItem = useCallback(
         (targetName: string) => {
@@ -962,14 +1006,21 @@ const PromptInput: React.FC<PromptInputProps> = ({
         </>
     );
 
+    const showModelSelector = Boolean(
+        currentModel && (!localProviderScope || allAvailableModels.length > 0)
+    );
+
     const currentModelDisplayName = useMemo(() => {
         if (!currentModel) return "";
         const normalized = currentModel === "deepseek-v4.1-flash" ? "deepseek-v4.1-flash-1017" : currentModel;
         const matched = findMatchingModelItem(normalized) || findMatchingModelItem(currentModel);
         if (matched?.displayName) return matched.displayName.replace(/\s*\(1017\)/g, "").replace(/\s*\(BYOS\)\s*$/i, "").trim();
+        if (localProviderScope && allAvailableModels.length > 0) {
+            return allAvailableModels[0].displayName.replace(/\s*\(1017\)/g, "").replace(/\s*\(BYOS\)\s*$/i, "").trim();
+        }
         if (normalized === "deepseek-v4.1-flash-1017") return "DeepSeek V4.1 Flash";
         return currentModel.includes("/") ? currentModel.split("/").pop() || currentModel : currentModel;
-    }, [currentModel, findMatchingModelItem]);
+    }, [allAvailableModels, currentModel, findMatchingModelItem, localProviderScope]);
 
     return (
         <div ref={wrapperRef} style={style} className={cn("group/prompt-wrapper relative w-full transition-all duration-300", className)}>
@@ -1153,14 +1204,14 @@ const PromptInput: React.FC<PromptInputProps> = ({
                         {!compact && (
                             <>
                                 <CloudAgentSelector variant="composer" />
-                                {currentModel && (
+                                {showModelSelector && (
                                     <span className="h-3.5 w-px bg-border/70 shrink-0" aria-hidden="true" />
                                 )}
                             </>
                         )}
 
                         {/* Unified Model & Reasoning Selector */}
-                        {currentModel && (
+                        {showModelSelector && (
                             <DropdownMenu open={modelDropdownOpen} onOpenChange={setModelDropdownOpen}>
                                 <DropdownMenuTrigger asChild>
                                     <button

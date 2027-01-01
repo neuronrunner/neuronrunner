@@ -1,12 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { Trans, useTranslation } from "react-i18next";
 import {
+  LuArrowDown,
   LuCheck,
   LuCircleAlert,
   LuCircleCheck,
+  LuCircleDot,
   LuCircleX,
+  LuExternalLink,
+  LuGitMerge,
   LuLoaderCircle,
   LuMilestone,
   LuPlus,
@@ -16,11 +21,11 @@ import {
   LuUser,
   LuX,
 } from "react-icons/lu";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { PrMarkdown } from "@/components/git/pr-markdown";
 import { Button } from "@/components/ui/button";
 import { toaster } from "@/components/ui/toaster";
 import { labelChipStyle, RepositoryLoading, RepositoryTimestamp } from "@/components/git/repository-ui";
+import { extractLinkedIssueNumbers } from "@/lib/pr-diff-utils";
 import {
   getGithubRepositoryMetadata,
   getPullRequestCheckDetail,
@@ -39,29 +44,49 @@ import { cn } from "@/lib/utils";
 interface PullRequestSidebarProps {
   vmUuid?: string;
   repoPath?: string;
+  repoSlug?: string;
+  repoName?: string;
   pull: PullRequestDetailData;
   reviews: PullRequestReview[];
+  checks?: PullRequestCheck[];
+  onJumpToMerge?: () => void;
+  onResolveConflictsWithAI?: () => void;
   onPullUpdated: (updated: PullRequestDetailData) => void;
 }
 
 export function PullRequestSidebar({
   vmUuid,
   repoPath,
+  repoSlug,
+  repoName,
   pull,
   reviews,
+  checks = [],
+  onJumpToMerge,
+  onResolveConflictsWithAI,
   onPullUpdated,
 }: PullRequestSidebarProps) {
   const { t, i18n } = useTranslation("git");
+  const navigate = useNavigate();
+  const linkedIssueNumbers = useMemo(
+    () => extractLinkedIssueNumbers(pull.body || "", pull.head, pull.title),
+    [pull.body, pull.head, pull.title],
+  );
   const [repoLabels, setRepoLabels] = useState<IssueLabel[]>([]);
   const [collaborators, setCollaborators] = useState<IssueAssignee[]>([]);
   const [editingSection, setEditingSection] = useState<"reviewers" | "assignees" | "labels" | null>(null);
   const [draftInput, setDraftInput] = useState("");
   const [busySection, setBusySection] = useState<"reviewers" | "assignees" | "labels" | null>(null);
+  const canMutateGithub = Boolean(vmUuid && (repoPath || repoSlug));
 
   useEffect(() => {
-    if (!vmUuid || !repoPath) return;
+    setRepoLabels([]);
+    setCollaborators([]);
+    setEditingSection(null);
+    setDraftInput("");
+    if (!canMutateGithub || !vmUuid) return;
     const controller = new AbortController();
-    getGithubRepositoryMetadata(vmUuid, repoPath, controller.signal)
+    getGithubRepositoryMetadata(vmUuid, repoPath || "", controller.signal, repoSlug)
       .then((res) => {
         if (controller.signal.aborted) return;
         setRepoLabels(res.labels || []);
@@ -69,17 +94,22 @@ export function PullRequestSidebar({
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [vmUuid, repoPath]);
+  }, [canMutateGithub, vmUuid, repoPath, repoSlug]);
 
   const labels = pull.labels || [];
   const assignees = pull.assignees || [];
   const requestedReviewers = pull.requested_reviewers || [];
   const milestone = pull.milestone;
 
-  // Latest review decision per reviewer
+  // Latest review decision per reviewer (do not let a follow-up COMMENTED review erase APPROVED / CHANGES_REQUESTED)
   const latestReviewByAuthor: Record<string, PullRequestReview> = {};
   for (const r of reviews) {
-    if (r.author) latestReviewByAuthor[r.author] = r;
+    if (!r.author) continue;
+    const isDecision =
+      r.state === "APPROVED" || r.state === "CHANGES_REQUESTED" || r.state === "DISMISSED";
+    if (isDecision || !latestReviewByAuthor[r.author]) {
+      latestReviewByAuthor[r.author] = r;
+    }
   }
 
   const allReviewerLogins = Array.from(
@@ -95,11 +125,12 @@ export function PullRequestSidebar({
       remove_reviewers?: string[];
     }
   ) => {
-    if (!vmUuid || !repoPath) return;
+    if (!canMutateGithub || !vmUuid) return;
     setBusySection(section);
     try {
       const res = await updatePullRequestMetadata(vmUuid, pull.number, {
-        path: repoPath,
+        path: repoPath || "",
+        repo: repoSlug,
         ...payload,
       });
       if (res.pull_request) onPullUpdated(res.pull_request);
@@ -141,15 +172,199 @@ export function PullRequestSidebar({
     }
   };
 
+  const failingChecks = checks.filter(
+    (c) => c.conclusion === "failure" || c.conclusion === "timed_out",
+  ).length;
+  const pendingChecks = checks.filter(
+    (c) => c.status === "in_progress" || c.status === "queued",
+  ).length;
+  const approvedCount = Object.values(latestReviewByAuthor).filter(
+    (r) => r.state === "APPROVED",
+  ).length;
+  const changesRequestedCount = Object.values(latestReviewByAuthor).filter(
+    (r) => r.state === "CHANGES_REQUESTED",
+  ).length;
+  const isMerged = pull.state === "merged" || Boolean(pull.merged_at);
+  const isClosed = pull.state === "closed" && !isMerged;
+  const isDraft = pull.state === "draft" || Boolean(pull.draft && !isClosed && !isMerged);
+  const hasConflicts = pull.mergeable === false;
+  const isReadyToMerge =
+    !isMerged && !isClosed && !isDraft && !hasConflicts && failingChecks === 0 && changesRequestedCount === 0;
+
   return (
     <div className="space-y-5 lg:border-l lg:border-border lg:pl-6">
+      {/* MERGE READINESS CARD */}
+      {!isMerged && !isClosed && (
+        <div
+          className={cn(
+            "space-y-2.5 rounded-xl border p-3 text-xs",
+            hasConflicts || failingChecks > 0 || changesRequestedCount > 0
+              ? "border-amber-500/30 bg-amber-500/5"
+              : isDraft
+                ? "border-border bg-muted/20"
+                : "border-emerald-500/30 bg-emerald-500/5",
+          )}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-semibold text-foreground">
+              <LuGitMerge
+                className={cn(
+                  "h-3.5 w-3.5",
+                  isReadyToMerge
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : "text-amber-600 dark:text-amber-400",
+                )}
+              />
+              <span>
+                {isDraft
+                  ? "Draft PR"
+                  : hasConflicts
+                    ? "Merge conflicts"
+                    : failingChecks > 0
+                      ? `${failingChecks} check${failingChecks === 1 ? "" : "s"} failing`
+                      : changesRequestedCount > 0
+                        ? "Changes requested"
+                        : pendingChecks > 0
+                          ? "Checks running"
+                          : "Ready to merge"}
+              </span>
+            </span>
+          </div>
+
+          <ul className="space-y-1 text-[11px] text-muted-foreground">
+            <li className="flex items-center justify-between">
+              <span>Checks</span>
+              <span
+                className={cn(
+                  "font-medium",
+                  failingChecks > 0
+                    ? "text-rose-600 dark:text-rose-400"
+                    : pendingChecks > 0
+                      ? "text-blue-600 dark:text-blue-400"
+                      : checks.length > 0
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-muted-foreground",
+                )}
+              >
+                {checks.length === 0
+                  ? "None"
+                  : failingChecks > 0
+                    ? `${failingChecks} failed`
+                    : pendingChecks > 0
+                      ? `${pendingChecks} running`
+                      : `${checks.length}/${checks.length} passed`}
+              </span>
+            </li>
+            <li className="flex items-center justify-between">
+              <span>Reviews</span>
+              <span
+                className={cn(
+                  "font-medium",
+                  changesRequestedCount > 0
+                    ? "text-rose-600 dark:text-rose-400"
+                    : approvedCount > 0
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-muted-foreground",
+                )}
+              >
+                {changesRequestedCount > 0
+                  ? `${changesRequestedCount} requested`
+                  : approvedCount > 0
+                    ? `${approvedCount} approved`
+                    : "None yet"}
+              </span>
+            </li>
+            <li className="flex items-center justify-between">
+              <span>Conflicts</span>
+              <span
+                className={cn(
+                  "font-medium",
+                  hasConflicts
+                    ? "text-amber-600 dark:text-amber-400"
+                    : pull.mergeable == null
+                      ? "text-muted-foreground"
+                      : "text-emerald-600 dark:text-emerald-400",
+                )}
+              >
+                {hasConflicts ? "Has conflicts" : pull.mergeable == null ? "Checking…" : "Clean"}
+              </span>
+            </li>
+          </ul>
+
+          {hasConflicts && onResolveConflictsWithAI && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={onResolveConflictsWithAI}
+              className="h-7 w-full gap-1.5 bg-indigo-600 text-[11px] text-white hover:bg-indigo-700"
+            >
+              <LuSparkles className="h-3 w-3" />
+              <span>Resolve conflicts with AI</span>
+            </Button>
+          )}
+
+          {onJumpToMerge && (
+            <Button
+              type="button"
+              size="sm"
+              variant={isReadyToMerge ? "default" : "outline"}
+              onClick={onJumpToMerge}
+              className={cn(
+                "h-7 w-full gap-1.5 text-[11px]",
+                isReadyToMerge && "bg-emerald-600 text-white hover:bg-emerald-700",
+              )}
+            >
+              <LuArrowDown className="h-3 w-3" />
+              <span>{isDraft ? "Go to draft controls" : "Jump to merge"}</span>
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* LINKED ISSUES */}
+      {linkedIssueNumbers.length > 0 && (
+        <div>
+          <h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Linked Issues
+          </h4>
+          <div className="space-y-1.5">
+            {linkedIssueNumbers.map((num) => (
+              <div
+                key={num}
+                className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-2.5 py-1.5 text-xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => navigate(`/issues?issue=${num}`)}
+                  className="flex min-w-0 items-center gap-1.5 font-medium text-foreground hover:text-primary"
+                >
+                  <LuCircleDot className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                  <span className="truncate font-mono">Issue #{num}</span>
+                </button>
+                {(repoSlug || repoName) && (repoSlug || repoName || "").includes("/") && (
+                  <a
+                    href={`https://github.com/${repoSlug || repoName}/issues/${num}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                    title="Open issue on GitHub"
+                  >
+                    <LuExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* REVIEWERS */}
       <div>
         <div className="mb-2 flex items-center justify-between">
           <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
             {t("pullRequests.reviewers")}
           </h4>
-          {vmUuid && repoPath && (
+          {canMutateGithub && (
             <button
               type="button"
               onClick={() => {
@@ -238,7 +453,7 @@ export function PullRequestSidebar({
                     ) : revObj?.state === "CHANGES_REQUESTED" ? (
                       <LuCircleX className="h-3.5 w-3.5 text-rose-500" title="Changes requested" />
                     ) : null}
-                    {reqObj && vmUuid && repoPath && (
+                    {reqObj && canMutateGithub && (
                       <button
                         type="button"
                         onClick={() => toggleReviewer(login)}
@@ -264,7 +479,7 @@ export function PullRequestSidebar({
           <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
             {t("common.assignees")}
           </h4>
-          {vmUuid && repoPath && (
+          {canMutateGithub && (
             <button
               type="button"
               onClick={() => {
@@ -345,7 +560,7 @@ export function PullRequestSidebar({
                   )}
                   <span className="truncate font-medium text-foreground">@{assignee.login}</span>
                 </span>
-                {vmUuid && repoPath && (
+                {canMutateGithub && (
                   <button
                     type="button"
                     onClick={() => toggleAssignee(assignee.login)}
@@ -368,7 +583,7 @@ export function PullRequestSidebar({
           <h4 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
             {t("common.labels")}
           </h4>
-          {vmUuid && repoPath && (
+          {canMutateGithub && (
             <button
               type="button"
               onClick={() => {
@@ -446,7 +661,7 @@ export function PullRequestSidebar({
                 title={label.description || label.name}
               >
                 <span>{label.name}</span>
-                {vmUuid && repoPath && (
+                {canMutateGithub && (
                   <button
                     type="button"
                     onClick={() => toggleLabel(label.name)}
@@ -514,6 +729,7 @@ export function PullRequestSidebar({
 interface PullRequestChecksPanelProps {
   vmUuid?: string;
   repoPath?: string;
+  repoSlug?: string;
   pullNumber: number;
   headRef: string;
   headSha?: string;
@@ -527,6 +743,7 @@ interface PullRequestChecksPanelProps {
 export function PullRequestChecksPanel({
   vmUuid,
   repoPath,
+  repoSlug,
   pullNumber,
   headRef,
   headSha,
@@ -542,13 +759,19 @@ export function PullRequestChecksPanel({
   const [loadingCheckId, setLoadingCheckId] = useState<number | null>(null);
   const [rerunningId, setRerunningId] = useState<number | null>(null);
   const [preparingAiId, setPreparingAiId] = useState<number | null>(null);
+  const canMutateGithub = Boolean(vmUuid && (repoPath || repoSlug));
+
+  useEffect(() => {
+    setCheckDetails({});
+    setExpandedCheckId(null);
+  }, [pullNumber, headSha, repoPath, repoSlug]);
 
   const fetchCheckLogs = async (checkId: number): Promise<PullRequestCheckDetailResponse | null> => {
-    if (!vmUuid || !repoPath) return null;
+    if (!canMutateGithub || !vmUuid) return null;
     if (checkDetails[checkId]) return checkDetails[checkId];
     setLoadingCheckId(checkId);
     try {
-      const detail = await getPullRequestCheckDetail(vmUuid, pullNumber, checkId, repoPath);
+      const detail = await getPullRequestCheckDetail(vmUuid, pullNumber, checkId, repoPath || "", undefined, repoSlug);
       setCheckDetails((prev) => ({ ...prev, [checkId]: detail }));
       return detail;
     } catch (err) {
@@ -569,10 +792,15 @@ export function PullRequestChecksPanel({
   };
 
   const handleRerun = async (checkId: number) => {
-    if (!vmUuid || !repoPath || rerunningId) return;
+    if (!canMutateGithub || !vmUuid || rerunningId) return;
     setRerunningId(checkId);
     try {
-      await rerunPullRequestCheck(vmUuid, pullNumber, checkId, repoPath);
+      await rerunPullRequestCheck(vmUuid, pullNumber, checkId, repoPath || "", repoSlug);
+      setCheckDetails((prev) => {
+        const next = { ...prev };
+        delete next[checkId];
+        return next;
+      });
       toaster.create({ title: t("pullRequests.rerunTriggeredToast"), type: "success" });
       onRefreshChecks();
     } catch (err) {
@@ -630,7 +858,15 @@ export function PullRequestChecksPanel({
             }}
           />
         </div>
-        <Button variant="ghost" size="sm" onClick={onRefreshChecks} className="h-7 gap-1 text-xs">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setCheckDetails({});
+            onRefreshChecks();
+          }}
+          className="h-7 gap-1 text-xs"
+        >
           <LuRotateCw className={cn("h-3 w-3", loading && "animate-spin")} />
           {t("common.refresh")}
         </Button>
@@ -713,7 +949,7 @@ export function PullRequestChecksPanel({
                       </Button>
                     )}
 
-                    {vmUuid && repoPath && !isRunning && (
+                    {canMutateGithub && !isRunning && (
                       <Button
                         size="sm"
                         variant="ghost"
@@ -726,7 +962,7 @@ export function PullRequestChecksPanel({
                       </Button>
                     )}
 
-                    {vmUuid && repoPath && (
+                    {canMutateGithub && (
                       <Button
                         size="sm"
                         variant="outline"
@@ -752,11 +988,7 @@ export function PullRequestChecksPanel({
                               <p className="mb-1 font-semibold text-foreground">{detail.output.title}</p>
                             )}
                             {detail.output.summary && (
-                              <div className="prose prose-sm dark:prose-invert max-w-none text-xs">
-                                <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>
-                                  {detail.output.summary}
-                                </ReactMarkdown>
-                              </div>
+                              <PrMarkdown compact>{detail.output.summary}</PrMarkdown>
                             )}
                           </div>
                         )}

@@ -94,6 +94,7 @@ export function getActiveLocalAgentTarget(): LocalAgentTarget | null {
 
 export function setActiveLocalAgentTarget(target: LocalAgentTarget | null): void {
   if (typeof window === "undefined") return;
+  const previous = getActiveLocalAgentTarget();
   try {
     if (!target) {
       window.localStorage?.removeItem(LOCAL_AGENT_TARGET_STORAGE_KEY);
@@ -103,17 +104,31 @@ export function setActiveLocalAgentTarget(target: LocalAgentTarget | null): void
   } catch {
     // Ignore storage errors
   }
+  const switchedToNewDocker =
+    target?.kind === "docker" &&
+    (previous?.kind !== "docker" || previous.containerName !== target.containerName);
+  if (switchedToNewDocker) {
+    // OpenCode works out of the box inside Docker containers (free models, no sign-in needed).
+    setActiveLocalAgentProvider("opencode");
+  }
   window.dispatchEvent(new CustomEvent(LOCAL_AGENT_TARGET_CHANGED_EVENT, { detail: target }));
 }
 
 const LOCAL_AGENT_PROVIDER_STORAGE_KEY = "nr_desktop_local_agent_provider";
 export const LOCAL_AGENT_PROVIDER_CHANGED_EVENT = "nr-desktop:local-agent-provider-changed";
+export type ActiveLocalAgentSelection = Exclude<LocalAgentProvider, "auto"> | "neuron";
 
-export function getActiveLocalAgentProvider(): Exclude<LocalAgentProvider, "auto"> | null {
+export function getActiveLocalAgentProvider(): ActiveLocalAgentSelection | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage?.getItem(LOCAL_AGENT_PROVIDER_STORAGE_KEY);
-    if (raw === "claude" || raw === "codex" || raw === "opencode" || raw === "antigravity") {
+    if (
+      raw === "claude" ||
+      raw === "codex" ||
+      raw === "opencode" ||
+      raw === "antigravity" ||
+      raw === "neuron"
+    ) {
       return raw;
     }
   } catch {
@@ -122,7 +137,7 @@ export function getActiveLocalAgentProvider(): Exclude<LocalAgentProvider, "auto
   return null;
 }
 
-export function setActiveLocalAgentProvider(provider: Exclude<LocalAgentProvider, "auto"> | null): void {
+export function setActiveLocalAgentProvider(provider: ActiveLocalAgentSelection | null): void {
   if (typeof window === "undefined") return;
   try {
     if (!provider) {

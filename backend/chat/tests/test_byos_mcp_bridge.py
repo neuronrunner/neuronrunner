@@ -186,3 +186,58 @@ class ByosMcpBridgeTests(TestCase):
         self.assertIn("<saved_context>", without_mem)
         self.assertIn("/pull-requests?repo=", with_mem)
         self.assertIn("/pull-requests?repo=", without_mem)
+        self.assertIn("google-chrome", with_mem)
+        self.assertIn('desktop(action="launch", command="google-chrome', with_mem)
+
+    def test_guest_runner_writes_mcp_server_to_user_home_when_var_lib_is_not_writable(self):
+        from chat.services.byos_runner import _GUEST_BYOS_RUNNER, normalize_byos_line
+
+        self.assertIn("Path(_home) / '.neuronrunner' / 'byos_mcp_server.py'", _GUEST_BYOS_RUNNER)
+        self.assertIn("mcp_local_desktop_only", _GUEST_BYOS_RUNNER)
+
+        # Verify Antigravity call_mcp_tool wrapper & default_api prefix normalization
+        wrapped = normalize_byos_line(
+            "antigravity_sub",
+            json.dumps({
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 1,
+                    "step_type": "tool",
+                    "state": "ACTIVE",
+                    "tool_name": "default_api:call_mcp_tool",
+                    "tool_id": "agy_wrap_1",
+                    "tool_info": {
+                        "name": "call_mcp_tool",
+                        "parameters": {
+                            "server_name": "neuronrunner",
+                            "tool_name": "desktop",
+                            "arguments": {"action": "launch", "command": "google-chrome"},
+                        },
+                    },
+                },
+            }),
+        )
+        self.assertEqual(wrapped[0]["name"], "desktop")
+        self.assertEqual(json.loads(wrapped[0]["arguments"]), {"action": "launch", "command": "google-chrome"})
+
+    def test_byos_mcp_server_script_converts_desktop_image_url_to_mcp_image_block(self):
+        ns: dict = {}
+        exec(compile(BYOS_MCP_SERVER_SCRIPT, "byos_mcp_server.py", "exec"), ns)
+        ns["_bridge_call"] = lambda _payload: {
+            "result": {
+                "status": "ok",
+                "action": "launch",
+                "image_url": "data:image/png;base64,ZmFrZQ==",
+            }
+        }
+        reply = ns["_handle"]({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {"name": "desktop", "arguments": {"action": "launch", "command": "google-chrome"}},
+        })
+        content = reply["result"]["content"]
+        self.assertEqual(len(content), 2)
+        self.assertEqual(content[0]["type"], "text")
+        self.assertNotIn("image_url", json.loads(content[0]["text"]))
+        self.assertEqual(content[1], {"type": "image", "data": "ZmFrZQ==", "mimeType": "image/png"})

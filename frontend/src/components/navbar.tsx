@@ -24,6 +24,7 @@ export interface NavbarProps {
 
 const Navbar = (_props?: NavbarProps) => {
   const { t } = useTranslation("auth");
+  const { t: tLanding } = useTranslation("landing");
   const auth = useAuthStore();
   const pathname = usePathname();
   const openSignin = useSigninStore((s) => s.setOpen);
@@ -80,12 +81,11 @@ const Navbar = (_props?: NavbarProps) => {
     );
 
   const hasPricingRoute = frontendExtension.routes.some((r) => r.path === "/pricing");
-  const hasBlogRoute = frontendExtension.routes.some((r) => r.path === "/blog");
   const navLinks = [
     ...(hasPricingRoute ? [{ to: "/pricing", label: t("navbar.links.pricing") }] : []),
     { to: "/download", label: t("navbar.links.download", { defaultValue: "Download" }) },
     { to: "/integrations", label: t("navbar.links.integrations") },
-    ...(hasBlogRoute ? [{ to: "/blog", label: t("navbar.links.blog", { defaultValue: "Blog" }) }] : []),
+    { to: "/changelog", label: tLanding("changelog") },
     ...(env.ENABLE_DOCS ? [{ to: "/docs", label: t("navbar.links.docs") }] : []),
   ];
   const isActive = (to: string) => pathname === to || (to !== "/" && pathname.startsWith(`${to}/`));

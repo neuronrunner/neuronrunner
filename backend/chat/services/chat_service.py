@@ -439,13 +439,24 @@ class ChatService:
         merged.append(VIEW_IMAGE_TOOL)
         merged.append(IMAGE_SEARCH_TOOL)
         if conversation is not None:
-            # The issue tracker belongs to an environment, so only chats bound to one get the tools.
+            # The issue tracker and Git worktrees belong to an environment, so only chats bound to one get the tools.
             from chat.tools.issues import ISSUE_TOOLS
+            from chat.tools.worktrees import WORKTREE_TOOLS
             from sandbox.services.sandbox_service import SandboxBootstrapService as _Bootstrap
 
-            if _Bootstrap.conversation_project(conversation):
+            project = _Bootstrap.conversation_project(conversation)
+            if project:
                 present = {tool.get("function", {}).get("name") for tool in merged}
-                merged.extend(tool for tool in ISSUE_TOOLS if tool["function"]["name"] not in present)
+                extra_tools = (
+                    (*ISSUE_TOOLS, *WORKTREE_TOOLS)
+                    if getattr(project, "runtime_kind", "cloud") != "local"
+                    else tuple(ISSUE_TOOLS)
+                )
+                merged.extend(
+                    tool
+                    for tool in extra_tools
+                    if tool["function"]["name"] not in present
+                )
 
         merged.extend(mcp_tools)
         # Keep sandbox routing private even with older database tool schemas.
@@ -564,6 +575,7 @@ class ChatService:
             "- view_image(source or sources): Open one image with source, or up to 8 image URLs/workspace photos together with sources. Batch related images in one call for comparison. All successfully opened images are automatically added to your next request's visual context. Use this to inspect images; use Markdown to show them to the user.\n"
             "- Present images directly as Markdown: ![caption](https://example.com/photo.jpg) or ![caption](/workspace/project/photo.png). The UI resolves workspace files automatically. Put multiple image references on consecutive lines or consecutive paragraphs to show them side by side. Do not call display_image or paste base64 image data.\n"
             "- issue_list/issue_get/issue_create/issue_comment/issue_update: The environment's issue tracker. When this conversation was started from an issue, report progress with issue_comment and, once the change is ready, issue_update (status in_review plus branch and pr_url). Open a new issue with issue_create for separate problems you find; never close issues yourself.\n"
+            "- worktree_list/worktree_create/worktree_switch/worktree_remove: Manage isolated Git worktrees for this project. When working on a separate feature, fix, or parallel branch — or when the user asks for a worktree — ALWAYS use worktree_create instead of raw `git worktree add` so the conversation, Files, Git, and Terminal panels stay synchronized.\n"
             "- Pull request links: When you open or reference a pull request for a workspace repository in your reply, NEVER link to github.com. Always link to NeuronRunner's built-in Pull Requests page using a relative Markdown link: [PR #<number>](/pull-requests?repo=<owner>/<repo>&pr=<number>) (for example, [PR #42](/pull-requests?repo=acme/app&pr=42)).\n"
             "Proactively use these tools if the user mentions past interactions or asks about current events.\n"
             "Do NOT call memory/search tools on simple greetings or social chit-chat (e.g. 'hello', 'hi').\n"
@@ -583,9 +595,10 @@ class ChatService:
             "\n"
             "You can use: file_read, file_write, file_patch, shell_exec, "
             "list_directory, glob_files, file_content_search, directory_create, file_rename, http_request, and desktop.\n"
-            "- desktop(action, ...): Control the live Linux desktop (DISPLAY :1) and its virtual speaker (nr_speaker). "
+            "- desktop(action, ...): Control the live Linux desktop (DISPLAY :1, with Google Chrome pre-installed) and its virtual speaker (nr_speaker). "
             "Actions: screenshot, click, double_click, right_click, move_mouse, drag, scroll, press, write, launch, wait, screen_size, resize, start_recording, stop_recording. "
-            "When the user asks you to open the desktop, use a GUI/browser on the desktop, or do anything visually on the desktop, call the desktop tool immediately—calling it automatically opens the live Desktop panel in the user's UI so they can watch in real time. "
+            "When the user asks you to open Chrome, open the desktop, use a GUI/browser on the desktop, or do anything visually on the desktop, ALWAYS call the desktop tool immediately (e.g. desktop(action='launch', command='google-chrome https://example.com') or desktop(action='launch', command='google-chrome'))—calling it automatically starts the desktop and opens the live Desktop panel on the right side of the user's UI so they can watch in real time. "
+            "If you ever launch Google Chrome directly from shell_exec on the desktop, use: DISPLAY=:1 google-chrome --no-sandbox --test-type --disable-dev-shm-usage --password-store=basic --no-first-run --no-default-browser-check [URL] >/dev/null 2>&1 &. "
             "Visual actions automatically attach an updated screenshot to your next visual context so you can inspect the GUI without calling view_image separately.\n"
             "The shared runtime filesystem is /workspace. Relative file paths and the default shell cwd use the conversation's project directory specified below.\n"
             "Each shell_exec starts in that default cwd; a cd in one call does not carry over to the next. Always pass cwd explicitly when working in a subdirectory.\n"
@@ -2066,6 +2079,10 @@ class ChatService:
                 if project:
                     from sandbox.services.git_service import SandboxGitService
                     from sandbox.services.conversation_worktree import active_worktree_path
+                    try:
+                        self.conversation.refresh_from_db(fields=["worktree_path"])
+                    except Exception:  # noqa: BLE001
+                        pass
                     ws_path = active_worktree_path(self.conversation, project)
                     diff_res = SandboxGitService.get_diff(project, workspace_path=ws_path)
                     if getattr(self, "_pre_turn_diff", None) is not None and getattr(self, "_pre_turn_workspace_path", None) == ws_path:

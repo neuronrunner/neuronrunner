@@ -33,8 +33,27 @@ function resolveFromCoreNodeModules(): Plugin {
   };
 }
 
+function watchExternalDocs(): Plugin {
+  const docsSourceFile = path.resolve(frontendRoot, "src/app/docs/docs-source.ts");
+  return {
+    name: "watch-external-docs",
+    configureServer(server) {
+      server.watcher.add(docsDir);
+      const handleFsChange = (filePath: string) => {
+        if (!path.resolve(filePath).startsWith(docsDir)) return;
+        if (!filePath.endsWith(".md") && !filePath.endsWith("_category.json")) return;
+        const mod = server.moduleGraph.getModuleById(docsSourceFile);
+        if (mod) server.moduleGraph.invalidateModule(mod);
+        server.ws.send({ type: "full-reload" });
+      };
+      server.watcher.on("add", handleFsChange);
+      server.watcher.on("unlink", handleFsChange);
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [resolveFromCoreNodeModules(), react()],
+  plugins: [resolveFromCoreNodeModules(), watchExternalDocs(), react()],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

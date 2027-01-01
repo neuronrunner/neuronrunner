@@ -25,14 +25,15 @@ function load(filename) {
     if (id === '@/components/ui/toaster') return { toaster: { create() {} } };
     if (id === '@/lib/axios') return { workspaceHeaders: () => ({ 'X-Workspace-ID': 'test-workspace' }) };
     if (id === '@/i18n') return { __esModule: true, default: { t: k => k } };
-    if (id === '@/lib/request-stream') return { subscribeToRequest: mockSubscribeToRequest };
+    if (id === '@/lib/request-stream') return { subscribeToRequest: mockSubscribeToRequest, getActiveLocalAgentProvider: () => 'neuron', getActiveLocalAgentTarget: () => null };
     if (id === './sidebar') return { __esModule: true, default: { getState: () => sidebar } };
     if (id === './sandbox-projects') return { __esModule: true, default: { getState: () => projects } };
     if (id === './workspace-tabs') return { __esModule: true, default: { getState: () => ({ openChatTab() {} }) } };
     if (id === './vms') return { __esModule: true, default: { getState: () => ({ selectedVMUuid: null }) } };
     if (id === './search-models') return { __esModule: true, default: { getState: () => ({ models: [] }) } };
     if (id === './recent-models') return { __esModule: true, default: { getState: () => ({ recentModels: [] }) } };
-    if (id === '@/stores/chat-branch') return { useChatBranchStore: { getState: () => ({ pending: null, setPending() {} }) } };
+    if (id === '@/stores/chat-branch') return { getWorktreeProjectKey: () => null, useChatBranchStore: { getState: () => ({ pending: null, activeByProject: {}, setPending() {}, setActiveWorktree() {} }) } };
+    if (id === '@/hooks/use-repository-status') return { useRepositoryChanges: { getState: () => ({ changed() {} }) } };
     if (id === '@/lib/reasoning') return load(path.resolve(__dirname, '../src/lib/reasoning.ts'));
     if (id === '@/lib/browser-preview') return load(path.resolve(__dirname, '../src/lib/browser-preview.ts'));
     if (id === '@/lib/agent-panel-triggers') return load(path.resolve(__dirname, '../src/lib/agent-panel-triggers.ts'));

@@ -13,7 +13,14 @@ import {
   parseTscOutput,
 } from "../src/main/local-workspace/local-linter";
 import { LocalTerminalManager } from "../src/main/local-workspace/local-terminal";
-import { LocalDockerRuntime, parseDockerByteSize } from "../src/main/local-runtime/docker-runtime";
+import {
+  captureContainerAgentCredentials,
+  collectHostAgentCredentialFiles,
+  getLocalDockerCredentialCacheDir,
+  injectHostCredentialsIntoContainer,
+  LocalDockerRuntime,
+  parseDockerByteSize,
+} from "../src/main/local-runtime/docker-runtime";
 import { isAllowedOAuthPopupNavigation, isOAuthPopupRequest } from "../src/main/window-manager";
 
 test("LocalWorkspaceFs lists, reads, writes, renames, deletes, and protects root/home", async () => {
@@ -366,7 +373,7 @@ test("LocalWorkspaceGit initRepository creates empty git repo and guards unsafe 
   }
 });
 
-test("LocalDockerRuntime getDesktopUrl auto-starts stopped container and uses anti-black-screen Xvfb/x11vnc flags", async () => {
+test("LocalDockerRuntime getDesktopUrl auto-starts stopped container and launches XFCE desktop supervisor", async () => {
   const calls: string[][] = [];
   let running = false;
   const runtime = new LocalDockerRuntime({
@@ -384,10 +391,8 @@ test("LocalDockerRuntime getDesktopUrl auto-starts stopped container and uses an
       }
       if (args[0] === "exec") {
         const script = args[args.length - 1] || "";
-        assert.match(script, /-noxdamage/);
-        assert.match(script, /xsetroot -solid/);
-        assert.match(script, /0\.0\.0\.0:6080/);
-        assert.match(script, /rm -f \/tmp\/\.X1-lock/);
+        assert.match(script, /neuronrunner-desktop\.py --ensure/);
+        assert.match(script, /start-desktop\.sh/);
         return { ok: true, stdout: "", stderr: "" };
       }
       return { ok: true, stdout: "", stderr: "" };
@@ -624,4 +629,401 @@ test("LocalDockerRuntime resizeDesktop validates bounds and runs xrandr inside m
   assert.equal(fullRes.width, 1600);
   assert.equal(fullRes.height, 900);
   assert.match(execCalls[1].join(" "), /xrandr.*1600x900/);
+});
+
+test("injectHostCredentialsIntoContainer copies missing host credentials with 0600 perms and skips existing ones", async () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "nr-cred-home-"));
+  try {
+    fs.mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, ".gemini", "antigravity-cli"), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, ".config", "antigravity"), { recursive: true });
+    fs.writeFileSync(path.join(fakeHome, ".claude", ".credentials.json"), '{"token":"abc"}');
+    fs.writeFileSync(path.join(fakeHome, ".codex", "auth.json"), '{"api_key":"xyz"}');
+    fs.writeFileSync(path.join(fakeHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "tok");
+    // Keyring marker must NOT be injected into headless Docker containers
+    fs.writeFileSync(path.join(fakeHome, ".config", "antigravity", "credential-user-scope"), "scope");
+
+    const calls: string[][] = [];
+    const res = await injectHostCredentialsIntoContainer("nr-local-dev", {
+      homeDir: fakeHome,
+      commandRunner: async (_cmd, args) => {
+        calls.push(args);
+        if (args[0] === "exec" && args[1] === "nr-local-dev") {
+          // Simulate .codex/auth.json already present in container, while claude and antigravity token are missing
+          return {
+            ok: true,
+            stdout: [
+              "META:/home/sandbox\t10001\t10001",
+              "MISSING:.claude/.credentials.json",
+              "MISSING:.gemini/antigravity-cli/antigravity-oauth-token",
+            ].join("\n"),
+            stderr: "",
+          };
+        }
+        return { ok: true, stdout: "", stderr: "" };
+      },
+    });
+
+    assert.deepEqual(res.injected, [
+      ".claude/.credentials.json",
+      ".gemini/antigravity-cli/antigravity-oauth-token",
+    ]);
+    const cpCalls = calls.filter((c) => c[0] === "cp");
+    assert.equal(cpCalls.length, 2);
+    assert.equal(cpCalls[0][1], "-L");
+    assert.equal(cpCalls[0][3], "nr-local-dev:/home/sandbox/.claude/.credentials.json");
+    assert.equal(cpCalls[1][3], "nr-local-dev:/home/sandbox/.gemini/antigravity-cli/antigravity-oauth-token");
+    const chmodCall = calls.find((c) => c[0] === "exec" && c.join(" ").includes("chmod 600"));
+    assert.ok(chmodCall, "must lock down injected credential permissions");
+    assert.match(chmodCall.join(" "), /chown -h '10001:10001'/);
+
+    // Spoofed/malformed containerHome or non-numeric uid must be rejected before any root exec
+    const spoofCalls: string[][] = [];
+    const spoofRes = await injectHostCredentialsIntoContainer("nr-local-dev", {
+      homeDir: fakeHome,
+      commandRunner: async (_cmd, args) => {
+        spoofCalls.push(args);
+        return {
+          ok: true,
+          stdout: "META:/etc\troot\t0\nMISSING:.claude/.credentials.json\n",
+          stderr: "",
+        };
+      },
+    });
+    assert.deepEqual(spoofRes.injected, []);
+    assert.equal(spoofCalls.length, 1);
+
+    // Unmanaged container names must be ignored
+    const badRes = await injectHostCredentialsIntoContainer("evil-box", { homeDir: fakeHome });
+    assert.deepEqual(badRes.injected, []);
+
+    // Probe must also refresh stale container credential files when host copy is newer
+    const probeCall = calls.find((c) => c[0] === "exec" && c[1] === "nr-local-dev");
+    assert.ok(probeCall, "must probe container home and credential mtimes");
+    assert.match(probeCall.join(" "), /stat -c %Y/, "must compare host vs container mtime to refresh stale creds");
+
+    // Starting an existing stopped container must also inject host credentials
+    const startCalls: string[][] = [];
+    const runtime = new LocalDockerRuntime({
+      fileExists: (p) => p === path.join(fakeHome, ".claude", ".credentials.json"),
+      commandRunner: async (_cmd, args) => {
+        startCalls.push(args);
+        if (args[0] === "version") return { ok: true, stdout: "27.0.0", stderr: "" };
+        if (args[0] === "info") return { ok: true, stdout: "27.0.0", stderr: "" };
+        if (args[0] === "start") return { ok: true, stdout: "nr-local-dev", stderr: "" };
+        if (args[0] === "exec") {
+          return { ok: true, stdout: "META:/home/sandbox\t10001\t10001\nMISSING:.claude/.credentials.json\n", stderr: "" };
+        }
+        return { ok: true, stdout: "", stderr: "" };
+      },
+    });
+    const prevHome = process.env.HOME;
+    process.env.HOME = fakeHome;
+    try {
+      const started = await runtime.startContainer("nr-local-dev");
+      assert.equal(started.ok, true);
+      assert.ok(
+        startCalls.some((c) => c[0] === "cp" && c[3] === "nr-local-dev:/home/sandbox/.claude/.credentials.json"),
+        "startContainer must inject host credentials into the started container",
+      );
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+    }
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("LocalWorkspaceGit lists, creates, protects dirty/main, and removes linked Git worktrees", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nr-local-wt-"));
+  const repoDir = path.join(tmpRoot, "demo-repo");
+  fs.mkdirSync(repoDir, { recursive: true });
+  const gitSvc = new LocalWorkspaceGit();
+  try {
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Test User"], { cwd: repoDir });
+    fs.writeFileSync(path.join(repoDir, "README.md"), "# demo\n");
+    execFileSync("git", ["add", "README.md"], { cwd: repoDir });
+    execFileSync("git", ["commit", "-m", "initial"], { cwd: repoDir });
+
+    const initial = await gitSvc.listWorktrees(repoDir);
+    assert.equal(initial.worktrees.length, 1);
+    assert.equal(initial.worktrees[0].is_main, true);
+    assert.equal(initial.worktrees[0].branch, "main");
+
+    const createdRes = await gitSvc.createWorktree(repoDir, {
+      branch: "feat/auth",
+      base_branch: "main",
+      create_branch: true,
+    });
+    assert.ok(createdRes.created, "must return created worktree");
+    assert.equal(createdRes.created.branch, "feat/auth");
+    assert.equal(createdRes.worktrees.length, 2);
+    assert.equal(fs.existsSync(createdRes.created.path), true);
+
+    // Main checkout cannot be removed
+    await assert.rejects(() => gitSvc.removeWorktree(repoDir, initial.worktrees[0].path, true), /main project folder/i);
+
+    // Dirty worktree requires force=true
+    fs.writeFileSync(path.join(createdRes.created.path, "dirty.txt"), "uncommitted\n");
+    await assert.rejects(() => gitSvc.removeWorktree(repoDir, createdRes.created.path, false), /uncommitted changes/i);
+
+    const afterForce = await gitSvc.removeWorktree(repoDir, createdRes.created.path, true);
+    assert.equal(afterForce.worktrees.length, 1);
+    assert.equal(fs.existsSync(createdRes.created.path), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("captureContainerAgentCredentials caches container logins locally and collectHostAgentCredentialFiles reuses them", async () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "nr-cred-cache-"));
+  try {
+    const cacheDir = getLocalDockerCredentialCacheDir(fakeHome);
+    const res = await captureContainerAgentCredentials("nr-local-dev", {
+      homeDir: fakeHome,
+      commandRunner: async (_cmd, args) => {
+        if (args[0] === "exec") {
+          return {
+            ok: true,
+            stdout: [
+              "HOME:/home/sandbox",
+              "PRESENT:.gemini/antigravity-cli/antigravity-oauth-token\t1798477000",
+              "PRESENT:.codex/auth.json\t1798477000",
+            ].join("\n"),
+            stderr: "",
+          };
+        }
+        if (args[0] === "cp") {
+          const destPath = args[2];
+          fs.writeFileSync(destPath, '{"cached":true}');
+          return { ok: true, stdout: "", stderr: "" };
+        }
+        return { ok: true, stdout: "", stderr: "" };
+      },
+    });
+
+    assert.deepEqual(res.captured, [
+      ".gemini/antigravity-cli/antigravity-oauth-token",
+      ".codex/auth.json",
+    ]);
+    const agyCached = path.join(cacheDir, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    assert.equal(fs.existsSync(agyCached), true);
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(agyCached).mode & 0o777, 0o600);
+    }
+
+    // Future containers automatically pick up the locally cached credentials even when host home lacks them
+    // (mirroring Antigravity OAuth tokens across both legacy and unified filenames).
+    const collected = collectHostAgentCredentialFiles(fakeHome);
+    assert.deepEqual(
+      collected.map((e) => e.relPath),
+      [
+        ".codex/auth.json",
+        ".gemini/antigravity-cli/antigravity-oauth-token",
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+      ],
+    );
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("LocalWorkspaceGit Phase 1-3: discard, amend, undo, commit details, hunk stage/unstage, stash, merge/conflict, blame, AI heuristic", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nr-git-pro-"));
+  const repoDir = path.join(tmpRoot, "repo");
+  const gitSvc = new LocalWorkspaceGit();
+  const gitSync = (args: string[]) =>
+    execFileSync("git", args, { cwd: repoDir, stdio: "pipe", encoding: "utf8" });
+
+  try {
+    await gitSvc.initRepository(repoDir, { defaultBranch: "main" });
+    gitSync(["config", "user.name", "Test Dev"]);
+    gitSync(["config", "user.email", "test@example.com"]);
+
+    fs.writeFileSync(
+      path.join(repoDir, "app.ts"),
+      ["line1", "line2", "line3", "line4", "line5", "line6", "line7", "line8", "line9", "line10"].join("\n") + "\n",
+    );
+    const firstCommitStatus = await gitSvc.commit(repoDir, { message: "feat: initial app" });
+    assert.equal(firstCommitStatus.history.length, 1);
+    assert.ok(Array.isArray(firstCommitStatus.history[0].parents));
+    assert.ok(firstCommitStatus.history[0].refs.includes("main"));
+
+    // 1. Discard tracked + untracked changes
+    fs.writeFileSync(path.join(repoDir, "app.ts"), "dirty-content\n");
+    fs.writeFileSync(path.join(repoDir, "temp.txt"), "untracked\n");
+    const afterDiscard = await gitSvc.discard(repoDir, { all: true });
+    assert.equal(afterDiscard.files.length, 0);
+    assert.equal(fs.existsSync(path.join(repoDir, "temp.txt")), false);
+
+    // 2. Per-hunk staging & unstaging
+    fs.writeFileSync(
+      path.join(repoDir, "app.ts"),
+      ["line1-edited", "line2", "line3", "line4", "line5", "line6", "line7", "line8", "line9", "line10-edited"].join("\n") + "\n",
+    );
+    const diffRes = await gitSvc.getFileDiff(repoDir, "app.ts", "unstaged");
+    assert.match(diffRes.diff, /@@ -1,4 \+1,4 @@/);
+    // Stage only the first hunk
+    const firstHunkPatch = [
+      "diff --git a/app.ts b/app.ts",
+      "--- a/app.ts",
+      "+++ b/app.ts",
+      "@@ -1,4 +1,4 @@",
+      "-line1",
+      "+line1-edited",
+      " line2",
+      " line3",
+      " line4",
+      "",
+    ].join("\n");
+    const afterHunkStage = await gitSvc.applyHunk(repoDir, {
+      file: "app.ts",
+      patch: firstHunkPatch,
+      mode: "stage",
+    });
+    assert.equal(afterHunkStage.files[0].staged, true);
+    assert.equal(afterHunkStage.files[0].worktree_status, "M");
+    // Unstage that hunk
+    const afterHunkUnstage = await gitSvc.applyHunk(repoDir, {
+      file: "app.ts",
+      patch: firstHunkPatch,
+      mode: "unstage",
+    });
+    assert.equal(afterHunkUnstage.files[0].staged, false);
+
+    // 3. Heuristic commit message generator
+    const generated = await gitSvc.generateCommitMessage(repoDir);
+    assert.ok(generated.message.length > 5);
+    assert.match(generated.message, /app\.ts/);
+
+    // 4. Commit, amend, commit details, and undo last commit
+    const c2 = await gitSvc.commit(repoDir, { message: "feat: edit app" });
+    assert.equal(c2.history.length, 2);
+    const amended = await gitSvc.commit(repoDir, { message: "feat(app): edit lines 1 and 10", amend: true });
+    assert.equal(amended.history.length, 2);
+    assert.equal(amended.history[0].subject, "feat(app): edit lines 1 and 10");
+
+    const details = await gitSvc.getCommitDetails(repoDir, amended.head_commit);
+    assert.equal(details.subject, "feat(app): edit lines 1 and 10");
+    assert.equal(details.files.length, 1);
+    assert.equal(details.files[0].path, "app.ts");
+    assert.equal(details.files[0].additions, 2);
+    assert.equal(details.files[0].deletions, 2);
+
+    const fileDetail = await gitSvc.getCommitDetails(repoDir, amended.head_commit, "app.ts");
+    assert.match((fileDetail as { diff: string }).diff, /\+line1-edited/);
+
+    // 5. Git Blame
+    const blame = await gitSvc.getBlame(repoDir, "app.ts");
+    assert.equal(blame.lines.length, 10);
+    assert.equal(blame.lines[0].author, "Test Dev");
+    assert.equal(blame.lines[0].summary, "feat(app): edit lines 1 and 10");
+
+    // 6. Undo last commit (soft reset keeps changes staged)
+    const afterUndo = await gitSvc.undoLastCommit(repoDir);
+    assert.equal(afterUndo.history.length, 1);
+    assert.equal(afterUndo.files.length, 1);
+    assert.equal(afterUndo.files[0].staged, true);
+
+    // 7. Stash push / list / apply / drop
+    const pushedStash = await gitSvc.pushStash(repoDir, { message: "wip app edits", include_untracked: true });
+    assert.equal(pushedStash.stashes.length, 1);
+    assert.equal(pushedStash.status.files.length, 0);
+    const poppedStash = await gitSvc.applyStash(repoDir, { ref: "stash@{0}", pop: true });
+    assert.equal(poppedStash.stashes.length, 0);
+    assert.equal(poppedStash.status.files.length, 1);
+    await gitSvc.commit(repoDir, { message: "feat: restore stashed edits" });
+
+    // 8. Branch merge conflict + inline conflict resolution + branch delete
+    await gitSvc.switchBranch(repoDir, { branch: "feat/conflict", create: true });
+    fs.writeFileSync(path.join(repoDir, "conflict.txt"), "theirs-value\n");
+    await gitSvc.commit(repoDir, { message: "feat: theirs version" });
+
+    await gitSvc.switchBranch(repoDir, { branch: "main" });
+    fs.writeFileSync(path.join(repoDir, "conflict.txt"), "ours-value\n");
+    await gitSvc.commit(repoDir, { message: "feat: ours version" });
+
+    const mergeRes = await gitSvc.mergeBranch(repoDir, { branch: "feat/conflict" });
+    assert.equal(mergeRes.conflict, true);
+    assert.equal(mergeRes.has_conflicts, true);
+
+    const resolvedStatus = await gitSvc.resolveConflict(repoDir, { file: "conflict.txt", strategy: "both" });
+    assert.equal(resolvedStatus.has_conflicts, false);
+    const resolvedText = fs.readFileSync(path.join(repoDir, "conflict.txt"), "utf8");
+    assert.equal(resolvedText, "ours-value\ntheirs-value\n");
+
+    await gitSvc.commit(repoDir, { message: "merge: resolve conflict with both" });
+    const afterDelete = await gitSvc.deleteBranch(repoDir, { branch: "feat/conflict" });
+    assert.equal(afterDelete.branches.some((b) => b.name === "feat/conflict"), false);
+
+    // 9. Security & regression guards
+    // 9a. Ref name injection blocked
+    await assert.rejects(
+      () => gitSvc.initRepository(path.join(tmpRoot, "inj"), { defaultBranch: "main@{$(id)}" }),
+      /Invalid branch name/i,
+    );
+
+    // 9b. discard rejects ".", ".git", and gitignored files
+    fs.writeFileSync(path.join(repoDir, ".gitignore"), ".env\n");
+    fs.writeFileSync(path.join(repoDir, ".env"), "SECRET=keep\n");
+    await gitSvc.commit(repoDir, { message: "chore: ignore env" });
+    await assert.rejects(() => gitSvc.discard(repoDir, { files: ["."] }), /Invalid file path/i);
+    await assert.rejects(() => gitSvc.discard(repoDir, { files: [".git"] }), /Invalid file path/i);
+    await assert.rejects(() => gitSvc.discard(repoDir, { files: [".env"] }), /changed file/i);
+    assert.equal(fs.existsSync(path.join(repoDir, ".env")), true);
+
+    // 9c. getFileDiff does NOT fabricate diff for unmodified tracked files or gitignored files
+    const cleanDiff = await gitSvc.getFileDiff(repoDir, "app.ts", "unstaged");
+    assert.equal(cleanDiff.diff, "");
+    const envDiff = await gitSvc.getFileDiff(repoDir, ".env", "unstaged");
+    assert.equal(envDiff.diff, "");
+
+    // 9d. applyHunk rejects cross-file target and symlink mode 120000
+    const badTargetPatch = [
+      "diff --git a/other.ts b/other.ts",
+      "--- a/other.ts",
+      "+++ b/other.ts",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      "",
+    ].join("\n");
+    await assert.rejects(
+      () => gitSvc.applyHunk(repoDir, { file: "app.ts", patch: badTargetPatch, mode: "stage" }),
+      /unexpected file/i,
+    );
+    const symlinkPatch = [
+      "diff --git a/app.ts b/app.ts",
+      "new file mode 120000",
+      "--- /dev/null",
+      "+++ b/app.ts",
+      "@@ -0,0 +1 @@",
+      "+/etc/passwd",
+      "",
+    ].join("\n");
+    await assert.rejects(
+      () => gitSvc.applyHunk(repoDir, { file: "app.ts", patch: symlinkPatch, mode: "stage" }),
+      /Symlink mode/i,
+    );
+
+    // 9e. getCommitDetails accurately handles renamed files
+    gitSync(["mv", "conflict.txt", "resolved.txt"]);
+    const renameCommit = await gitSvc.commit(repoDir, { message: "refactor: rename conflict.txt" });
+    const renameDetails = await gitSvc.getCommitDetails(repoDir, renameCommit.head_commit);
+    assert.equal(renameDetails.files.length, 1);
+    assert.equal(renameDetails.files[0].path, "resolved.txt");
+    assert.equal(renameDetails.files[0].status, "renamed");
+
+    // 9f. undoLastCommit cleanly rejects an unborn repo with 0 commits
+    const emptyRepo = path.join(tmpRoot, "empty-repo");
+    await gitSvc.initRepository(emptyRepo, { defaultBranch: "main" });
+    await assert.rejects(() => gitSvc.undoLastCommit(emptyRepo), /no commits to undo/i);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

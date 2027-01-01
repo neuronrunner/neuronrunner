@@ -536,6 +536,56 @@ export function registerIpcHandlers(services: IPCServices): void {
           data = await services.localGit.commit(repoPath, {
             message: String(params.message || ""),
             staged_only: Boolean(params.staged_only),
+            amend: Boolean(params.amend),
+          });
+          break;
+        case "git/undo-commit":
+          data = await services.localGit.undoLastCommit(repoPath);
+          break;
+        case "git/discard":
+          data = await services.localGit.discard(repoPath, {
+            files: Array.isArray(params.files) ? (params.files as string[]) : undefined,
+            all: Boolean(params.all),
+          });
+          break;
+        case "git/commit-details":
+          data = await services.localGit.getCommitDetails(
+            repoPath,
+            String(params.hash || ""),
+            typeof params.file === "string" ? params.file : undefined,
+          );
+          break;
+        case "git/hunk":
+          data = await services.localGit.applyHunk(repoPath, {
+            file: String(params.file || ""),
+            patch: String(params.patch || ""),
+            mode: (params.mode as "stage" | "unstage" | "revert") || "stage",
+          });
+          break;
+        case "git/stash/list":
+          data = await services.localGit.listStashes(repoPath);
+          break;
+        case "git/stash/push":
+          data = await services.localGit.pushStash(repoPath, {
+            message: typeof params.message === "string" ? params.message : undefined,
+            include_untracked: Boolean(params.include_untracked),
+          });
+          break;
+        case "git/stash/apply":
+          data = await services.localGit.applyStash(repoPath, {
+            ref: String(params.ref || "stash@{0}"),
+            pop: Boolean(params.pop),
+          });
+          break;
+        case "git/stash/drop":
+          data = await services.localGit.dropStash(repoPath, {
+            ref: String(params.ref || "stash@{0}"),
+          });
+          break;
+        case "git/conflict-resolve":
+          data = await services.localGit.resolveConflict(repoPath, {
+            file: String(params.file || ""),
+            strategy: (params.strategy as "ours" | "theirs" | "both" | "mark_resolved") || "mark_resolved",
           });
           break;
         case "git/switch":
@@ -544,11 +594,35 @@ export function registerIpcHandlers(services: IPCServices): void {
             create: Boolean(params.create),
           });
           break;
+        case "git/branch/delete":
+          data = await services.localGit.deleteBranch(repoPath, {
+            branch: String(params.branch || ""),
+            force: Boolean(params.force),
+          });
+          break;
+        case "git/branch/merge":
+          data = await services.localGit.mergeBranch(repoPath, {
+            branch: String(params.branch || ""),
+          });
+          break;
+        case "git/fetch":
+          data = await services.localGit.fetch(repoPath);
+          break;
         case "git/push":
-          data = await services.localGit.push(repoPath);
+          data = await services.localGit.push(repoPath, {
+            publish: Boolean(params.publish),
+          });
           break;
         case "git/pull":
           data = await services.localGit.pull(repoPath);
+          break;
+        case "git/blame":
+          data = await services.localGit.getBlame(repoPath, String(params.file || ""));
+          break;
+        case "git/generate-commit-message":
+          data = await services.localGit.generateCommitMessage(repoPath, {
+            staged_only: Boolean(params.staged_only),
+          });
           break;
         case "git/init":
           data = await services.localGit.initRepository(repoPath, {
@@ -562,6 +636,24 @@ export function registerIpcHandlers(services: IPCServices): void {
             branch: typeof params.branch === "string" ? params.branch : undefined,
             provider: typeof params.provider === "string" ? params.provider : undefined,
           });
+          break;
+        case "git/worktrees/list":
+          data = await services.localGit.listWorktrees(repoPath);
+          break;
+        case "git/worktrees/create":
+          data = await services.localGit.createWorktree(repoPath, {
+            branch: String(params.branch || ""),
+            base_branch: typeof params.base_branch === "string" ? params.base_branch : undefined,
+            name: typeof params.name === "string" ? params.name : undefined,
+            create_branch: params.create_branch !== false,
+          });
+          break;
+        case "git/worktrees/remove":
+          data = await services.localGit.removeWorktree(
+            repoPath,
+            String(params.worktree_path || ""),
+            Boolean(params.force),
+          );
           break;
         default:
           return { ok: false, error: `Unsupported local Git action: ${endpoint}` };

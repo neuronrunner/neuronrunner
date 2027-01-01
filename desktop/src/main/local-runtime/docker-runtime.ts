@@ -37,6 +37,324 @@ const SANDBOX_PREFIX = "nr-sandbox-";
 const DEFAULT_SANDBOX_IMAGE = "neuronrunner-sandbox:latest";
 const FALLBACK_SANDBOX_IMAGE = "python:3.11-slim";
 
+export const HOST_AGENT_CREDENTIAL_FILES = [
+  ".claude/.credentials.json",
+  ".claude/credentials.json",
+  ".claude/.claude.json",
+  ".codex/auth.json",
+  ".codex/config.toml",
+  ".config/antigravity/credential-user-scope",
+  ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+  ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+  ".gemini/antigravity-cli/antigravity-oauth-token",
+  ".gemini/antigravity-cli/settings.json",
+  ".gemini/oauth_creds.json",
+  ".local/share/opencode/auth.json",
+] as const;
+
+export const HOST_AGENT_CREDENTIAL_ENV_VARS = [
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "OPENAI_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+] as const;
+
+export interface HostCredentialFileEntry {
+  relPath: string;
+  hostPath: string;
+  mtimeSec: number;
+}
+
+export function getLocalDockerCredentialCacheDir(homeDir: string = os.homedir()): string {
+  return path.join(homeDir, ".neuronrunner", "docker-credentials");
+}
+
+export function collectHostAgentCredentialFiles(
+  homeDir: string = os.homedir(),
+  fileExists: (p: string) => boolean = fs.existsSync
+): HostCredentialFileEntry[] {
+  const cacheDir = getLocalDockerCredentialCacheDir(homeDir);
+  const entries: HostCredentialFileEntry[] = [];
+  for (const relPath of HOST_AGENT_CREDENTIAL_FILES) {
+    const candidates = [path.join(homeDir, relPath), path.join(cacheDir, relPath)];
+    let bestPath: string | null = null;
+    let bestMtime = -1;
+    for (const candidate of candidates) {
+      if (!fileExists(candidate)) continue;
+      try {
+        const lstat = fs.lstatSync(candidate);
+        // Never follow symlinks inside the local credential cache directory
+        if (candidate.startsWith(cacheDir) && lstat.isSymbolicLink()) continue;
+        const stat = lstat.isSymbolicLink() ? fs.statSync(candidate) : lstat;
+        if (stat.isFile() && stat.size > 0 && stat.mtimeMs >= bestMtime) {
+          bestPath = candidate;
+          bestMtime = stat.mtimeMs;
+        }
+      } catch {
+        // Ignore unreadable or disappeared host files
+      }
+    }
+    if (bestPath) {
+      entries.push({
+        relPath,
+        hostPath: bestPath,
+        mtimeSec: bestMtime > 0 ? Math.floor(bestMtime / 1000) : 0,
+      });
+    }
+  }
+
+  // Antigravity CLI versions differ on whether file-based OAuth fallback reads
+  // `antigravity-oauth-token` or `antigravity-oauth-token-unified`. Mirror the
+  // newest available file across both target paths inside the container so
+  // headless Docker `agy` always picks up the OAuth token automatically.
+  const AGY_TOKEN_LEGACY = ".gemini/antigravity-cli/antigravity-oauth-token";
+  const AGY_TOKEN_UNIFIED = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
+  const legacyEntry = entries.find((e) => e.relPath === AGY_TOKEN_LEGACY);
+  const unifiedEntry = entries.find((e) => e.relPath === AGY_TOKEN_UNIFIED);
+  if (unifiedEntry && (!legacyEntry || unifiedEntry.mtimeSec > legacyEntry.mtimeSec)) {
+    if (legacyEntry) {
+      legacyEntry.hostPath = unifiedEntry.hostPath;
+      legacyEntry.mtimeSec = unifiedEntry.mtimeSec;
+    } else {
+      entries.push({
+        relPath: AGY_TOKEN_LEGACY,
+        hostPath: unifiedEntry.hostPath,
+        mtimeSec: unifiedEntry.mtimeSec,
+      });
+    }
+  } else if (legacyEntry && (!unifiedEntry || legacyEntry.mtimeSec > unifiedEntry.mtimeSec)) {
+    if (unifiedEntry) {
+      unifiedEntry.hostPath = legacyEntry.hostPath;
+      unifiedEntry.mtimeSec = legacyEntry.mtimeSec;
+    } else {
+      entries.push({
+        relPath: AGY_TOKEN_UNIFIED,
+        hostPath: legacyEntry.hostPath,
+        mtimeSec: legacyEntry.mtimeSec,
+      });
+    }
+  }
+
+  return entries;
+}
+
+const SAFE_CONTAINER_HOME_RE = /^\/(?:root|home\/[A-Za-z0-9._-]+|workspace)$/;
+
+export async function captureContainerAgentCredentials(
+  containerName: string,
+  options?: {
+    homeDir?: string;
+    commandRunner?: DockerCommandRunner;
+  }
+): Promise<{ captured: string[] }> {
+  const trimmed = (containerName || "").trim();
+  if (!isManagedContainerName(trimmed)) {
+    return { captured: [] };
+  }
+  const runCmd = options?.commandRunner || defaultCommandRunner;
+  const homeDir = options?.homeDir || os.homedir();
+  const cacheDir = getLocalDockerCredentialCacheDir(homeDir);
+
+  const probeLines = [
+    'printf "HOME:%s\\n" "$HOME"',
+    ...HOST_AGENT_CREDENTIAL_FILES.map(
+      (relPath) =>
+        `if [ -f "$HOME/${relPath}" ] && [ ! -L "$HOME/${relPath}" ] && [ -s "$HOME/${relPath}" ]; then printf "PRESENT:%s\\t%s\\n" ${shQuote(relPath)} "$(stat -c %Y "$HOME/${relPath}" 2>/dev/null || echo 0)"; fi`
+    ),
+  ].join("\n");
+
+  const probeRes = await runCmd("docker", ["exec", trimmed, "sh", "-c", probeLines], 6000);
+  if (!probeRes.ok) {
+    return { captured: [] };
+  }
+
+  let containerHome = "";
+  const present: Array<{ relPath: string; mtimeSec: number }> = [];
+  for (const line of (probeRes.stdout || "").split(/\r?\n/)) {
+    if (line.startsWith("HOME:")) {
+      const candidateHome = line.slice(5).trim();
+      if (SAFE_CONTAINER_HOME_RE.test(candidateHome)) {
+        containerHome = candidateHome;
+      }
+    } else if (line.startsWith("PRESENT:")) {
+      const [relPath, mtimeRaw] = line.slice(8).split("\t");
+      if (relPath && (HOST_AGENT_CREDENTIAL_FILES as readonly string[]).includes(relPath.trim())) {
+        present.push({ relPath: relPath.trim(), mtimeSec: Number(mtimeRaw || 0) || 0 });
+      }
+    }
+  }
+
+  if (!containerHome || present.length === 0) {
+    return { captured: [] };
+  }
+
+  const captured: string[] = [];
+  for (const item of present) {
+    const destPath = path.join(cacheDir, item.relPath);
+    // Skip copying if local cache already has an equally new or newer regular non-empty copy
+    try {
+      if (fs.existsSync(destPath)) {
+        const st = fs.lstatSync(destPath);
+        if (!st.isSymbolicLink() && st.isFile() && st.size > 0 && item.mtimeSec > 0 && Math.floor(st.mtimeMs / 1000) >= item.mtimeSec) {
+          continue;
+        }
+      }
+    } catch {
+      // Proceed to copy
+    }
+
+    try {
+      fs.mkdirSync(path.dirname(destPath), { recursive: true, mode: 0o700 });
+      try {
+        fs.chmodSync(cacheDir, 0o700);
+      } catch {
+        // ignore on Windows
+      }
+    } catch {
+      continue;
+    }
+
+    const remotePath = path.posix.join(containerHome, item.relPath);
+    const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const cpRes = await runCmd("docker", ["cp", `${trimmed}:${remotePath}`, tmpPath], 8000);
+    if (cpRes.ok) {
+      try {
+        const st = fs.lstatSync(tmpPath);
+        if (st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > 512 * 1024) {
+          fs.rmSync(tmpPath, { force: true });
+          continue;
+        }
+        try {
+          fs.chmodSync(tmpPath, 0o600);
+        } catch {
+          // ignore on Windows
+        }
+        fs.renameSync(tmpPath, destPath);
+        captured.push(item.relPath);
+      } catch {
+        try {
+          fs.rmSync(tmpPath, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  return { captured };
+}
+
+function shQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\"'\"'`)}'`;
+}
+
+export async function injectHostCredentialsIntoContainer(
+  containerName: string,
+  options?: {
+    homeDir?: string;
+    fileExists?: (p: string) => boolean;
+    commandRunner?: DockerCommandRunner;
+  }
+): Promise<{ injected: string[] }> {
+  const trimmed = (containerName || "").trim();
+  if (!isManagedContainerName(trimmed)) {
+    return { injected: [] };
+  }
+  const entries = collectHostAgentCredentialFiles(options?.homeDir, options?.fileExists);
+  if (entries.length === 0) {
+    return { injected: [] };
+  }
+  const runCmd = options?.commandRunner || defaultCommandRunner;
+
+  // Query container's default user home, uid/gid, and which credential files are missing/empty or older than host.
+  // Use non-login `sh -c` so user-writable ~/.profile cannot spoof META/MISSING lines.
+  const probeLines = [
+    'printf "META:%s\\t%s\\t%s\\n" "$HOME" "$(id -u)" "$(id -g)"',
+    ...entries.map(
+      (e) =>
+        `if [ ! -L "$HOME/${e.relPath}" ]; then if [ ! -s "$HOME/${e.relPath}" ]; then printf "MISSING:%s\\n" ${shQuote(e.relPath)}; else _m=$(stat -c %Y "$HOME/${e.relPath}" 2>/dev/null || echo 0); if [ "${e.mtimeSec}" -gt 0 ] && [ "$_m" -gt 0 ] && [ "${e.mtimeSec}" -gt "$_m" ] 2>/dev/null; then printf "MISSING:%s\\n" ${shQuote(e.relPath)}; fi; fi; fi`
+    ),
+  ].join("\n");
+
+  const probeRes = await runCmd("docker", ["exec", trimmed, "sh", "-c", probeLines], 6000);
+  if (!probeRes.ok) {
+    return { injected: [] };
+  }
+
+  let containerHome = "";
+  let containerUid = "";
+  let containerGid = "";
+  const missingSet = new Set<string>();
+  for (const line of (probeRes.stdout || "").split(/\r?\n/)) {
+    if (line.startsWith("META:")) {
+      const [home, uid, gid] = line.slice(5).split("\t");
+      const h = (home || "").trim();
+      const u = (uid || "").trim();
+      const g = (gid || "").trim();
+      if (SAFE_CONTAINER_HOME_RE.test(h)) containerHome = h;
+      if (/^\d+$/.test(u)) containerUid = u;
+      if (/^\d+$/.test(g)) containerGid = g;
+    } else if (line.startsWith("MISSING:")) {
+      missingSet.add(line.slice(8).trim());
+    }
+  }
+
+  if (!containerHome || !containerUid || !containerGid || missingSet.size === 0) {
+    return { injected: [] };
+  }
+
+  const toInject = entries.filter((e) => missingSet.has(e.relPath));
+  if (toInject.length === 0) {
+    return { injected: [] };
+  }
+
+  const parentDirs = Array.from(
+    new Set(
+      toInject
+        .map((e) => path.posix.dirname(path.posix.join(containerHome, e.relPath)))
+        .filter((d) => d && d !== containerHome)
+    )
+  );
+  if (parentDirs.length > 0) {
+    // Create parent dirs as the container's default user so intermediate directories
+    // (such as ~/.config, ~/.local, ~/.local/share, ~/.gemini) are owned by that user, not root.
+    const mkdirCmd = `mkdir -p ${parentDirs.map(shQuote).join(" ")} && chmod 700 ${parentDirs.map(shQuote).join(" ")}`;
+    await runCmd("docker", ["exec", trimmed, "sh", "-c", mkdirCmd], 6000);
+  }
+
+  const injected: string[] = [];
+  const injectedRemotePaths: string[] = [];
+  for (const entry of toInject) {
+    const remotePath = path.posix.join(containerHome, entry.relPath);
+    const cpRes = await runCmd("docker", ["cp", "-L", entry.hostPath, `${trimmed}:${remotePath}`], 8000);
+    if (cpRes.ok) {
+      injected.push(entry.relPath);
+      injectedRemotePaths.push(remotePath);
+    }
+  }
+
+  if (injectedRemotePaths.length > 0) {
+    // Verify each path is a non-symlink regular file before chmod/chown as root (-h never follows symlinks)
+    const fixPermsCmd = injectedRemotePaths
+      .map(
+        (p) =>
+          `if [ -f ${shQuote(p)} ] && [ ! -L ${shQuote(p)} ]; then chmod 600 ${shQuote(p)} && chown -h ${shQuote(`${containerUid}:${containerGid}`)} ${shQuote(p)}; fi`
+      )
+      .join(" && ");
+    await runCmd("docker", ["exec", "-u", "0", trimmed, "sh", "-c", fixPermsCmd], 6000);
+  }
+
+  return { injected };
+}
+
 const DOCKER_IMAGE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,127}$/;
 const MANAGED_CONTAINER_NAME_RE = /^(?:nr-local-|nr-sandbox-)[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const RESERVED_HOST_PORTS = new Set([22, 5901, 6080]);
@@ -422,6 +740,7 @@ export class LocalDockerRuntime {
     string,
     { server: net.Server; port: number; sockets: Set<net.Socket> }
   >();
+  private readonly coreRootDir: string | null;
 
   constructor(options?: {
     backendUrl?: string;
@@ -435,6 +754,7 @@ export class LocalDockerRuntime {
     fileExists?: (filePath: string) => boolean;
     readDir?: (dirPath: string) => string[];
   }) {
+    this.coreRootDir = options?.coreRootDir || null;
     this.backendUrl = (options?.backendUrl || process.env.NR_LOCAL_API_URL || "http://127.0.0.1:8000").replace(
       /\/+$/,
       ""
@@ -955,6 +1275,12 @@ export class LocalDockerRuntime {
       };
     }
 
+    // Best-effort: inject existing host CLI credentials (Claude, Codex, Antigravity, OpenCode) into the new container.
+    await injectHostCredentialsIntoContainer(containerName, {
+      fileExists: this.fileExists,
+      commandRunner: this.runCmd,
+    }).catch(() => {});
+
     const containers = await this.fetchManagedContainersInternal();
     const created =
       containers.find((c) => c.containerName === containerName) || {
@@ -988,6 +1314,11 @@ export class LocalDockerRuntime {
     if (!res.ok) {
       return { ok: false, error: res.stderr || `Failed to start container "${containerName}".` };
     }
+    // Sync any newly added or refreshed host CLI credentials whenever an existing container starts.
+    await injectHostCredentialsIntoContainer(containerName.trim(), {
+      fileExists: this.fileExists,
+      commandRunner: this.runCmd,
+    }).catch(() => {});
     const containers = await this.fetchManagedContainersInternal();
     return {
       ok: true,
@@ -1182,6 +1513,73 @@ export class LocalDockerRuntime {
     return port;
   }
 
+  private resolveDesktopAsset(filename: string): string | null {
+    const candidates = [
+      this.coreRootDir ? path.join(this.coreRootDir, "desktop", "assets", filename) : null,
+      typeof process.resourcesPath === "string"
+        ? path.join(process.resourcesPath, "assets", filename)
+        : null,
+      path.resolve(__dirname, "..", "..", "assets", filename),
+      path.resolve(process.cwd(), "assets", filename),
+      path.resolve(process.cwd(), "desktop", "assets", filename),
+    ].filter(Boolean) as string[];
+    const found = candidates.find((p) => this.fileExists(p));
+    if (!found) return null;
+    if (!found.includes(".asar")) return found;
+    try {
+      const stageDir = path.join(os.homedir(), ".neuronrunner", "desktop-assets");
+      fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+      try {
+        fs.chmodSync(stageDir, 0o700);
+      } catch {
+        // ignore on Windows
+      }
+      const staged = path.join(stageDir, filename);
+      const tmp = `${staged}.tmp-${process.pid}-${Date.now()}`;
+      fs.writeFileSync(tmp, fs.readFileSync(found), { mode: 0o644 });
+      fs.renameSync(tmp, staged);
+      return staged;
+    } catch {
+      return null;
+    }
+  }
+
+  private async syncDesktopAssets(containerName: string): Promise<void> {
+    const scriptPath = this.resolveDesktopAsset("sandbox-desktop.py");
+    const wallpaperPath = this.resolveDesktopAsset("neuronrunner-wallpaper.jpg");
+    if (scriptPath) {
+      await this.runCmd(
+        "docker",
+        ["cp", scriptPath, `${containerName}:/usr/local/bin/neuronrunner-desktop.py`],
+        8000
+      );
+      await this.runCmd(
+        "docker",
+        [
+          "exec",
+          "-u",
+          "0",
+          containerName,
+          "sh",
+          "-lc",
+          [
+            "chmod 755 /usr/local/bin/neuronrunner-desktop.py",
+            "(if ! command -v pulseaudio >/dev/null 2>&1 || ! command -v parec >/dev/null 2>&1; then if command -v apt-get >/dev/null 2>&1; then export DEBIAN_FRONTEND=noninteractive && apt-get update -qq && apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils && rm -rf /var/lib/apt/lists/*; fi; fi || true)",
+            "python3 /usr/local/bin/neuronrunner-desktop.py --prepare-system",
+          ].join(" && "),
+        ],
+        120_000
+      );
+    }
+    if (wallpaperPath) {
+      await this.runCmd(
+        "docker",
+        ["cp", wallpaperPath, `${containerName}:/usr/share/backgrounds/neuronrunner.jpg`],
+        8000
+      );
+    }
+  }
+
   private async getDesktopUrlInternal(
     trimmed: string
   ): Promise<{ ok: boolean; url?: string; error?: string }> {
@@ -1206,136 +1604,99 @@ export class LocalDockerRuntime {
       }
     }
 
-    // Ensure desktop display server (preferring Xvnc for live 4:3 <-> 16:9 xrandr resize, falling back to Xvfb + x11vnc),
-    // visible WM/terminal, and websockify are all alive.
+    await this.syncDesktopAssets(trimmed);
+
+    // Ensure the full XFCE4 + Plank + NeuronRunner-Dark desktop (matching Cloud VMs) and noVNC are alive.
     const startScript = [
-      "is_port_open() {",
-      "  if command -v python3 >/dev/null 2>&1; then",
-      "    python3 -c \"import socket,sys; s=socket.socket(); s.settimeout(0.3); sys.exit(0 if s.connect_ex(('127.0.0.1', int('$1')))==0 else 1)\" >/dev/null 2>&1",
-      "    return $?",
-      "  fi",
-      "  ss -tln 2>/dev/null | grep -q \":$1 \" || netstat -tln 2>/dev/null | grep -q \":$1 \"",
-      "}",
-      "is_proc_running() {",
-      "  if command -v pgrep >/dev/null 2>&1; then",
-      "    pgrep -x \"$1\" >/dev/null 2>&1",
-      "    return $?",
-      "  fi",
-      "  ps -eo comm= 2>/dev/null | grep -qx \"$1\"",
-      "}",
-      "run_bg() {",
-      "  if command -v setsid >/dev/null 2>&1; then",
-      "    setsid \"$@\" </dev/null &",
-      "  else",
-      "    nohup \"$@\" </dev/null &",
-      "  fi",
-      "}",
-      "HAS_XVNC=0",
-      "if command -v Xvnc >/dev/null 2>&1; then HAS_XVNC=1; fi",
-      "HAS_XVFB=0",
-      "if command -v Xvfb >/dev/null 2>&1 && command -v x11vnc >/dev/null 2>&1; then HAS_XVFB=1; fi",
-      "if [ \"$HAS_XVNC\" -eq 0 ] && [ \"$HAS_XVFB\" -eq 0 ]; then exit 42; fi",
-      "if ! command -v websockify >/dev/null 2>&1; then exit 42; fi",
-      "NOVNC_DIR=$(ls -d /usr/share/novnc /opt/novnc 2>/dev/null | head -n1)",
-      "if [ -z \"$NOVNC_DIR\" ]; then exit 42; fi",
-      "mkdir -p /tmp/.X11-unix 2>/dev/null || true",
-      "chmod 1777 /tmp/.X11-unix 2>/dev/null || true",
-      "export DISPLAY=:1",
-      "USE_XVNC=0",
-      "if [ \"$HAS_XVNC\" -eq 1 ] && ! is_proc_running Xvfb; then USE_XVNC=1; fi",
-      "if [ \"$USE_XVNC\" -eq 1 ]; then",
-      "  XVNC_ALIVE=0",
-      "  if is_proc_running Xvnc && is_port_open 5901 && [ -S /tmp/.X11-unix/X1 ]; then",
-      "    if ! command -v xset >/dev/null 2>&1 || DISPLAY=:1 xset q >/dev/null 2>&1; then XVNC_ALIVE=1; fi",
-      "  fi",
-      "  if [ \"$XVNC_ALIVE\" -eq 0 ]; then",
-      "    if command -v pkill >/dev/null 2>&1; then pkill -x Xvnc >/dev/null 2>&1 || true; fi",
-      "    rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 2>/dev/null || true",
-      "    run_bg Xvnc :1 -geometry 1280x960 -depth 24 -rfbport 5901 -localhost -SecurityTypes None -AlwaysShared -AcceptSetDesktopSize=1 >/tmp/xvnc.log 2>&1",
-      "    i=0; while [ \"$i\" -lt 50 ]; do",
-      "      if is_port_open 5901 && [ -S /tmp/.X11-unix/X1 ]; then break; fi",
-      "      sleep 0.1; i=$((i+1))",
-      "    done",
-      "  fi",
-      "else",
-      "  XVFB_ALIVE=0",
-      "  if is_proc_running Xvfb && [ -S /tmp/.X11-unix/X1 ]; then",
-      "    if ! command -v xset >/dev/null 2>&1 || DISPLAY=:1 xset q >/dev/null 2>&1; then",
-      "      XVFB_ALIVE=1",
-      "    fi",
-      "  fi",
-      "  XVFB_RESTARTED=0",
-      "  if [ \"$XVFB_ALIVE\" -eq 0 ]; then",
-      "    if command -v pkill >/dev/null 2>&1; then pkill -x Xvfb >/dev/null 2>&1 || true; fi",
-      "    rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 2>/dev/null || true",
-      "    run_bg Xvfb :1 -screen 0 1280x720x24 -ac -nolisten tcp >/tmp/xvfb.log 2>&1",
-      "    XVFB_RESTARTED=1",
-      "    i=0; while [ \"$i\" -lt 50 ]; do",
-      "      if [ -S /tmp/.X11-unix/X1 ]; then",
-      "        if ! command -v xset >/dev/null 2>&1 || DISPLAY=:1 xset q >/dev/null 2>&1; then break; fi",
-      "      fi",
-      "      sleep 0.1; i=$((i+1))",
-      "    done",
-      "  fi",
-      "  if [ \"$XVFB_RESTARTED\" -eq 1 ] && command -v pkill >/dev/null 2>&1; then",
-      "    pkill -x x11vnc >/dev/null 2>&1 || true",
-      "    sleep 0.1",
-      "  fi",
-      "  if ! is_port_open 5901; then",
-      "    run_bg x11vnc -display :1 -nopw -forever -shared -noxdamage -noshm -xkb -rfbport 5901 -localhost >/tmp/x11vnc.log 2>&1",
-      "    i=0; while [ \"$i\" -lt 40 ] && ! is_port_open 5901; do sleep 0.1; i=$((i+1)); done",
-      "  fi",
+      "if [ -f /usr/local/bin/neuronrunner-desktop.py ] && command -v python3 >/dev/null 2>&1; then",
+      "  python3 /usr/local/bin/neuronrunner-desktop.py --ensure",
+      "  rc=$?",
+      "  if [ $rc -eq 42 ]; then echo DESKTOP_STACK_MISSING >&2; fi",
+      "  exit $rc",
       "fi",
-      "if command -v xsetroot >/dev/null 2>&1; then",
-      "  DISPLAY=:1 xsetroot -solid '#1e293b' -cursor_name left_ptr >/dev/null 2>&1 || true",
+      "if [ -x /usr/local/bin/start-desktop.sh ]; then",
+      "  exec /usr/local/bin/start-desktop.sh",
       "fi",
-      "if command -v fluxbox >/dev/null 2>&1 && ! is_proc_running fluxbox; then",
-      "  run_bg fluxbox >/tmp/fluxbox.log 2>&1",
-      "  sleep 0.2",
-      "elif command -v openbox >/dev/null 2>&1 && ! is_proc_running openbox; then",
-      "  run_bg openbox >/tmp/openbox.log 2>&1",
-      "  sleep 0.2",
-      "elif command -v xfwm4 >/dev/null 2>&1 && ! is_proc_running xfwm4; then",
-      "  run_bg xfwm4 >/tmp/xfwm4.log 2>&1",
-      "  sleep 0.2",
-      "fi",
-      "if command -v xterm >/dev/null 2>&1 && ! is_proc_running xterm; then",
-      "  run_bg xterm -geometry 100x28+80+60 -bg '#0f172a' -fg '#e2e8f0' -fa 'DejaVu Sans Mono' -fs 11 -title 'NeuronRunner Terminal' >/tmp/xterm.log 2>&1",
-      "fi",
-      "if ! is_port_open 5901; then exit 1; fi",
-      "if ! is_port_open 6080; then",
-      "  run_bg websockify --web=\"$NOVNC_DIR\" 0.0.0.0:6080 127.0.0.1:5901 >/tmp/novnc.log 2>&1",
-      "  i=0; while [ \"$i\" -lt 50 ] && ! is_port_open 6080; do sleep 0.1; i=$((i+1)); done",
-      "fi",
-      "if is_port_open 6080; then exit 0; fi",
-      "exit 1",
+      "echo DESKTOP_STACK_MISSING >&2",
+      "exit 42",
     ].join("\n");
 
-    const startRes = await this.runCmd("docker", ["exec", trimmed, "sh", "-lc", startScript], 20_000);
+    const startRes = await this.runCmd("docker", ["exec", trimmed, "sh", "-lc", startScript], 25_000);
     if (!startRes.ok) {
+      const missingDesktopStack =
+        /DESKTOP_STACK_MISSING|exit 42|\b42\b|not installed|No such file/i.test(
+          `${startRes.stderr || ""}\n${startRes.stdout || ""}`
+        ) || !(startRes.stderr || "").trim();
+      if (!missingDesktopStack) {
+        return {
+          ok: false,
+          error:
+            startRes.stderr?.trim() ||
+            "Desktop environment is installed, but failed to start inside the container.",
+        };
+      }
+      const desktopPackages = [
+        "procps",
+        "pulseaudio",
+        "pulseaudio-utils",
+        "dbus-x11",
+        "tigervnc-standalone-server",
+        "novnc",
+        "websockify",
+        "xfce4-session",
+        "xfwm4",
+        "xfdesktop4",
+        "xfce4-panel",
+        "xfce4-settings",
+        "xfce4-terminal",
+        "xfce4-notifyd",
+        "thunar",
+        "mousepad",
+        "plank",
+        "arc-theme",
+        "papirus-icon-theme",
+        "adwaita-icon-theme",
+        "libglib2.0-bin",
+        "librsvg2-common",
+        "dconf-cli",
+        "xdg-utils",
+        "x11-xserver-utils",
+        "x11-utils",
+        "xdotool",
+        "scrot",
+        "xclip",
+        "fonts-dejavu-core",
+        "fonts-noto-core",
+        "fonts-noto-mono",
+      ].join(" ");
       const installScript = [
         "if ! command -v apt-get >/dev/null 2>&1; then exit 43; fi",
         "export DEBIAN_FRONTEND=noninteractive",
         "apt-get update -qq",
-        "(apt-get install -y --no-install-recommends procps tigervnc-standalone-server novnc websockify fluxbox xterm x11-xserver-utils x11-utils xdotool fonts-dejavu-core || apt-get install -y --no-install-recommends procps xvfb x11vnc novnc websockify fluxbox xterm x11-xserver-utils x11-utils xdotool fonts-dejavu-core)",
-        "mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix",
+        `apt-get install -y --no-install-recommends ${desktopPackages}`,
+        "(if [ \"$(dpkg --print-architecture)\" = \"amd64\" ]; then curl -fsSL -o /tmp/google-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && apt-get install -y --no-install-recommends /tmp/google-chrome.deb && rm -f /tmp/google-chrome.deb && ln -sf /usr/bin/google-chrome-stable /usr/local/bin/chrome && ln -sf /usr/bin/google-chrome-stable /usr/local/bin/chromium && ln -sf /usr/bin/google-chrome-stable /usr/local/bin/chromium-browser; else apt-get install -y --no-install-recommends chromium && ln -sf \"$(command -v chromium)\" /usr/local/bin/google-chrome && ln -sf \"$(command -v chromium)\" /usr/local/bin/chromium-browser; fi || true)",
+        "mkdir -p /tmp/.X11-unix /usr/share/backgrounds /usr/share/pixmaps && chmod 1777 /tmp/.X11-unix",
+        "if [ -f /usr/local/bin/neuronrunner-desktop.py ] && command -v python3 >/dev/null 2>&1; then chmod 755 /usr/local/bin/neuronrunner-desktop.py && python3 /usr/local/bin/neuronrunner-desktop.py --prepare-system; fi",
         "rm -rf /var/lib/apt/lists/*",
       ].join(" && ");
 
       const installRes = await this.runCmd(
         "docker",
         ["exec", "-u", "0", trimmed, "sh", "-lc", installScript],
-        240_000
+        360_000
       );
       if (!installRes.ok) {
         return {
           ok: false,
           error:
-            "Desktop environment (Xvfb / x11vnc / noVNC) is not installed in this container image and automatic installation failed.",
+            "Desktop environment (XFCE / TigerVNC / noVNC) is not installed in this container image and automatic installation failed.",
         };
       }
 
-      const retryRes = await this.runCmd("docker", ["exec", trimmed, "sh", "-lc", startScript], 20_000);
+      // Copy wallpaper again in case /usr/share/backgrounds did not exist before apt-get
+      await this.syncDesktopAssets(trimmed);
+
+      const retryRes = await this.runCmd("docker", ["exec", trimmed, "sh", "-lc", startScript], 25_000);
       if (!retryRes.ok) {
         return {
           ok: false,
@@ -1430,6 +1791,9 @@ export class LocalDockerRuntime {
     ].join("\n");
     const refitB64 = Buffer.from(refitPy, "utf8").toString("base64");
     const resizeScript = [
+      "if [ -f /usr/local/bin/neuronrunner-desktop.py ] && command -v python3 >/dev/null 2>&1; then",
+      `  exec python3 /usr/local/bin/neuronrunner-desktop.py --resize "${mode}"`,
+      "fi",
       "export DISPLAY=:1",
       "if ! command -v xrandr >/dev/null 2>&1; then exit 44; fi",
       "Q=$(xrandr --query 2>/dev/null)",

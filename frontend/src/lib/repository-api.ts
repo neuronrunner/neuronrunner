@@ -43,6 +43,43 @@ export interface RepositoryBranch {
   name: string;
   remote: boolean;
 }
+export interface RepositoryCommit {
+  hash: string;
+  parents?: string[];
+  refs?: string[];
+  subject: string;
+  author: string;
+  date: string;
+}
+export interface RepositoryCommitDetailFile {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+export interface RepositoryCommitDetails extends RepositoryCommit {
+  email?: string;
+  body?: string;
+  files: RepositoryCommitDetailFile[];
+}
+export interface RepositoryStashEntry {
+  ref: string;
+  hash: string;
+  date: string;
+  message: string;
+}
+export interface RepositoryBlameLine {
+  line: number;
+  hash: string;
+  author: string;
+  date: string;
+  summary: string;
+}
+export interface RepositoryBlameResponse {
+  file: string;
+  lines: RepositoryBlameLine[];
+  error?: string;
+}
 export interface RepositoryStatus extends WorkspaceRepository {
   branch: string;
   branches: RepositoryBranch[];
@@ -50,8 +87,11 @@ export interface RepositoryStatus extends WorkspaceRepository {
   upstream?: string | null;
   ahead?: number;
   behind?: number;
+  has_conflicts?: boolean;
+  stash_count?: number;
+  offline?: boolean;
   files: RepositoryChange[];
-  history: { hash: string; subject: string; author: string; date: string }[];
+  history: RepositoryCommit[];
   history_has_next: boolean;
   history_next_offset: number | null;
   total_commits?: number;
@@ -109,6 +149,8 @@ export interface PullRequestDetailData extends PullRequest {
   review_comments_count?: number;
   mergeable?: boolean | null;
   mergeable_state?: string;
+  auto_merge?: boolean;
+  auto_merge_method?: "merge" | "squash" | "rebase" | null;
 }
 export interface PullRequestDetailResponse {
   repository: string | null;
@@ -156,6 +198,8 @@ export interface PullRequestComment {
   path?: string;
   line?: number;
   side?: "LEFT" | "RIGHT";
+  start_line?: number;
+  start_side?: "LEFT" | "RIGHT";
   diff_hunk?: string;
   in_reply_to_id?: number;
 }
@@ -249,8 +293,13 @@ export interface IssueMilestone {
   state?: string;
   due_on?: string | null;
 }
-export async function repositoryRequest<T>(uuid: string, endpoint: string, params: Record<string, string | number> = {}, signal?: AbortSignal): Promise<T> {
-  if (uuid === LOCAL_REPOSITORY_UUID) {
+export async function repositoryRequest<T>(
+  uuid: string,
+  endpoint: string,
+  params: Record<string, string | number> = {},
+  signal?: AbortSignal,
+): Promise<T> {
+  if (uuid === LOCAL_REPOSITORY_UUID && !endpoint.startsWith("github/")) {
     return callLocalGit<T>(endpoint, params);
   }
   const { data } = await authedAxios.get<T>(`${API_BASE}/sandbox/sandboxes/${uuid}/${endpoint}/`, { params, signal });
@@ -276,7 +325,7 @@ export function isNoActiveVM(error: unknown): boolean {
   );
 }
 export async function repositoryMutation<T>(uuid: string, endpoint: string, data: Record<string, unknown>): Promise<T> {
-  if (uuid === LOCAL_REPOSITORY_UUID) {
+  if (uuid === LOCAL_REPOSITORY_UUID && !endpoint.startsWith("github/")) {
     return callLocalGit<T>(endpoint, data);
   }
   const response = await authedAxios.post<T>(`${API_BASE}/sandbox/sandboxes/${uuid}/${endpoint}/`, data);
@@ -294,7 +343,7 @@ export async function repositoryDelete(uuid: string, endpoint: string, params: R
 
 export function createPullRequest(
   uuid: string,
-  input: { path: string; title: string; head: string; base?: string; body?: string; draft?: boolean }
+  input: { path: string; repo?: string; title: string; head: string; base?: string; body?: string; draft?: boolean }
 ): Promise<{ repository: string; pull_request: PullRequest }> {
   return repositoryMutation(uuid, "github/pull-requests", input);
 }
@@ -302,7 +351,7 @@ export function createPullRequest(
 export function updatePullRequest(
   uuid: string,
   pullNumber: number,
-  input: { path: string; title?: string; body?: string; state?: "open" | "closed"; base?: string; draft?: boolean }
+  input: { path: string; repo?: string; title?: string; body?: string; state?: "open" | "closed"; base?: string; draft?: boolean }
 ): Promise<PullRequestDetailResponse> {
   return repositoryPatch(uuid, `github/pull-requests/${pullNumber}`, input);
 }
@@ -312,6 +361,7 @@ export function mergePullRequest(
   pullNumber: number,
   input: {
     path: string;
+    repo?: string;
     merge_method: "merge" | "squash" | "rebase";
     commit_title?: string;
     commit_message?: string;
@@ -329,27 +379,37 @@ export function addPullRequestComment(
   pullNumber: number,
   input: {
     path: string;
+    repo?: string;
     body: string;
     file_path?: string;
     line?: number;
     side?: "LEFT" | "RIGHT";
+    start_line?: number;
+    start_side?: "LEFT" | "RIGHT";
     commit_id?: string;
     in_reply_to?: number;
+    post_as?: "user" | "bot" | "auto";
   }
-): Promise<{ repository: string; comment: PullRequestComment }> {
+): Promise<{ repository: string; comment: PullRequestComment; posted_as?: "bot" | "user" }> {
   const payload: Record<string, unknown> = {
     body: input.body,
   };
   if (input.file_path) payload.path = input.file_path;
   if (input.line) payload.line = input.line;
   if (input.side) payload.side = input.side;
+  if (input.start_line) payload.start_line = input.start_line;
+  if (input.start_side) payload.start_side = input.start_side;
   if (input.commit_id) payload.commit_id = input.commit_id;
   if (input.in_reply_to) payload.in_reply_to = input.in_reply_to;
+  if (input.post_as) payload.post_as = input.post_as;
+  if (input.repo) payload.repo = input.repo;
+  const queryParams: Record<string, string> = { path: input.path };
+  if (input.repo) queryParams.repo = input.repo;
   return authedAxios
-    .post<{ repository: string; comment: PullRequestComment }>(
+    .post<{ repository: string; comment: PullRequestComment; posted_as?: "bot" | "user" }>(
       `${API_BASE}/sandbox/sandboxes/${uuid}/github/pull-requests/${pullNumber}/comments/`,
       payload,
-      { params: { path: input.path } }
+      { params: queryParams }
     )
     .then((r) => r.data);
 }
@@ -358,13 +418,15 @@ export function updatePullRequestComment(
   uuid: string,
   pullNumber: number,
   commentId: number,
-  input: { path: string; body: string; type?: "issue_comment" | "review_comment" }
+  input: { path: string; repo?: string; body: string; type?: "issue_comment" | "review_comment" }
 ): Promise<{ repository: string; comment: PullRequestComment }> {
+  const queryParams: Record<string, string> = { path: input.path };
+  if (input.repo) queryParams.repo = input.repo;
   return authedAxios
     .patch<{ repository: string; comment: PullRequestComment }>(
       `${API_BASE}/sandbox/sandboxes/${uuid}/github/pull-requests/${pullNumber}/comments/${commentId}/`,
-      { body: input.body, type: input.type || "issue_comment" },
-      { params: { path: input.path } }
+      { body: input.body, type: input.type || "issue_comment", ...(input.repo ? { repo: input.repo } : {}) },
+      { params: queryParams }
     )
     .then((r) => r.data);
 }
@@ -373,30 +435,38 @@ export function deletePullRequestComment(
   uuid: string,
   pullNumber: number,
   commentId: number,
-  input: { path: string; type?: "issue_comment" | "review_comment" }
+  input: { path: string; repo?: string; type?: "issue_comment" | "review_comment" }
 ): Promise<void> {
-  return repositoryDelete(uuid, `github/pull-requests/${pullNumber}/comments/${commentId}`, {
+  const queryParams: Record<string, string | number> = {
     path: input.path,
     type: input.type || "issue_comment",
-  });
+  };
+  if (input.repo) queryParams.repo = input.repo;
+  return repositoryDelete(uuid, `github/pull-requests/${pullNumber}/comments/${commentId}`, queryParams);
 }
 
 export function listPullRequestStatuses(
   uuid: string,
   repoPath: string,
   numbers: number[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  repo?: string
 ): Promise<PullRequestStatusesResponse> {
-  return repositoryRequest(uuid, "github/pull-requests/statuses", { path: repoPath, numbers: numbers.join(",") }, signal);
+  const params: Record<string, string | number> = { path: repoPath, numbers: numbers.join(",") };
+  if (repo) params.repo = repo;
+  return repositoryRequest(uuid, "github/pull-requests/statuses", params, signal);
 }
 
 export function listPullRequestReviews(
   uuid: string,
   pullNumber: number,
   repoPath: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  repo?: string
 ): Promise<PullRequestReviewsResponse> {
-  return repositoryRequest(uuid, `github/pull-requests/${pullNumber}/reviews`, { path: repoPath }, signal);
+  const params: Record<string, string | number> = { path: repoPath };
+  if (repo) params.repo = repo;
+  return repositoryRequest(uuid, `github/pull-requests/${pullNumber}/reviews`, params, signal);
 }
 
 export function submitPullRequestReview(
@@ -404,20 +474,31 @@ export function submitPullRequestReview(
   pullNumber: number,
   input: {
     path: string;
+    repo?: string;
     event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
     body?: string;
     commit_id?: string;
+    post_as?: "user" | "bot" | "auto";
+    comments?: Array<{
+      path: string;
+      line: number;
+      side?: "LEFT" | "RIGHT";
+      body: string;
+    }>;
   }
-): Promise<{ repository: string; review: PullRequestReview }> {
+): Promise<{ repository: string; review: PullRequestReview; posted_as?: "bot" | "user" }> {
   return repositoryMutation(uuid, `github/pull-requests/${pullNumber}/reviews`, input);
 }
 
 export function getGithubRepositoryMetadata(
   uuid: string,
   repoPath: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  repo?: string
 ): Promise<RepositoryGithubMetadataResponse> {
-  return repositoryRequest(uuid, "github/repository-metadata", { path: repoPath }, signal);
+  const params: Record<string, string | number> = { path: repoPath };
+  if (repo) params.repo = repo;
+  return repositoryRequest(uuid, "github/repository-metadata", params, signal);
 }
 
 export function updatePullRequestMetadata(
@@ -425,6 +506,7 @@ export function updatePullRequestMetadata(
   pullNumber: number,
   input: {
     path: string;
+    repo?: string;
     labels?: string[];
     assignees?: string[];
     add_reviewers?: string[];
@@ -439,18 +521,180 @@ export function getPullRequestCheckDetail(
   pullNumber: number,
   checkId: number,
   repoPath: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  repo?: string
 ): Promise<PullRequestCheckDetailResponse> {
-  return repositoryRequest(uuid, `github/pull-requests/${pullNumber}/checks/${checkId}`, { path: repoPath }, signal);
+  const params: Record<string, string | number> = { path: repoPath };
+  if (repo) params.repo = repo;
+  return repositoryRequest(uuid, `github/pull-requests/${pullNumber}/checks/${checkId}`, params, signal);
 }
 
 export function rerunPullRequestCheck(
   uuid: string,
   pullNumber: number,
   checkId: number,
-  repoPath: string
+  repoPath: string,
+  repo?: string
 ): Promise<{ repository: string; check_id: number; rerun_requested: boolean }> {
-  return repositoryMutation(uuid, `github/pull-requests/${pullNumber}/checks/${checkId}`, { path: repoPath });
+  return repositoryMutation(uuid, `github/pull-requests/${pullNumber}/checks/${checkId}`, {
+    path: repoPath,
+    ...(repo ? { repo } : {}),
+  });
+}
+
+export interface PullRequestReviewThreadState {
+  id: string;
+  is_resolved: boolean;
+  is_outdated?: boolean;
+  path: string;
+  line: number;
+  side: "LEFT" | "RIGHT";
+  root_comment_id: number | null;
+}
+
+export function listPullRequestReviewThreads(
+  uuid: string,
+  pullNumber: number,
+  repoPath: string,
+  signal?: AbortSignal,
+  repo?: string
+): Promise<{ repository: string | null; pull_number: number; threads: PullRequestReviewThreadState[] }> {
+  const params: Record<string, string | number> = { path: repoPath };
+  if (repo) params.repo = repo;
+  return repositoryRequest(uuid, `github/pull-requests/${pullNumber}/review-threads`, params, signal);
+}
+
+export function setPullRequestReviewThreadResolved(
+  uuid: string,
+  pullNumber: number,
+  input: { path: string; repo?: string; thread_id: string; resolved: boolean }
+): Promise<{ repository: string; thread_id: string; is_resolved: boolean }> {
+  return repositoryMutation(uuid, `github/pull-requests/${pullNumber}/review-threads`, input);
+}
+
+export function getPullRequestCommitFiles(
+  uuid: string,
+  pullNumber: number,
+  commitSha: string,
+  repoPath: string,
+  signal?: AbortSignal,
+  repo?: string
+): Promise<{ repository: string | null; pull_number: number; sha: string; files: PullRequestFile[] }> {
+  const params: Record<string, string | number> = { path: repoPath };
+  if (repo) params.repo = repo;
+  return repositoryRequest(uuid, `github/pull-requests/${pullNumber}/commits/${commitSha}`, params, signal);
+}
+
+export function setPullRequestAutoMerge(
+  uuid: string,
+  pullNumber: number,
+  input: {
+    path: string;
+    repo?: string;
+    enabled: boolean;
+    merge_method?: "merge" | "squash" | "rebase";
+    sha?: string;
+    commit_title?: string;
+    commit_message?: string;
+  }
+): Promise<{ repository: string; auto_merge: boolean; pull_request: PullRequestDetailData }> {
+  return repositoryMutation(uuid, `github/pull-requests/${pullNumber}/auto-merge`, input);
+}
+
+export function applyPullRequestSuggestion(
+  uuid: string,
+  pullNumber: number,
+  input: {
+    path: string;
+    repo?: string;
+    file_path: string;
+    line: number;
+    start_line?: number;
+    expected_head_sha?: string;
+    suggestion: string;
+    commit_message?: string;
+  }
+): Promise<{ repository: string; applied: boolean; branch: string; commit_sha: string; file_path: string }> {
+  return repositoryMutation(uuid, `github/pull-requests/${pullNumber}/apply-suggestion`, input);
+}
+
+export function generatePullRequestDescription(
+  uuid: string,
+  input: { path: string; repo?: string; base: string; head: string }
+): Promise<{ title: string; body: string; source: "ai" | "heuristic"; model?: string }> {
+  return repositoryMutation(uuid, "github/pull-requests/generate-description", input);
+}
+
+export interface GitHubPRAutoReviewConfigData {
+  uuid?: string;
+  repository: string;
+  enabled: boolean;
+  post_to_github: boolean;
+  review_on_push: boolean;
+  skip_drafts: boolean;
+  allow_comment_commands: boolean;
+  webhook_registered: boolean;
+  webhook_url?: string;
+  last_reviewed_pr?: number | null;
+  last_reviewed_at?: string | null;
+  last_error?: string;
+  bot_configured?: boolean;
+  bot_installed?: boolean;
+  bot_login?: string;
+  bot_install_url?: string;
+  posting_identity?: "bot" | "user";
+}
+
+export function getAutoReviewConfig(
+  uuid: string,
+  repoPath: string,
+  signal?: AbortSignal,
+  repo?: string
+): Promise<GitHubPRAutoReviewConfigData> {
+  const params: Record<string, string | number> = { path: repoPath };
+  if (repo) params.repo = repo;
+  return repositoryRequest(uuid, "github/auto-review-config", params, signal);
+}
+
+export function updateAutoReviewConfig(
+  uuid: string,
+  input: {
+    path: string;
+    repo?: string;
+    enabled?: boolean;
+    post_to_github?: boolean;
+    review_on_push?: boolean;
+    skip_drafts?: boolean;
+    allow_comment_commands?: boolean;
+  }
+): Promise<GitHubPRAutoReviewConfigData> {
+  return repositoryMutation(uuid, "github/auto-review-config", input);
+}
+
+export function triggerAutoReviewForPr(
+  uuid: string,
+  pullNumber: number,
+  input: { path: string; repo?: string; post_to_github?: boolean; post_as?: "user" | "bot" | "auto" }
+): Promise<{
+  repository: string;
+  pull_number: number;
+  verdict: string;
+  risk: string;
+  summary: string;
+  findings: Array<{
+    severity: string;
+    path: string;
+    line: number;
+    title: string;
+    body: string;
+    suggestion?: string;
+  }>;
+  posted_to_github: boolean;
+  posted_as?: "bot" | "user";
+  actor_login?: string;
+  comment_url?: string;
+}> {
+  return repositoryMutation(uuid, `github/pull-requests/${pullNumber}/run-auto-review`, input);
 }
 
 /** The checkout one chat works in: its worktree, or the project folder. */
@@ -501,6 +745,9 @@ export async function listProjectWorktrees(
   path: string,
   signal?: AbortSignal,
 ): Promise<ProjectWorktreesResponse> {
+  if (uuid === LOCAL_REPOSITORY_UUID) {
+    return callLocalGit<ProjectWorktreesResponse>("git/worktrees/list", { path });
+  }
   const { data } = await authedAxios.get<ProjectWorktreesResponse>(
     `${API_BASE}/sandbox/sandboxes/${uuid}/git/worktrees/`,
     { params: { path }, signal },
@@ -519,6 +766,9 @@ export async function createProjectWorktree(
     conversation_id?: string | null;
   },
 ): Promise<ProjectWorktreesResponse> {
+  if (uuid === LOCAL_REPOSITORY_UUID) {
+    return callLocalGit<ProjectWorktreesResponse>("git/worktrees/create", input as Record<string, unknown>);
+  }
   const { data } = await authedAxios.post<ProjectWorktreesResponse>(
     `${API_BASE}/sandbox/sandboxes/${uuid}/git/worktrees/`,
     input,
@@ -532,9 +782,58 @@ export async function removeProjectWorktree(
   worktreePath: string,
   force = false,
 ): Promise<ProjectWorktreesResponse> {
+  if (uuid === LOCAL_REPOSITORY_UUID) {
+    return callLocalGit<ProjectWorktreesResponse>("git/worktrees/remove", {
+      path,
+      worktree_path: worktreePath,
+      force,
+    });
+  }
   const { data } = await authedAxios.delete<ProjectWorktreesResponse>(
     `${API_BASE}/sandbox/sandboxes/${uuid}/git/worktrees/`,
     { data: { path, worktree_path: worktreePath, force } },
+  );
+  return data;
+}
+
+export async function generateCommitMessage(
+  uuid: string,
+  repoPath: string,
+  options?: { stagedOnly?: boolean; cloudWorkspaceUuid?: string | null },
+): Promise<{ message: string; source: "ai" | "heuristic"; model?: string }> {
+  if (uuid === LOCAL_REPOSITORY_UUID) {
+    const localResult = await callLocalGit<{
+      message: string;
+      source: "heuristic";
+      diff?: string;
+      files?: Array<{ path: string; status: string }>;
+    }>("git/generate-commit-message", {
+      path: repoPath,
+      staged_only: Boolean(options?.stagedOnly),
+    });
+    // Upgrade with workspace BYOK LLM via Cloud API when signed in and diff is present
+    if (options?.cloudWorkspaceUuid && localResult.diff) {
+      try {
+        const { data } = await authedAxios.post<{ message: string; source: "ai" | "heuristic"; model?: string }>(
+          `${API_BASE}/sandbox/sandboxes/${options.cloudWorkspaceUuid}/git/generate-commit-message/`,
+          {
+            diff: localResult.diff,
+            files: localResult.files || [],
+            staged_only: Boolean(options?.stagedOnly),
+          },
+        );
+        if (data?.message) {
+          return data;
+        }
+      } catch {
+        // Fall back cleanly to local heuristic message when offline or no BYOK key configured
+      }
+    }
+    return { message: localResult.message, source: "heuristic" };
+  }
+  const { data } = await authedAxios.post<{ message: string; source: "ai" | "heuristic"; model?: string }>(
+    `${API_BASE}/sandbox/sandboxes/${uuid}/git/generate-commit-message/`,
+    { path: repoPath, staged_only: Boolean(options?.stagedOnly) },
   );
   return data;
 }

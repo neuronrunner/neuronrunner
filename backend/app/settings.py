@@ -22,6 +22,7 @@ if _extra_env and Path(_extra_env).is_file():
 DEBUG = getenv('DEBUG', 'False').lower() in ('1', 'true', 't')
 ENABLE_ADMIN = (getenv('ENABLE_ADMIN') or 'false').lower() in ('1', 'true', 't')
 FRONTEND_BASE_URL = getenv('FRONTEND_BASE_URL', 'http://localhost:3000').rstrip('/')
+PUBLIC_API_URL = getenv('PUBLIC_API_URL', '').strip().rstrip('/')
 # Public backend origin used by OAuth Client ID Metadata Documents (CIMD).
 MCP_OAUTH_PUBLIC_BASE_URL = getenv('MCP_OAUTH_PUBLIC_BASE_URL', '').rstrip('/')
 MCP_OAUTH_CLIENTS = json.loads(getenv('MCP_OAUTH_CLIENTS') or '{}')
@@ -399,6 +400,13 @@ SOCIAL_AUTH_GITHUB_KEY = getenv('GITHUB_CLIENT_ID')
 SOCIAL_AUTH_GITHUB_SECRET = getenv('GITHUB_CLIENT_SECRET')
 GITHUB_REDIRECT_URI = getenv('GITHUB_REDIRECT_URI', '').strip() or None
 GITHUB_TOKEN = getenv('GITHUB_TOKEN')
+
+# GitHub App (NeuronRunner Bot) settings for automated PR reviews and bot-attributed AI comments
+GITHUB_APP_ID = getenv('GITHUB_APP_ID', '').strip()
+GITHUB_APP_SLUG = getenv('GITHUB_APP_SLUG', 'neuronrunner').strip() or 'neuronrunner'
+GITHUB_APP_PRIVATE_KEY = getenv('GITHUB_APP_PRIVATE_KEY', '').strip()
+GITHUB_APP_PRIVATE_KEY_PATH = getenv('GITHUB_APP_PRIVATE_KEY_PATH', '').strip()
+GITHUB_APP_WEBHOOK_SECRET = getenv('GITHUB_APP_WEBHOOK_SECRET', '').strip()
 
 DATA_UPLOAD_MAX_MEMORY_SIZE = 1048576000  # 1 GB
 PROFILE_PICTURE_MAX_SIZE = 10 * 1024 * 1024  # 10 MB

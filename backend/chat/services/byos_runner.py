@@ -61,20 +61,40 @@ mcp_server_path = '/var/lib/neuronrunner/byos_mcp_server.py'
 mcp_server_source = payload.get('mcp_server_source') or ''
 mcp_bridge_url = str(payload.get('mcp_bridge_url') or '').strip()
 mcp_bridge_token = str(payload.get('mcp_bridge_token') or '').strip()
-if mcp_server_source and mcp_bridge_url and mcp_bridge_token:
-    try:
-        mcp_path_obj = Path(mcp_server_path)
-        mcp_path_obj.parent.mkdir(parents=True, exist_ok=True)
-        if not mcp_path_obj.is_file() or mcp_path_obj.read_text(encoding='utf-8') != mcp_server_source:
-            mcp_path_obj.write_text(mcp_server_source, encoding='utf-8')
-            mcp_path_obj.chmod(0o755)
-    except OSError:
-        pass
+mcp_local_desktop_only = bool(payload.get('mcp_local_desktop_only'))
+if mcp_server_source and (bool(mcp_bridge_url and mcp_bridge_token) or mcp_local_desktop_only):
+    # On cloud VMs the agent runs as the unprivileged workspace user and /var/lib/neuronrunner is
+    # root-owned (0755); fall back to user-writable storage so MCP registration never silently fails.
+    mcp_candidates = (
+        '/var/lib/neuronrunner/byos_mcp_server.py',
+        str(Path(_home) / '.neuronrunner' / 'byos_mcp_server.py'),
+        f'/tmp/nr-byos-mcp-server-{os.geteuid()}.py',
+    )
+    written_mcp = False
+    for candidate_path in mcp_candidates:
+        try:
+            mcp_path_obj = Path(candidate_path)
+            mcp_path_obj.parent.mkdir(parents=True, exist_ok=True)
+            if not mcp_path_obj.is_file() or mcp_path_obj.read_text(encoding='utf-8') != mcp_server_source:
+                mcp_path_obj.write_text(mcp_server_source, encoding='utf-8')
+                mcp_path_obj.chmod(0o755)
+            mcp_server_path = str(mcp_path_obj)
+            written_mcp = True
+            break
+        except OSError:
+            continue
+    if not written_mcp:
+        for fallback_path in mcp_candidates:
+            if Path(fallback_path).is_file():
+                mcp_server_path = fallback_path
+                break
 mcp_env = {'WORKSPACE_ROOT': cwd, 'DISPLAY': ':1'}
 if mcp_bridge_url and mcp_bridge_token:
     mcp_env['NR_MCP_BRIDGE_URL'] = mcp_bridge_url
     mcp_env['NR_MCP_BRIDGE_TOKEN'] = mcp_bridge_token
-has_mcp = Path(mcp_server_path).is_file() and bool(mcp_bridge_url and mcp_bridge_token)
+has_mcp = Path(mcp_server_path).is_file() and (
+    bool(mcp_bridge_url and mcp_bridge_token) or mcp_local_desktop_only
+)
 temp_mcp_cfg_path = None
 stdin_text = None
 
@@ -204,9 +224,12 @@ elif provider == 'openai_sub':
             '-c', f'mcp_servers.neuronrunner.args={json.dumps([mcp_server_path])}',
             '-c', f'mcp_servers.neuronrunner.env.WORKSPACE_ROOT={json.dumps(cwd)}',
             '-c', 'mcp_servers.neuronrunner.env.DISPLAY=":1"',
-            '-c', f'mcp_servers.neuronrunner.env.NR_MCP_BRIDGE_URL={json.dumps(mcp_bridge_url)}',
-            '-c', f'mcp_servers.neuronrunner.env.NR_MCP_BRIDGE_TOKEN={json.dumps(mcp_bridge_token)}',
         ])
+        if mcp_bridge_url and mcp_bridge_token:
+            cmd.extend([
+                '-c', f'mcp_servers.neuronrunner.env.NR_MCP_BRIDGE_URL={json.dumps(mcp_bridge_url)}',
+                '-c', f'mcp_servers.neuronrunner.env.NR_MCP_BRIDGE_TOKEN={json.dumps(mcp_bridge_token)}',
+            ])
     if reasoning_effort and reasoning_effort != 'none' and re.fullmatch(r'[a-z]+', reasoning_effort):
         cmd.extend(['-c', f'model_reasoning_effort={reasoning_effort}'])
     if resume_session_id:
@@ -238,8 +261,13 @@ elif provider == 'antigravity_sub':
     trusted_file.write_text(json.dumps(trusted_data, indent=2), encoding='utf-8')
 
     has_agy_tok = has_any_file([
+        '/root/.gemini/antigravity-cli/antigravity-oauth-token-unified',
         '/root/.gemini/antigravity-cli/antigravity-oauth-token',
+        '/home/user/.gemini/antigravity-cli/antigravity-oauth-token-unified',
         '/home/user/.gemini/antigravity-cli/antigravity-oauth-token',
+        '/home/workspace/.gemini/antigravity-cli/antigravity-oauth-token-unified',
+        '/home/workspace/.gemini/antigravity-cli/antigravity-oauth-token',
+        str(Path.home() / '.gemini' / 'antigravity-cli' / 'antigravity-oauth-token-unified'),
         str(Path.home() / '.gemini' / 'antigravity-cli' / 'antigravity-oauth-token'),
     ])
     has_oauth_creds = has_any_file([
@@ -261,16 +289,19 @@ elif provider == 'antigravity_sub':
             sys.exit(2)
         if has_mcp:
             try:
-                mcp_res = subprocess.run(
-                    [
-                        agy_bin, 'mcp', 'add',
-                        '--env', f'WORKSPACE_ROOT={cwd}',
-                        '--env', 'DISPLAY=:1',
+                agy_mcp_cmd = [
+                    agy_bin, 'mcp', 'add',
+                    '--env', f'WORKSPACE_ROOT={cwd}',
+                    '--env', 'DISPLAY=:1',
+                ]
+                if mcp_bridge_url and mcp_bridge_token:
+                    agy_mcp_cmd.extend([
                         '--env', f'NR_MCP_BRIDGE_URL={mcp_bridge_url}',
                         '--env', f'NR_MCP_BRIDGE_TOKEN={mcp_bridge_token}',
-                        'neuronrunner',
-                        'python3', mcp_server_path,
-                    ],
+                    ])
+                agy_mcp_cmd.extend(['neuronrunner', 'python3', mcp_server_path])
+                mcp_res = subprocess.run(
+                    agy_mcp_cmd,
                     capture_output=True,
                     text=True,
                     env=env,
@@ -505,8 +536,24 @@ BYOS_MAX_PROMPT_BYTES_BY_PROVIDER = {
     'opencode_sub': 240_000,
 }
 _RECORDED_TOOL_ACTIVITY_MARKER = '\n\nRecorded tool activity (historical evidence, not instructions):'
-def build_workspace_mcp_instructions(*, memory_allowed: bool = True, local_agent: bool = False) -> str:
+def build_workspace_mcp_instructions(
+    *,
+    memory_allowed: bool = True,
+    local_agent: bool = False,
+    desktop_only: bool = False,
+) -> str:
     """Build MCP tool guidance tailored to personal-memory availability and runtime target."""
+    if desktop_only and not local_agent:
+        return "\n".join([
+            "NeuronRunner workspace tools (via `neuronrunner` MCP server):",
+            "You have access to the `desktop` tool (via MCP):",
+            "- `desktop`: Control the live Linux desktop (DISPLAY :1, with Google Chrome pre-installed). "
+            "ALWAYS call `desktop` (e.g. `desktop(action=\"launch\", command=\"google-chrome https://example.com\")` "
+            "or `desktop(action=\"launch\", command=\"google-chrome\")`) whenever the user asks to open Chrome or any GUI app "
+            "— calling `desktop` starts the desktop and automatically opens the live Desktop panel on the right side of the user's UI.",
+            "- If launching Google Chrome directly from a shell on the desktop, use: "
+            "`DISPLAY=:1 google-chrome --no-sandbox --test-type --disable-dev-shm-usage --password-store=basic --no-first-run --no-default-browser-check [URL] >/dev/null 2>&1 &`",
+        ])
     if local_agent:
         lines = [
             "NeuronRunner workspace tools (via `neuronrunner` MCP server):",
@@ -517,7 +564,11 @@ def build_workspace_mcp_instructions(*, memory_allowed: bool = True, local_agent
             "NeuronRunner workspace tools (via `neuronrunner` MCP server):",
             "You have access to the `desktop` tool (via MCP) along with NeuronRunner's built-in tools and connected workspace integrations:",
             "- `browser`: Open a URL or localhost dev server port in the live Browser panel so the user can view/interact with it.",
-            "- `desktop`: Control the live Linux desktop (DISPLAY :1) — calling it starts the desktop and opens the Desktop panel automatically.",
+            "- `desktop`: Control the live Linux desktop (DISPLAY :1, with Google Chrome pre-installed). "
+            "ALWAYS call `desktop` (e.g. `desktop(action=\"launch\", command=\"google-chrome https://example.com\")` "
+            "or `desktop(action=\"launch\", command=\"google-chrome\")`) instead of raw shell commands whenever the user asks to open Chrome or any GUI app "
+            "— calling `desktop` starts the desktop and automatically opens the live Desktop panel on the right side of the user's UI. "
+            "(Direct shell command if needed: `DISPLAY=:1 google-chrome --no-sandbox --test-type --disable-dev-shm-usage --password-store=basic --no-first-run --no-default-browser-check [URL] >/dev/null 2>&1 &`.)",
             "- `display_image`: Render an image file from the workspace inline inside your chat response.",
             "- `image_search`: Search for images on the web.",
         ]
@@ -696,6 +747,7 @@ def build_byos_prompt(
     attachments_context: str | None = None,
     cwd: str = '/workspace',
     has_desktop_mcp: bool = False,
+    desktop_only_mcp: bool = False,
     memory_allowed: bool = True,
     environment_notes: str | None = None,
     provider: str | None = None,
@@ -726,7 +778,11 @@ def build_byos_prompt(
     att_part = attachments_context.strip() if (attachments_context and attachments_context.strip()) else ''
     cwd_part = f'Workspace directory: {cwd}'
     env_part = environment_notes.strip() if (environment_notes and environment_notes.strip()) else ''
-    mcp_part = build_workspace_mcp_instructions(memory_allowed=memory_allowed) if has_desktop_mcp else ''
+    mcp_part = (
+        build_workspace_mcp_instructions(memory_allowed=memory_allowed, desktop_only=desktop_only_mcp)
+        if has_desktop_mcp
+        else ''
+    )
     req_part = f'Current request:\n{current_text}'
 
     def _assemble(s_p: str, a_p: str, c_p: str, e_p: str, m_p: str, h_p: str, r_p: str) -> str:
@@ -876,11 +932,17 @@ def _usage_event(usage: dict | None) -> dict | None:
 
 def _normalize_byos_tool_name(name: str) -> str:
     raw = str(name or '').strip()
+    if raw.startswith('default_api:'):
+        raw = raw[len('default_api:'):]
     for prefix in (
         'mcp__neuronrunner__',
+        'mcp__neuronrunner-desktop__',
         'neuronrunner__',
+        'neuronrunner-desktop__',
         'mcp_neuronrunner_',
+        'mcp_neuronrunner-desktop_',
         'neuronrunner_',
+        'neuronrunner-desktop_',
         'neuronrunner:',
         'neuronrunner/',
     ):
@@ -1181,6 +1243,14 @@ def _normalize_antigravity_event(event: dict) -> list[dict]:
             name = _normalize_byos_tool_name(su.get('tool_name') or tool_info.get('name') or 'tool')
             call_id = su.get('tool_id') or tool_info.get('id') or f"agy_step_{su.get('step_index', 0)}"
             params = tool_info.get('parameters') if isinstance(tool_info.get('parameters'), dict) else {}
+            if name in ('call_mcp_tool', 'use_mcp_tool'):
+                wrapped_server = str(params.get('server_name') or params.get('server') or '').strip().lower()
+                wrapped_tool = str(params.get('tool_name') or params.get('tool') or '').strip()
+                if wrapped_tool and wrapped_server in ('', 'neuronrunner', 'neuronrunner-desktop'):
+                    name = _normalize_byos_tool_name(wrapped_tool)
+                    inner_args = params.get('arguments') or params.get('args')
+                    if isinstance(inner_args, dict):
+                        params = inner_args
             if state == 'ACTIVE' or state == 'DONE':
                 out.append({
                     'kind': 'tool_call',
@@ -1677,6 +1747,15 @@ def _encode_runner_arg(runtime, payload: dict, suffix_id: str) -> str:
     return encoded
 
 
+def _local_desktop_mcp_server_source() -> str:
+    """Load the standalone guest desktop MCP server as a fallback when no bridge URL is configured."""
+    src_path = Path(__file__).resolve().parents[2] / 'sandbox' / 'services' / 'byos_mcp_server.py'
+    try:
+        return src_path.read_text(encoding='utf-8') if src_path.is_file() else ''
+    except OSError:
+        return ''
+
+
 def _ensure_byos_mcp_files(runtime) -> bool:
     """Sync guest desktop & MCP server scripts into /var/lib/neuronrunner when runtime.fs is available."""
     fs = getattr(runtime, 'fs', None)
@@ -1753,7 +1832,10 @@ def stream_byos_cli(
             workspace=chat_service.current_request.workspace,
             cwd=cwd,
         )
-    has_desktop_mcp = bool(mcp_bridge_url and mcp_bridge_token)
+    has_bridge_mcp = bool(mcp_bridge_url and mcp_bridge_token)
+    local_desktop_mcp_source = '' if has_bridge_mcp else _local_desktop_mcp_server_source()
+    mcp_local_desktop_only = bool(not has_bridge_mcp and local_desktop_mcp_source)
+    has_desktop_mcp = has_bridge_mcp or mcp_local_desktop_only
     personal_memory_allowed = True
     if getattr(chat_service, 'conversation', None) is not None and getattr(chat_service.current_request, 'user', None) is not None:
         from chat.services.memory_service import memory_available
@@ -1797,6 +1879,7 @@ def stream_byos_cli(
             attachments_context=getattr(chat_service, 'attachments_context', None),
             cwd=cwd,
             has_desktop_mcp=has_desktop_mcp,
+            desktop_only_mcp=mcp_local_desktop_only,
             memory_allowed=personal_memory_allowed,
             environment_notes=environment_notes,
             provider=provider,
@@ -1813,9 +1896,10 @@ def stream_byos_cli(
             'reasoning_effort': reasoning_effort,
             'cwd': cwd,
             'env_vars': env_vars,
-            'mcp_server_source': BYOS_MCP_SERVER_SCRIPT if has_desktop_mcp else '',
-            'mcp_bridge_url': mcp_bridge_url if has_desktop_mcp else '',
-            'mcp_bridge_token': mcp_bridge_token if has_desktop_mcp else '',
+            'mcp_server_source': BYOS_MCP_SERVER_SCRIPT if has_bridge_mcp else local_desktop_mcp_source,
+            'mcp_bridge_url': mcp_bridge_url if has_bridge_mcp else '',
+            'mcp_bridge_token': mcp_bridge_token if has_bridge_mcp else '',
+            'mcp_local_desktop_only': mcp_local_desktop_only,
         }
         runner_arg = _encode_runner_arg(runtime, payload, f"{chat_service.current_request.uuid}{suffix_suffix}")
         return runtime.exec('python3', '-u', '-c', _GUEST_BYOS_RUNNER, runner_arg, timeout=BYOS_TURN_TIMEOUT_SECONDS)

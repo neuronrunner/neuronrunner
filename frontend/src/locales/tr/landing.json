@@ -39,6 +39,9 @@
       "manageApiKeys": "API anahtarlarını yönet",
       "oauthConnectBadge": "VM'de Bağla",
       "reconnect": "VM'de Yeniden Bağla",
+      "searchPlaceholder": "Ajan ara...",
+      "clearSearch": "Aramayı temizle",
+      "noMatchingAgents": "Eşleşen ajan bulunamadı",
       "agents": {
         "neuron": {
           "name": "Neuron Agent",
@@ -124,8 +127,8 @@
   },
   "seo": {
     "landing": {
-      "title": "Neuron Runner — İzole Linux sandbox ve Canlı VNC ile Bulut Yapay Zeka Ajanları",
-      "description": "Her proje izole bir Linux sandbox, canlı VNC masaüstü, tarayıcı ve terminal alır. Görevi ajanınıza bırakın — ajanınız bilgisayarınıza hiç dokunmadan bulutta kod yazar, çalıştırır ve teslim eder."
+      "title": "Neuron Runner — Yapay zekâ ajanınıza bir bilgisayar verin. İster yerelde ister bulutta.",
+      "description": "Ajanınızı yerel bir Docker konteynerinde veya buluttaki bir sanal makinede çalıştırın. Her yerden canlı izleyin."
     },
     "pricing": {
       "title": "Fiyatlandırma ve İşlem Gücü Planları",
@@ -133,11 +136,48 @@
       "description": "Otonom yapay zeka ajanları için saniye bazlı bulut sandbox işlem gücü ve abonelik planları: Free ($10 başlangıç kredisi), Pro ($20), Max ($50) ve Team ($200); adanmış Linux VM'ler, %0 komisyonla BYOS ve BYOK."
     }
   },
+  "changelog": "Sürüm notları",
+  "tour": {
+    "prompt": "İstem",
+    "play": "Demoyu oynat",
+    "pause": "Demoyu duraklat",
+    "cloudAction": "Bulutta başlat",
+    "localAction": "Masaüstü için indir",
+    "subscriptions": "Mevcut aboneliğinizi kullanın",
+    "sleepHint": "Bilgisayarınız uykuya geçtiğinde ne olduğunu görün.",
+    "awake": "Bilgisayar açık",
+    "asleep": "Uyku modunda",
+    "localRun": "Yerelde çalışıyor",
+    "localSleep": "Uyku sırasında duraklatıldı",
+    "localBody": "Ajanınızı kendi bilgisayarınızda bir konteynerde çalıştırın. Kendi işlemcinizi ve belleğinizi kullanın, bulut işlem ücreti ödemeyin.",
+    "cloudRun": "Bulutta çalışıyor",
+    "cloudSleep": "Bulutta çalışmaya devam ediyor",
+    "cloudBody": "Derlemeleri ve testleri size ayrılmış uzak bir makinede çalıştırın. Bilgisayarınız uykuya geçse bile ajanınız çalışmaya devam eder.",
+    "sshLink": "Kendi sunucunuz mu var? SSH ile bağlanın",
+    "close": "Bilgisayarı kapatın.",
+    "continue": "İşiniz devam etsin.",
+    "mobile": "Buluttaki ajanınızı telefonunuzdan takip edin. Test sonuçlarını kontrol edin, hazır olduğunda PR’ı inceleyin.",
+    "stack": "Kullandığınız araçlarla çalışır.",
+    "integrations": "Entegrasyonları keşfedin",
+    "open": "Kaynak kodu herkese açık.",
+    "inspect": "Kodu inceleyin, ajanların nasıl çalıştığını görün ve Neuron Runner’ı kendi altyapınızda barındırın.",
+    "costQ": "Yerelde çalıştırmanın maliyeti nedir?",
+    "costA": "Kendi donanımınızı kullanırsınız. Bulut işlem ücreti ödemezsiniz. Model aboneliği veya API kullanımı ücretli olabilir.",
+    "keysQ": "Kendi API anahtarlarımı kullanabilir miyim?",
+    "keysA": "Evet. Desteklenen bir aboneliği bağlayın veya model sağlayıcınızın API anahtarını kullanın.",
+    "folderQ": "Docker olmadan çalışabilir miyim?",
+    "folderA": "Evet. Masaüstü uygulamasında yerel bir proje klasörü açın. Linux’ta klasör yalıtımı için bubblewrap kullanılır.",
+    "sshQ": "Kendi sunucumu kullanabilir miyim?",
+    "sshA": "Evet. Masaüstü uygulamasında sunucunuzu SSH ile ekleyip çalışma alanı olarak seçin.",
+    "hostQ": "Neuron Runner’ı kendim barındırabilir miyim?",
+    "hostA": "Evet. GitHub deposundaki kurulum adımlarını izleyerek sunucuyu ve web uygulamasını kendi altyapınıza kurabilirsiniz.",
+    "final": "Ajanınıza ilk görevini verin."
+  },
   "hero": {
     "badge": "Açık kaynaklı bulut ajanları · Özel Linux sandbox ve Canlı VNC",
-    "titleLine1": "Ajanınız bulutta çalışır.",
-    "titleLine2": "Kendi bilgisayarıyla.",
-    "subtitle": "Her proje izole bir Linux sandbox, canlı VNC masaüstü, tarayıcı ve terminal alır. Görevi ajanınıza bırakın — ajanınız bilgisayarınıza hiç dokunmadan bulutta kod yazar, çalıştırır ve teslim eder.",
+    "titleLine1": "Yapay zekâ ajanınıza bir bilgisayar verin.",
+    "titleLine2": "İster yerelde ister bulutta.",
+    "subtitle": "Ajanınızı yerel bir Docker konteynerinde veya buluttaki bir sanal makinede çalıştırın. Her yerden canlı izleyin.",
     "launchCta": "Ajan başlat",
     "signInCta": "Giriş yap",
     "chipsAriaLabel": "Desteklenen iş akışları",
@@ -364,8 +404,8 @@
     }
   },
   "cta": {
-    "title": "Bulut ajanınızı saniyeler içinde başlatın.",
-    "description": "Bir depo bağlayın, bir model seçin ve ajanınızın kendi bulut makinesinden derleyip test etmesine ve teslim etmesine izin verin.",
+    "title": "Ajanınız nerede çalışsın?",
+    "description": "Bulut işlem ücreti ödememek için yerel Docker’ı seçin. Bilgisayarınız kapalıyken de ajanınızın çalışması için bulutta bir sanal makine kullanın.",
     "launchButton": "Bulut ajanınızı başlatın",
     "pricingButton": "Detaylı fiyatlandırmayı gör",
     "discordButton": "Soruların mı var? Discord'da kurucuyla doğrudan sohbet et"

@@ -71,7 +71,8 @@ function load(filename) {
     if (id === "./vms") return { __esModule: true, default: { getState: () => ({ selectedVMUuid: null }) } };
     if (id === "./search-models") return load(path.resolve(__dirname, "../src/stores/search-models.ts"));
     if (id === "./recent-models") return load(path.resolve(__dirname, "../src/stores/recent-models.ts"));
-    if (id === "@/stores/chat-branch") return { useChatBranchStore: { getState: () => ({ pending: null, setPending() {} }) } };
+    if (id === "@/stores/chat-branch") return { getWorktreeProjectKey: () => null, useChatBranchStore: { getState: () => ({ pending: null, activeByProject: {}, setPending() {}, setActiveWorktree() {} }) } };
+    if (id === "@/hooks/use-repository-status") return { useRepositoryChanges: { getState: () => ({ changed() {} }) } };
     if (id === "@/lib/browser-preview") return load(path.resolve(__dirname, "../src/lib/browser-preview.ts"));
     if (id === "@/lib/agent-panel-triggers") return load(path.resolve(__dirname, "../src/lib/agent-panel-triggers.ts"));
     if (id === "@/lib/media-url") return load(path.resolve(__dirname, "../src/lib/media-url.ts"));

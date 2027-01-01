@@ -4,3 +4,5 @@
 /connectors/oauth/* /integrations/oauth/:splat 301
 /compare /pricing 301
 /compare/* /pricing 301
+/install.sh https://raw.githubusercontent.com/neuronrunner/neuronrunner/main/desktop/install.sh 302
+/install.ps1 https://raw.githubusercontent.com/neuronrunner/neuronrunner/main/desktop/install.ps1 302

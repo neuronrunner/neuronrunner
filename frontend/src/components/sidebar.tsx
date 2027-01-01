@@ -41,6 +41,7 @@ import useWorkspaceTabsStore from "@/stores/workspace-tabs";
 import { cn } from "@/lib/utils";
 import NeuronLogo from "@/components/neuron-logo";
 import { prepareConversationTransition, prepareNewChatTransition } from "@/lib/prompt-transition";
+import { getDesktopBridge } from "@/lib/desktop-bridge";
 import CreateWorkspaceDialog from "@/components/workspace/create-workspace-dialog";
 import ManageWorkspaceMembersDialog from "@/components/workspace/manage-members-dialog";
 import WorkspaceSandboxSettingsDialog from "@/components/workspace/sandbox-settings-dialog";
@@ -401,6 +402,47 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
   const isLocalDockerActive = activeLocalTarget?.kind === "docker";
   const isLocalComputerActive =
     activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder";
+  const activeDockerContainerName = isLocalDockerActive ? activeLocalTarget?.containerName || "" : "";
+  const [dockerProjects, setDockerProjects] = useState<Array<{ name: string; path: string }>>([]);
+
+  useEffect(() => {
+    if (!isLocalDockerActive || !activeDockerContainerName) {
+      setDockerProjects([]);
+      return;
+    }
+    const bridge = getDesktopBridge();
+    if (!bridge?.localFs?.list) return;
+    let cancelled = false;
+    void bridge.localFs
+      .list(`docker://${activeDockerContainerName}/workspace`)
+      .then((res) => {
+        if (cancelled) return;
+        const prefix = `docker://${activeDockerContainerName}/workspace/`;
+        const seen = new Set<string>();
+        const dirs: Array<{ name: string; path: string }> = [];
+        for (const entry of res?.files || []) {
+          if (!entry.is_directory) continue;
+          const raw = (entry.path || "").replace(/\\/g, "/");
+          const rel = raw.startsWith(prefix)
+            ? raw.slice(prefix.length)
+            : raw.startsWith("/workspace/")
+              ? raw.slice("/workspace/".length)
+              : raw.replace(/^\/+/, "");
+          const top = rel.split("/")[0]?.trim() || "";
+          if (!top || top.startsWith(".") || seen.has(top)) continue;
+          seen.add(top);
+          dirs.push({ name: top, path: `/workspace/${top}` });
+        }
+        dirs.sort((a, b) => a.name.localeCompare(b.name));
+        setDockerProjects(dirs);
+      })
+      .catch(() => {
+        if (!cancelled) setDockerProjects([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isLocalDockerActive, activeDockerContainerName, activeLocalTarget?.workdir]);
 
   const nonTerminatedRuntimes = useMemo(
     () => (runtimes || []).filter((r) => r.status !== "terminated"),
@@ -811,35 +853,62 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
               )}
 
               {isLocalDockerActive && activeLocalTarget?.kind === "docker" ? (
-                <div className="mt-1 px-1">
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => {
-                      useWorkspaceTabsStore.getState().openFilesTab();
-                      closeSidebarOnMobile();
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        useWorkspaceTabsStore.getState().openFilesTab();
-                        closeSidebarOnMobile();
-                      }
-                    }}
-                    title={`${activeLocalTarget.label || activeLocalTarget.containerName}: ${activeLocalTarget.workdir || "/workspace"}`}
-                    className="flex items-center gap-2 rounded-lg px-2 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground cursor-pointer"
-                  >
-                    <LuBox className="h-4 w-4 shrink-0 text-sky-500" />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium text-foreground">
-                        {activeLocalTarget.workdir || "/workspace"}
-                      </div>
-                      <div className="truncate text-[11px] text-muted-foreground">
-                        Container workspace
-                      </div>
-                    </div>
+                dockerProjects.length > 0 ? (
+                  <div className="flex flex-col gap-1 mt-1 px-1">
+                    {dockerProjects.map((dp) => {
+                      const isSelected = activeLocalTarget.workdir === dp.path;
+                      return (
+                        <button
+                          key={dp.path}
+                          type="button"
+                          onClick={() => {
+                            useSandboxProjectsStore.setState({ currentSandbox: null });
+                            setActiveLocalAgentTarget({
+                              ...activeLocalTarget,
+                              workdir: dp.path,
+                            });
+                            useChatStore.getState().setChatMode("code");
+                            closeSidebarOnMobile();
+                          }}
+                          title={`${activeLocalTarget.label || activeLocalTarget.containerName}: ${dp.path}`}
+                          className={cn(
+                            "flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition-colors",
+                            isSelected
+                              ? "bg-muted text-foreground font-medium"
+                              : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                          )}
+                        >
+                          <LuFolderCode
+                            className={cn(
+                              "h-4 w-4 shrink-0",
+                              isSelected ? "text-sky-500" : "text-muted-foreground",
+                            )}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-medium text-foreground">{dp.name}</div>
+                            <div className="truncate font-mono text-[11px] text-muted-foreground">
+                              {dp.path}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
-                </div>
+                ) : (
+                  <div className="px-2 py-2 text-center space-y-1.5">
+                    <p className="text-xs text-muted-foreground">
+                      {t("sidebar.noProjects")}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setCreateProjectDialogOpen(true)}
+                      className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted transition-colors"
+                    >
+                      <LuPlus className="h-3.5 w-3.5 text-sky-500" />
+                      <span>{t("sidebar.createProject")}</span>
+                    </button>
+                  </div>
+                )
               ) : isProjectsLoading && visibleProjects.length === 0 && (!isLocalComputerActive || fallbackLocalFolders.length === 0) ? (
                 <div className="flex justify-center items-center h-12">
                   <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />

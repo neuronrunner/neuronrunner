@@ -35,7 +35,8 @@ function load(filename) {
     if (id === './vms') return { __esModule: true, default: { getState: () => ({ selectedVMUuid: null }) } };
     if (id === './search-models') return { __esModule: true, default: { getState: () => ({ models: [] }) } };
     if (id === './recent-models') return { __esModule: true, default: { getState: () => ({ recentModels: [] }) } };
-    if (id === '@/stores/chat-branch') return { useChatBranchStore: { getState: () => ({ pending: null, setPending() {} }) } };
+    if (id === '@/stores/chat-branch') return { getWorktreeProjectKey: () => null, useChatBranchStore: { getState: () => ({ pending: null, activeByProject: {}, setPending() {}, setActiveWorktree() {} }) } };
+    if (id === '@/hooks/use-repository-status') return { useRepositoryChanges: { getState: () => ({ changed() {} }) } };
     if (id === '@/lib/reasoning') return load(path.resolve(__dirname, '../src/lib/reasoning.ts'));
     if (id === '@/lib/browser-preview') return load(path.resolve(__dirname, '../src/lib/browser-preview.ts'));
     if (id === '@/lib/agent-panel-triggers') return load(path.resolve(__dirname, '../src/lib/agent-panel-triggers.ts'));

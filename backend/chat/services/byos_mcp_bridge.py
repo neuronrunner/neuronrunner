@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 from typing import Any
 
 from django.conf import settings
@@ -42,6 +43,10 @@ BYOS_BRIDGE_BUILTIN_NAMES: tuple[str, ...] = (
     "issue_create",
     "issue_comment",
     "issue_update",
+    "worktree_list",
+    "worktree_create",
+    "worktree_switch",
+    "worktree_remove",
 )
 
 BYOS_MEMORY_TOOL_NAMES = frozenset((
@@ -57,7 +62,10 @@ BYOS_BRIDGE_BUILTIN_SET = frozenset(BYOS_BRIDGE_BUILTIN_NAMES)
 
 def resolve_byos_mcp_bridge_url() -> str:
     """Return the backend URL reachable from inside the workspace VM, or empty string if unavailable."""
-    base = (getattr(settings, "MCP_OAUTH_PUBLIC_BASE_URL", "") or "").strip().rstrip("/")
+    base = (
+        getattr(settings, "MCP_OAUTH_PUBLIC_BASE_URL", "")
+        or os.environ.get("BACKEND_PUBLIC_URL", "")
+    ).strip().rstrip("/")
     if base:
         return f"{base}/tools/byos-mcp/"
     # Self-hosted local Docker fallback
@@ -98,9 +106,10 @@ def _builtin_schema_map() -> dict[str, dict]:
     from chat.tools.display_image import DISPLAY_IMAGE_TOOL
     from chat.tools.image_search import IMAGE_SEARCH_TOOL
     from chat.tools.issues import ISSUE_TOOLS
+    from chat.tools.worktrees import WORKTREE_TOOLS
 
     schemas: dict[str, dict] = {}
-    for entry in (*BUILTIN_TOOLS, BROWSER_TOOL, DISPLAY_IMAGE_TOOL, IMAGE_SEARCH_TOOL, *ISSUE_TOOLS):
+    for entry in (*BUILTIN_TOOLS, BROWSER_TOOL, DISPLAY_IMAGE_TOOL, IMAGE_SEARCH_TOOL, *ISSUE_TOOLS, *WORKTREE_TOOLS):
         fn = entry.get("function") if isinstance(entry, dict) else None
         if not isinstance(fn, dict):
             continue
@@ -117,15 +126,24 @@ def _builtin_schema_map() -> dict[str, dict]:
 def list_byos_mcp_tools(user, conversation) -> list[dict]:
     """Return MCP-formatted tool descriptors for NeuronRunner built-ins + user's enabled MCP connectors."""
     from chat.services.memory_service import memory_available
+    from sandbox.services.sandbox_service import SandboxBootstrapService
 
     schemas = _builtin_schema_map()
     browser_enabled = bool(getattr(settings, "BUILTIN_BROWSER_ENABLED", True))
     personal_memory_allowed = memory_available(user, conversation)
+    project = SandboxBootstrapService.conversation_project(conversation) if conversation else None
+    has_cloud_project = bool(project and getattr(project, "runtime_kind", "cloud") != "local")
+    worktree_names = {"worktree_list", "worktree_create", "worktree_switch", "worktree_remove"}
+    issue_names = {"issue_list", "issue_get", "issue_create", "issue_comment", "issue_update"}
     tools: list[dict] = []
     for name in BYOS_BRIDGE_BUILTIN_NAMES:
         if name == "browser" and not browser_enabled:
             continue
         if name in BYOS_MEMORY_TOOL_NAMES and not personal_memory_allowed:
+            continue
+        if name in worktree_names and not has_cloud_project:
+            continue
+        if name in issue_names and not project:
             continue
         spec = schemas.get(name)
         if spec:
@@ -274,11 +292,27 @@ def _handle(msg):
         data = _bridge_call({"action": "call", "name": name, "arguments": arguments})
         result = data.get("result") if isinstance(data, dict) and "result" in data else data
         is_error = bool(isinstance(result, dict) and result.get("error"))
+        content = []
+        image_block = None
+        if isinstance(result, dict):
+            image_url = result.get("image_url")
+            if isinstance(image_url, str) and image_url.startswith("data:") and ";base64," in image_url:
+                header, b64_data = image_url.split(";base64,", 1)
+                if b64_data:
+                    image_block = {
+                        "type": "image",
+                        "data": b64_data,
+                        "mimeType": header[5:] or "image/png",
+                    }
+                    result = {k: v for k, v in result.items() if k != "image_url"}
+        content.append({"type": "text", "text": json.dumps(result, ensure_ascii=False)})
+        if image_block is not None:
+            content.append(image_block)
         return {
             "jsonrpc": "2.0",
             "id": msg_id,
             "result": {
-                "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+                "content": content,
                 "isError": is_error,
             },
         }

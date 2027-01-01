@@ -8,10 +8,10 @@ import {
   LuGitBranch,
   LuGitPullRequest,
   LuLoaderCircle,
+  LuSparkles,
   LuUpload,
 } from "react-icons/lu";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { PrMarkdown } from "@/components/git/pr-markdown";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -19,6 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toaster } from "@/components/ui/toaster";
 import {
   createPullRequest,
+  generatePullRequestDescription,
   getGithubRepositoryMetadata,
   repositoryError,
   repositoryMutation,
@@ -32,7 +33,9 @@ interface CreatePullRequestDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   vmUuid: string;
+  gitUuid?: string;
   repoPath: string;
+  repoSlug?: string;
   repoName: string;
   initialHead?: string;
   initialBase?: string;
@@ -45,7 +48,9 @@ export function CreatePullRequestDialog({
   open,
   onOpenChange,
   vmUuid,
+  gitUuid,
   repoPath,
+  repoSlug,
   repoName,
   initialHead,
   initialBase,
@@ -53,6 +58,7 @@ export function CreatePullRequestDialog({
   initialBody,
   onCreated,
 }: CreatePullRequestDialogProps) {
+  const effectiveGitUuid = gitUuid || vmUuid;
   const { t } = useTranslation("git");
   const [title, setTitle] = useState(initialTitle || "");
   const [body, setBody] = useState(initialBody || "");
@@ -61,9 +67,11 @@ export function CreatePullRequestDialog({
   const [headBranch, setHeadBranch] = useState(initialHead || "");
   const [draft, setDraft] = useState(false);
   const [remoteBranches, setRemoteBranches] = useState<string[]>([]);
+  const [ghBranches, setGhBranches] = useState<string[]>([]);
   const [localStatus, setLocalStatus] = useState<RepositoryStatus | null>(null);
   const [loadingBranches, setLoadingBranches] = useState(false);
   const [pushFirst, setPushFirst] = useState(false);
+  const [generatingDesc, setGeneratingDesc] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -80,8 +88,8 @@ export function CreatePullRequestDialog({
     const controller = new AbortController();
     setLoadingBranches(true);
     Promise.allSettled([
-      getGithubRepositoryMetadata(vmUuid, repoPath, controller.signal),
-      repositoryRequest<RepositoryStatus>(vmUuid, "git/repository", { path: repoPath }, controller.signal),
+      getGithubRepositoryMetadata(vmUuid, repoPath, controller.signal, repoSlug),
+      repositoryRequest<RepositoryStatus>(effectiveGitUuid, "git/repository", { path: repoPath }, controller.signal),
     ])
       .then(([metaRes, statusRes]) => {
         if (controller.signal.aborted) return;
@@ -100,6 +108,7 @@ export function CreatePullRequestDialog({
           locBranches = (statusObj.branches || []).map((b) => b.name.replace(/^origin\//, ""));
         }
         setLocalStatus(statusObj);
+        setGhBranches(ghBranches);
         const merged = Array.from(new Set([defBranch, ...ghBranches, ...locBranches].filter(Boolean)));
         setRemoteBranches(merged);
         setBaseBranch(defBranch);
@@ -127,7 +136,16 @@ export function CreatePullRequestDialog({
       });
 
     return () => controller.abort();
-  }, [open, vmUuid, repoPath, initialHead, initialBase, initialTitle, initialBody]);
+  }, [open, vmUuid, effectiveGitUuid, repoPath, repoSlug, initialHead, initialBase, initialTitle, initialBody]);
+
+  useEffect(() => {
+    if (!headBranch) return;
+    const isOnlyLocal = Boolean(ghBranches.length > 0 && !ghBranches.includes(headBranch));
+    const hasAhead = Boolean(
+      localStatus && localStatus.branch === headBranch && (localStatus.ahead ?? 0) > 0,
+    );
+    setPushFirst(isOnlyLocal || hasAhead);
+  }, [headBranch, ghBranches, localStatus]);
 
   const allBranches = useMemo(() => {
     const set = new Set(remoteBranches);
@@ -135,6 +153,43 @@ export function CreatePullRequestDialog({
     if (headBranch) set.add(headBranch);
     return Array.from(set);
   }, [remoteBranches, baseBranch, headBranch]);
+
+  const handleGenerateWithAI = async () => {
+    const cleanHead = headBranch.trim();
+    const cleanBase = baseBranch.trim();
+    if (generatingDesc || !cleanHead || !cleanBase || cleanHead === cleanBase) {
+      return;
+    }
+    if (ghBranches.length > 0 && !ghBranches.includes(cleanHead)) {
+      toaster.create({
+        title: `Branch "${cleanHead}" is local-only`,
+        description: "Push the branch to GitHub first so AI can inspect its commits and diff.",
+        type: "info",
+      });
+      return;
+    }
+    setGeneratingDesc(true);
+    setError(null);
+    try {
+      const res = await generatePullRequestDescription(vmUuid, {
+        path: repoPath,
+        repo: repoSlug,
+        base: cleanBase,
+        head: cleanHead,
+      });
+      if (res.title) setTitle(res.title);
+      if (res.body) setBody(res.body);
+      setPreview(false);
+      toaster.create({
+        title: res.source === "ai" ? "Generated PR title & description with AI" : "Generated PR summary from branch changes",
+        type: "success",
+      });
+    } catch (err) {
+      toaster.create({ title: repositoryError(err), type: "error" });
+    } finally {
+      setGeneratingDesc(false);
+    }
+  };
 
   const submit = async (event?: React.FormEvent) => {
     event?.preventDefault();
@@ -147,13 +202,14 @@ export function CreatePullRequestDialog({
     setError(null);
     try {
       if (pushFirst && localStatus) {
-        await repositoryMutation<RepositoryStatus>(vmUuid, "git/push", {
+        await repositoryMutation<RepositoryStatus>(effectiveGitUuid, "git/push", {
           path: repoPath,
           branch: headBranch.trim(),
         });
       }
       const res = await createPullRequest(vmUuid, {
         path: repoPath,
+        repo: repoSlug,
         title: title.trim(),
         head: headBranch.trim(),
         base: baseBranch.trim(),
@@ -290,9 +346,29 @@ export function CreatePullRequestDialog({
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="pr-title-input" className="text-xs font-medium text-muted-foreground">
-                {t("issues.titleLabel")}
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="pr-title-input" className="text-xs font-medium text-muted-foreground">
+                  {t("issues.titleLabel")}
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  loading={generatingDesc}
+                  disabled={
+                    busy ||
+                    generatingDesc ||
+                    !headBranch.trim() ||
+                    !baseBranch.trim() ||
+                    headBranch.trim() === baseBranch.trim()
+                  }
+                  onClick={() => void handleGenerateWithAI()}
+                  className="h-7 gap-1.5 border-indigo-500/35 bg-indigo-500/10 px-2.5 text-[11px] font-medium text-indigo-600 hover:bg-indigo-500/20 dark:text-indigo-300"
+                >
+                  <LuSparkles className="h-3 w-3" />
+                  <span>{generatingDesc ? "Generating…" : "Generate with AI"}</span>
+                </Button>
+              </div>
               <input
                 id="pr-title-input"
                 value={title}
@@ -328,11 +404,9 @@ export function CreatePullRequestDialog({
                 </div>
               </div>
               {preview ? (
-                <div className="h-[10rem] overflow-y-auto rounded-xl border border-input bg-background px-3.5 py-3 text-sm leading-relaxed">
+                <div className="h-[10rem] overflow-y-auto rounded-xl border border-input bg-background px-3.5 py-3">
                   {body.trim() ? (
-                    <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]}>
-                      {body}
-                    </ReactMarkdown>
+                    <PrMarkdown>{body}</PrMarkdown>
                   ) : (
                     <p className="text-xs text-muted-foreground">{t("issues.nothingToPreview")}</p>
                   )}

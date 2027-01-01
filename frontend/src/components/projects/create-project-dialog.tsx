@@ -121,6 +121,12 @@ export default function CreateProjectDialog({
       (activeLocalTarget.kind === "local" || activeLocalTarget.kind === "folder") &&
       getDesktopBridge() !== null,
   );
+  const isLocalDocker = Boolean(
+    activeLocalTarget &&
+      activeLocalTarget.kind === "docker" &&
+      activeLocalTarget.containerName &&
+      getDesktopBridge() !== null,
+  );
 
   useEffect(() => {
     if (!open || !isLocalComputer) return;
@@ -225,25 +231,82 @@ export default function CreateProjectDialog({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (busy || submitting.current || !workspaceUuid || !targetPath || (isRepoMode && !repository)) return;
+    if (busy || submitting.current || (!isLocalDocker && !workspaceUuid) || !targetPath || (isRepoMode && !repository)) return;
     submitting.current = true;
     setError("");
     const store = useSandboxProjectsStore.getState();
     try {
-      const duplicateExists = store.sandboxes.some(
-        project =>
-          project.workspace_uuid === workspaceUuid &&
-          (isLocalComputer ? project.runtime_kind === "local" : project.runtime_kind !== "local") &&
-          project.filesystem_path === targetPath,
-      );
-      if (duplicateExists) {
-        throw new Error(t("projects.create.alreadyProjectError"));
-      }
-      const currentWorkspace = useWorkspacesStore.getState();
-      if ((currentWorkspace.currentWorkspace?.uuid || currentWorkspace.currentWorkspaceUuid) !== workspaceUuid) {
-        throw new Error(t("projects.create.workspaceChangedError"));
+      if (!isLocalDocker) {
+        const duplicateExists = store.sandboxes.some(
+          project =>
+            project.workspace_uuid === workspaceUuid &&
+            (isLocalComputer ? project.runtime_kind === "local" : project.runtime_kind !== "local") &&
+            project.filesystem_path === targetPath,
+        );
+        if (duplicateExists) {
+          throw new Error(t("projects.create.alreadyProjectError"));
+        }
+        const currentWorkspace = useWorkspacesStore.getState();
+        if ((currentWorkspace.currentWorkspace?.uuid || currentWorkspace.currentWorkspaceUuid) !== workspaceUuid) {
+          throw new Error(t("projects.create.workspaceChangedError"));
+        }
       }
       setPhase("creating");
+
+      if (isLocalDocker && activeLocalTarget?.kind === "docker" && activeLocalTarget.containerName) {
+        const bridge = getDesktopBridge();
+        if (!bridge) {
+          throw new Error("Desktop bridge is unavailable.");
+        }
+        const containerName = activeLocalTarget.containerName;
+        const innerTarget = targetPath.startsWith("/") ? targetPath : `/workspace/${targetPath}`;
+        const dockerUri = `docker://${containerName}${innerTarget}`;
+        let finalInnerPath = innerTarget;
+
+        if (isRepoMode && repository) {
+          const cloneRes = await bridge.localGit.call<{ path?: string; branch?: string }>("git/clone", {
+            url: repository.url,
+            path: dockerUri,
+            branch: defaultBranch.trim() || undefined,
+            provider: provider || undefined,
+          });
+          if (!cloneRes.ok) {
+            throw new Error(cloneRes.error || t("projects.create.createFailed"));
+          }
+          if (cloneRes.data?.path) finalInnerPath = cloneRes.data.path;
+        } else if (mode === "new") {
+          const initRes = await bridge.localGit.call<{ path?: string; branch?: string }>("git/init", {
+            path: dockerUri,
+            default_branch: defaultBranch.trim() || "main",
+          });
+          if (!initRes.ok) {
+            throw new Error(initRes.error || t("projects.create.createFailed"));
+          }
+          if (initRes.data?.path) finalInnerPath = initRes.data.path;
+        } else if (mode === "folder" && bridge.localFs?.list) {
+          const folderCheck = await bridge.localFs.list(dockerUri);
+          if (!folderCheck.ok) {
+            throw new Error(folderCheck.error || "Selected folder does not exist inside this container.");
+          }
+        }
+
+        useSandboxProjectsStore.setState({ currentSandbox: null });
+        setActiveLocalAgentTarget({
+          ...activeLocalTarget,
+          workdir: finalInnerPath,
+        });
+        useChatStore.getState().reset();
+        useChatStore.getState().setChatMode("code");
+        useWorkspaceTabsStore.getState().openChatTab(undefined, undefined, "left");
+        router.push("/new");
+        setOpen(false);
+        toaster.create({
+          title: isRepoMode ? t("projects.create.toastImported") : t("projects.create.toastCreated"),
+          description: `${activeLocalTarget.label || containerName} · ${finalInnerPath}`,
+          type: "success",
+        });
+        return;
+      }
 
       if (isLocalComputer) {
         const bridge = getDesktopBridge();
@@ -290,7 +353,7 @@ export default function CreateProjectDialog({
           runtime_kind: "local",
           display_name: resolvedName,
           filesystem_path: finalPath,
-          workspace_uuid: workspaceUuid,
+          workspace_uuid: workspaceUuid || undefined,
           lazy: true,
           ...(isRepoMode && repository
             ? {
@@ -357,7 +420,7 @@ export default function CreateProjectDialog({
       const project = await store.createSandbox({
         display_name: displayName.trim() || undefined,
         filesystem_path: targetPath,
-        workspace_uuid: workspaceUuid,
+        workspace_uuid: workspaceUuid || undefined,
         source: isRepoMode ? provider ?? "github" : mode === "new" ? "new" : "existing",
         lazy: isRepoMode,
         ...(isRepoMode && repository
@@ -611,6 +674,20 @@ export default function CreateProjectDialog({
                 </p>
                 {folderPath.trim() && !targetPath && <p className="text-xs text-destructive">{t("projects.create.invalidNewFolder")}</p>}
               </div>
+            ) : isLocalDocker ? (
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-foreground">Existing folder inside container</label>
+                <input
+                  value={folderPath}
+                  onChange={event => setFolderPath(event.target.value)}
+                  placeholder="/workspace/my-project"
+                  disabled={busy}
+                  className="h-9 w-full rounded-lg border border-input bg-background px-3 font-mono text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                />
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  Enter an existing Git repository path inside the Docker container (e.g. /workspace/my-project).
+                </p>
+              </div>
             ) : (
               open && (
                 <ProjectFolderPicker
@@ -623,8 +700,8 @@ export default function CreateProjectDialog({
               )
             )}
 
-            {/* Collapsible Setup, Scripts & Secrets */}
-            <div className="rounded-xl border border-border/70 bg-muted/20">
+            {/* Collapsible Setup, Scripts & Secrets (Cloud & Local projects) */}
+            {!isLocalDocker && <div className="rounded-xl border border-border/70 bg-muted/20">
               <button
                 type="button"
                 disabled={busy}
@@ -759,13 +836,19 @@ export default function CreateProjectDialog({
                   </div>
                 </div>
               )}
-            </div>
+            </div>}
 
             {targetPath && (
               <div className="flex items-center gap-2 rounded-lg bg-muted/40 px-3 py-2 text-xs">
                 <LuGitBranch className="h-4 w-4 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 truncate text-muted-foreground" title={targetPath}>
-                  {isLocalComputer
+                  {isLocalDocker
+                    ? isRepoMode
+                      ? `Clones directly into ${targetPath} inside this Docker container.`
+                      : mode === "new"
+                        ? `Creates ${targetPath} and initializes an empty Git repository inside this container.`
+                        : `Opens ${targetPath} inside this Docker container.`
+                    : isLocalComputer
                     ? isRepoMode
                       ? `Clones directly to ${targetPath} on this computer.`
                       : mode === "new"

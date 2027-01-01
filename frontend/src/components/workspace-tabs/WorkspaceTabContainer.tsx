@@ -22,6 +22,8 @@ import {
   LuServer,
   LuShrink,
   LuTerminal,
+  LuVolume2,
+  LuVolumeX,
   LuX,
 } from "react-icons/lu";
 import ConversationTitleInput from "@/components/conversation-title-input";
@@ -107,11 +109,13 @@ const viewIcon = (view?: IWorkspaceTab) => {
 
 const LocalDockerDesktopView: React.FC<{ containerName: string }> = ({ containerName }) => {
   const containerRef = React.useRef<HTMLDivElement>(null);
+  const iframeRef = React.useRef<HTMLIFrameElement>(null);
   const [url, setUrl] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState("");
   const [attempt, setAttempt] = React.useState(0);
   const [isFullscreen, setIsFullscreen] = React.useState(false);
+  const [isMuted, setIsMuted] = React.useState(false);
   const [appliedAspectMode, setAppliedAspectMode] = React.useState<DesktopAspectMode>("panel");
   const lastSizeRef = React.useRef<string>("");
 
@@ -192,6 +196,25 @@ const LocalDockerDesktopView: React.FC<{ containerName: string }> = ({ container
     };
   }, [url, containerName, isFullscreen]);
 
+  const syncAudioToIframe = (muted: boolean) => {
+    const iframeSrc = iframeRef.current?.src || url;
+    if (!iframeSrc) return;
+    try {
+      const targetOrigin = new URL(iframeSrc, window.location.origin).origin;
+      iframeRef.current?.contentWindow?.postMessage({ type: "nr-desktop-audio", muted, volume: 1 }, targetOrigin);
+    } catch {
+      // Frame may still be loading
+    }
+  };
+
+  const toggleAudio = () => {
+    setIsMuted((prev) => {
+      const next = !prev;
+      syncAudioToIframe(next);
+      return next;
+    });
+  };
+
   const toggleFullscreen = async () => {
     try {
       if (document.fullscreenElement) {
@@ -250,6 +273,17 @@ const LocalDockerDesktopView: React.FC<{ containerName: string }> = ({ container
               variant="ghost"
               size="icon"
               className="workspace-tool-icon-button"
+              title={isMuted ? "Unmute desktop audio" : "Mute desktop audio"}
+              aria-label={isMuted ? "Unmute desktop audio" : "Mute desktop audio"}
+              aria-pressed={!isMuted}
+              onClick={toggleAudio}
+            >
+              {isMuted ? <LuVolumeX className="h-3.5 w-3.5 text-muted-foreground" /> : <LuVolume2 className="h-3.5 w-3.5" />}
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="workspace-tool-icon-button"
               title="Reconnect desktop"
               aria-label="Reconnect desktop"
               onClick={() => setAttempt((n) => n + 1)}
@@ -280,11 +314,13 @@ const LocalDockerDesktopView: React.FC<{ containerName: string }> = ({ container
             }}
           >
             <iframe
+              ref={iframeRef}
               key={`${url}:${attempt}`}
-              src={url}
+              src={`${url}${url.includes("?") ? "&" : "?"}_nr=${attempt}`}
               title={`${containerName} Desktop`}
+              onLoad={() => syncAudioToIframe(isMuted)}
               className="absolute inset-0 block h-full w-full border-0 bg-zinc-950"
-              allow="fullscreen; clipboard-read; clipboard-write"
+              allow="autoplay; fullscreen; clipboard-read; clipboard-write"
               allowFullScreen
             />
           </div>

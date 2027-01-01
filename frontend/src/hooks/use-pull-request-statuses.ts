@@ -16,14 +16,15 @@ export function usePullRequestStatuses(
   uuid: string | undefined,
   path: string | undefined,
   numbers: number[],
-  enabled = true
+  enabled = true,
+  repoSlug?: string
 ): Record<string, PullRequestStatusSummary> {
   const [statuses, setStatuses] = useState<Record<string, PullRequestStatusSummary>>({});
   const requestedRef = useRef<{ repo: string; numbers: Set<number> }>({ repo: "", numbers: new Set() });
   const numbersKey = numbers.join(",");
 
   useEffect(() => {
-    const repo = `${uuid || ""}:${path || ""}`;
+    const repo = `${uuid || ""}:${path || ""}:${repoSlug || ""}`;
     if (requestedRef.current.repo !== repo) {
       requestedRef.current = { repo, numbers: new Set() };
       setStatuses({});
@@ -36,7 +37,7 @@ export function usePullRequestStatuses(
     if (!missing.length) return;
     missing.forEach((number) => requested.add(number));
     const controller = new AbortController();
-    listPullRequestStatuses(uuid, path, missing, controller.signal)
+    listPullRequestStatuses(uuid, path, missing, controller.signal, repoSlug)
       .then((data) => {
         if (controller.signal.aborted || requestedRef.current.repo !== repo) return;
         setStatuses((previous) => ({ ...previous, ...data.statuses }));
@@ -49,7 +50,7 @@ export function usePullRequestStatuses(
       // An aborted request never delivered; let the next run ask again.
       if (requestedRef.current.repo === repo) missing.forEach((number) => requested.delete(number));
     };
-  }, [uuid, path, numbersKey, enabled]);
+  }, [uuid, path, repoSlug, numbersKey, enabled]);
 
   return statuses;
 }

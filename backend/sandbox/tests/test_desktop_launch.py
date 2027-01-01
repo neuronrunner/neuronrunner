@@ -37,8 +37,21 @@ class DesktopLaunchTests(SimpleTestCase):
 
     def test_an_installed_browser_is_used_as_asked_without_a_note(self):
         result, popen, _ = self.launch("google-chrome", {"google-chrome": "/opt/google/chrome/google-chrome", "chromium": "/usr/bin/chromium"})
-        self.assertEqual(popen.call_args.args[0][0], "/opt/google/chrome/google-chrome")
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[0], "/opt/google/chrome/google-chrome")
+        self.assertIn("--no-first-run", argv)
+        self.assertIn("--no-default-browser-check", argv)
         self.assertNotIn("note", result)
+
+    def test_chrome_alias_prefers_google_chrome_over_chromium(self):
+        result, popen, _ = self.launch(
+            "chrome https://example.com",
+            {"google-chrome-stable": "/usr/bin/google-chrome-stable", "chromium": "/usr/bin/chromium"},
+        )
+        self.assertEqual(result["status"], "ok")
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[0], "/usr/bin/google-chrome-stable")
+        self.assertEqual(argv[-1], "https://example.com")
 
     def test_chromium_flags_are_not_duplicated(self):
         _, popen, _ = self.launch(["chromium", "--no-sandbox", "about:blank"], {"chromium": "/usr/bin/chromium"})
