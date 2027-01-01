@@ -500,7 +500,9 @@ test("LocalDockerRuntime validates inputs and manages local container lifecycle"
       return { ok: true, stdout: args[1], stderr: "" };
     }
     if (args[0] === "rm") {
-      containers.delete(args[2]);
+      const selected = Array.from(containers.values()).find(c => c.id === args[2]);
+      assert.ok(selected);
+      containers.delete(selected.name);
       return { ok: true, stdout: args[2], stderr: "" };
     }
     return { ok: false, stdout: "", stderr: `Unexpected command: ${args.join(" ")}` };
@@ -548,6 +550,9 @@ test("LocalDockerRuntime validates inputs and manages local container lifecycle"
 
     const forbidden = await runtime.removeContainer("unrelated-postgres");
     assert.equal(forbidden.ok, false);
+
+    assert.equal((await runtime.removeContainer("nr-sandbox-workspace-1")).ok, false);
+    assert.ok(!executedCommands.some(args => args.includes("name=nr-sandbox-")));
 
     // Remove managed container
     const removed = await runtime.removeContainer("nr-local-swift-sandbox");
@@ -1697,6 +1702,23 @@ test("OpenCode preserves the tool patch and Antigravity completion does not eras
   assert.equal(done?.toolCall?.arguments, undefined);
 });
 
+test("OpenCode uses the selected native model ID with or without MCP", () => {
+  for (const [name, expected] of [
+    ["nr-byos-opencode-opencode-deepseek-v4-1-flash-free", "opencode/deepseek-v4.1-flash-free"],
+    ["nr-byos-opencode-opencode-big-pickle:latest", "opencode/big-pickle"],
+    ["github-copilot/gpt-5.5", "github-copilot/gpt-5.5"],
+    ["openrouter/vendor/model-v1.2:free", "openrouter/vendor/model-v1.2:free"],
+  ]) {
+    const cli = buildProviderCliArgs("opencode", "hello", undefined, null, name);
+    assert.deepEqual(cli.args, ["run", "--format", "json", "--model", expected, "hello"]);
+    const sandbox = buildProviderCliArgs("opencode", "hello", undefined, {
+      scriptPath: "bridge.cjs", tokenConfigPath: "token.json", runnerCommand: "node", runnerArgs: ["bridge.cjs"], cleanupPaths: [],
+    }, name, { sandboxed: true });
+    assert.deepEqual(sandbox.args, ["run", "--format", "json", "--model", expected, "--standalone", "hello"]);
+  }
+  assert.deepEqual(buildProviderCliArgs("opencode", "hello").args, ["run", "--format", "json", "hello"]);
+});
+
 test("LocalAgentManager auto provider selection prefers OpenCode over Claude when both are ready", async () => {
   const tmpDir = makeTmpDir();
   const projectDir = path.join(tmpDir, "proj");
@@ -1727,12 +1749,20 @@ test("LocalAgentManager auto provider selection prefers OpenCode over Claude whe
     const res = await manager.startRun({
       prompt: "Hello",
       provider: "auto",
+      modelName: "nr-byos-opencode-opencode-big-pickle",
       target: { kind: "folder", folderPath: projectDir },
     });
     assert.equal(res.ok, true);
     assert.equal(res.provider, "opencode");
     assert.equal(spawned[0]?.cmd, "opencode");
+    assert.equal(spawned[0].args[spawned[0].args.indexOf("--model") + 1], "opencode/big-pickle");
     emitter.emit("close", 0);
+    const unresolved = await manager.startRun({
+      prompt: "Hello", provider: "opencode", modelName: "ws-123-byos-opencode-truncated",
+      target: { kind: "folder", folderPath: projectDir },
+    });
+    assert.equal(unresolved.ok, false);
+    assert.equal(spawned.length, 1);
   } finally {
     sync.dispose();
   }
@@ -1782,4 +1812,221 @@ test("buildProviderCliArgs configures Antigravity stream-json, sandbox-scoped au
     "gemini-4-neon-high"
   );
   assert.ok(!agyHost.args.includes("--dangerously-skip-permissions"));
+});
+
+test("manual update checks retry errors and preserve in-flight or downloaded updates", async (t) => {
+  const events = new EventEmitter();
+  let calls = 0;
+  const manager = new AppUpdaterManager({
+    currentVersion: "0.2.7",
+    isPackaged: true,
+    autoUpdaterImpl: {
+      autoDownload: false,
+      autoInstallOnAppQuit: false,
+      on: (event, listener) => events.on(event, listener),
+      checkForUpdates: async () => {
+        calls++;
+        if (calls === 1) throw new Error("offline");
+        if (calls === 2) events.emit("update-not-available");
+        if (calls === 3) events.emit("update-available", { version: "0.2.8" });
+      },
+      downloadUpdate: async () => {},
+      quitAndInstall: () => {},
+    },
+  });
+  manager.init();
+  t.after(() => manager.dispose());
+  assert.equal((await manager.checkForUpdates()).error, "offline");
+  const retry = manager.checkForUpdates();
+  assert.equal((await retry).state, "up_to_date");
+  assert.equal(manager.getStatus().error, undefined);
+  await manager.checkForUpdates();
+  assert.equal((await manager.checkForUpdates()).state, "available");
+  events.emit("download-progress", { percent: 42 });
+  assert.equal((await manager.checkForUpdates()).progressPercent, 42);
+  events.emit("update-downloaded", { version: "0.2.8" });
+  assert.equal((await manager.checkForUpdates()).state, "downloaded");
+  assert.equal(calls, 3);
+});
+
+test("CloudSyncManager does not head-of-line block unrelated conversations on HTTP 500", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nr-outbox-500-"));
+  const attempted: string[] = [];
+  const mockFetch = (async (_url: string | URL, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    attempted.push(body.request_uuid);
+    if (body.request_uuid === "req-bad-1") {
+      return new Response(JSON.stringify({ error: "Internal server error" }), { status: 500 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  const sync = new CloudSyncManager({
+    userDataDir: tmpDir,
+    getCredentials: () => ({ apiUrl: "https://api.example.com", token: "tok" }),
+    fetchImpl: mockFetch,
+  });
+
+  try {
+    // Queue: conv-bad has 2 items (item 1 fails 500, item 2 must wait behind it),
+    // conv-good has 1 item that MUST still flush without being blocked by conv-bad.
+    sync.enqueueRunFinish("conv-bad", "req-bad-1", { request_uuid: "req-bad-1", status: "completed" });
+    sync.enqueueRunFinish("conv-bad", "req-bad-2", { request_uuid: "req-bad-2", status: "completed" });
+    sync.enqueueRunFinish("conv-good", "req-good-1", { request_uuid: "req-good-1", status: "completed" });
+    await sync.flush();
+
+    assert.deepEqual(attempted, ["req-bad-1", "req-good-1"]);
+    const status = sync.getStatus();
+    assert.equal(status.pendingCount, 2);
+    assert.ok(status.syncedConversations["conv-good"]);
+    assert.equal(status.syncedConversations["conv-bad"], undefined);
+  } finally {
+    sync.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("parseCliStreamLine serializes object tool outputs for Antigravity instead of [object Object]", () => {
+  const parsed = parseCliStreamLine(
+    JSON.stringify({
+      event: "step_update",
+      step_update: {
+        step_type: "tool",
+        step_index: 6,
+        tool_name: "call_mcp_tool",
+        state: "DONE",
+        tool_info: {
+          parameters: { ToolName: "note_list" },
+          output: { notes: ["a", "b"] },
+        },
+      },
+    }),
+    "antigravity"
+  );
+  assert.equal(parsed?.toolCall?.status, "completed");
+  assert.equal(parsed?.toolCall?.result, JSON.stringify({ notes: ["a", "b"] }));
+});
+
+test("Local agents pass exact model IDs and resume only the matching checkout and parent", async t => {
+  const dir = makeTmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sync = new CloudSyncManager({ userDataDir: dir, getCredentials: () => null });
+  sync.setEnabled(false);
+  t.after(() => sync.dispose());
+  for (const provider of ["codex", "antigravity", "claude", "opencode"] as const) {
+    const codex = provider === "codex";
+    const modelName = {codex: "gpt-5.4-mini", antigravity: "gemini-3.5-flash", claude: "claude-sonnet-4-6", opencode: "opencode/test"}[provider];
+    const session = "session-" + provider;
+    if (provider === "codex") {
+      const old = process.env.CODEX_HOME;
+      process.env.CODEX_HOME = dir;
+      t.after(() => { if (old === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = old; });
+      fs.writeFileSync(path.join(dir, "session_index.jsonl"), [
+        { id: session, thread_name: "Test başlığı" }, { id: "another", thread_name: "Wrong conversation" },
+      ].map(entry => JSON.stringify(entry)).join("\n"));
+    }
+    async function turn(parentMessageId?: string, folderPath = dir, conversationId = "one", failure = false, contextLimit = 128000) {
+      const stdout = new PassThrough();
+      const child = new EventEmitter();
+      const args: string[] = [];
+      let resolve!: (event: any) => void;
+      const terminal = new Promise<any>(done => { resolve = done; });
+      const manager = new LocalAgentManager({
+        userDataDir: dir, cloudSync: sync, getSyncCredentials: () => null,
+        whichImpl: async () => true,
+        spawnImpl: (_cmd, argv) => {
+          args.push(...argv);
+          return { stdout, stderr: new PassThrough(), kill: () => true, on: child.on.bind(child) };
+        },
+        onStreamEvent: event => { if (event.type === "terminal") resolve(event); },
+      });
+      const start = await manager.startRun({
+        provider, modelName, conversationId, parentMessageId, target: { kind: "local", folderPath },
+        prompt: "hello", reasoningEffort: "high", contextLimit,
+        history: { compacted: false, messages: [{ role: "user", content: "previous goal" }] },
+      });
+      assert.ok(start.ok, start.error);
+      const emit = (object: object) => stdout.write(JSON.stringify(object) + "\n");
+      if (provider === "opencode") {
+        emit({ type: "text", part: { type: "text", sessionID: session, text: "hi" } });
+        emit({ type: "step_finish", part: { tokens: { input: 800, output: 12, cache: { read: 300 } } } });
+      } else if (provider === "claude") {
+        emit({ type: "assistant", session_id: session, message: { content: [{ type: "text", text: "hi" }],
+          usage: { input_tokens: 800, output_tokens: 12, cache_read_input_tokens: 300 } } });
+      } else {
+        emit(codex ? { type: "thread.started", thread_id: session } : { event: "init", init: { conversation_id: session } });
+        if (failure) {
+          emit(codex ? { type: "turn.failed", error: { message: "quota" } }
+            : { event: "result", result: { status: "ERROR", error: { message: "quota" } } });
+        } else if (codex) {
+          emit({ type: "error", message: "reconnecting" });
+          emit({ type: "item.completed", item: { type: "agent_message", text: "hi" } });
+          emit({ type: "turn.completed" });
+        } else {
+          emit({ event: "result", result: { response: "hi" } });
+        }
+      }
+      child.emit("close", 0);
+      const event = await terminal;
+      assert.equal(event.status, failure ? "failed" : "completed");
+      if (failure) assert.equal(event.data.request.error_message, "quota");
+      assert.equal(args[args.indexOf("--model") + 1], modelName);
+      assert.ok(!args.some(arg => arg.startsWith("--dangerously")));
+      if (codex) {
+        assert.ok(args.includes("--skip-git-repo-check"));
+        assert.ok(args.includes('model_reasoning_effort="high"'));
+      }
+      if (codex && !failure) {
+        assert.equal(event.data.request.harnessTitle, parentMessageId ? undefined : "Test başlığı");
+        assert.equal(event.data.request.provisionalTitle, parentMessageId ? undefined : "hello");
+      }
+      const usage = event.data.request.localContext;
+      if (provider === "opencode" || provider === "claude") {
+        assert.equal(usage.source, "provider_usage");
+        assert.equal(usage.usedTokens, 1112);
+      }
+      return { args, id: event.data.assistant_message_uuid, usage };
+    }
+    const first = await turn();
+    assert.ok(!first.args.includes(session));
+    const next = await turn(first.id);
+    assert.ok(next.args.includes({ codex: "resume", antigravity: "--conversation", claude: "--resume", opencode: "--session" }[provider]));
+    assert.ok(!next.args.join(" ").includes("previous goal"));
+    assert.ok(next.usage.resumed);
+    assert.ok(next.args.includes(session));
+    const other = path.join(dir, provider);
+    fs.mkdirSync(other);
+    assert.ok(!(await turn(next.id, other)).args.includes(session));
+    assert.ok(!(await turn(next.id, dir, "other")).args.includes(session));
+    if (provider === "claude" || provider === "opencode") {
+      const compact = await turn(next.id, dir, "one", false, 1200);
+      assert.ok(compact.usage.compacted && !compact.usage.resumed);
+      assert.ok(compact.args.join(" ").includes("previous goal"));
+    } else {
+      await turn(undefined, dir, "failed", true);
+    }
+    const branch = await turn(first.id);
+    assert.ok(!branch.args.includes(session));
+    assert.ok(branch.args.join(" ").includes("previous goal"));
+  }
+  assert.equal(parseCliStreamLine('{"event":"error","error":{"message":"offline"}}', "antigravity")?.failure, "offline");
+});
+
+test("handoff keeps the goal and newest text within the UTF-8 budget", async () => {
+  const { handoff } = await import("../src/main/local-agent/context");
+  const result = handoff({ compacted: false, messages: [
+    { role: "user", content: "original goal" },
+    { role: "assistant", content: "omitted".repeat(1000) },
+    { role: "user", content: "🧪".repeat(10000) + "latest request" },
+  ] }, 1024);
+  assert.ok(result.compacted);
+  assert.ok(Buffer.byteLength(result.text) <= 1024);
+  assert.match(result.text, /original goal/);
+  assert.match(result.text, /latest request/);
+  assert.ok(!result.text.includes("�"));
+});
+
+test("CLI errors cannot promote a broken session to a completed checkpoint", () => {
+  assert.equal(parseCliStreamLine('{"type":"error","error":{"data":{"message":"missing session"}}}', "opencode")?.failure, "missing session");
+  assert.equal(parseCliStreamLine('{"type":"result","is_error":true,"result":"offline"}', "claude")?.failure, "offline");
 });

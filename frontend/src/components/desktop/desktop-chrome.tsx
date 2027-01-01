@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Download, Eye, Loader2, Network } from "lucide-react";
+import { Eye, Loader2, Network } from "lucide-react";
 import {
   LOCAL_CONTAINERS_CHANGED_EVENT,
   getDesktopBridge,
@@ -11,6 +11,7 @@ import {
 } from "@/lib/desktop-bridge";
 import { useDesktopDockerSetup } from "@/hooks/use-desktop-docker-setup";
 import DesktopControlCenter, { type DesktopControlTab } from "./desktop-control-center";
+import DesktopUpdateNotice from "./desktop-update-notice";
 import DesktopTitlebar from "./desktop-titlebar";
 
 /**
@@ -33,11 +34,10 @@ export default function DesktopChrome() {
   const refreshSummary = useCallback(async () => {
     if (!bridge) return;
     try {
-      const [profilesRes, portsRes, activeRuns, updateRes] = await Promise.all([
+      const [profilesRes, portsRes, activeRuns] = await Promise.all([
         bridge.profiles.list(),
         bridge.portForwards.list(),
         bridge.localAgent?.listActiveRuns ? bridge.localAgent.listActiveRuns() : Promise.resolve([]),
-        bridge.updater?.getStatus ? bridge.updater.getStatus() : Promise.resolve(null),
       ]);
       const found =
         profilesRes.profiles.find((p) => p.id === profilesRes.activeProfileId) ||
@@ -45,7 +45,6 @@ export default function DesktopChrome() {
         null;
       setActiveProfile(found);
       setActivePortCount(portsRes.filter((r) => r.status === "active").length);
-      if (updateRes) setUpdateStatus(updateRes);
       setLiveViewerCount(activeRuns.reduce((sum, r) => sum + (r.viewers || 0), 0));
     } catch {
       // Ignore transient IPC errors
@@ -73,6 +72,7 @@ export default function DesktopChrome() {
     const offPorts = bridge.events.onPortForwardsChanged((rules) => {
       setActivePortCount(rules.filter((r) => r.status === "active").length);
     });
+    void bridge.updater?.getStatus().then(setUpdateStatus).catch(() => {});
     const offUpdate = bridge.events.onUpdateStatusChanged
       ? bridge.events.onUpdateStatusChanged((st) => setUpdateStatus(st))
       : () => {};
@@ -134,8 +134,6 @@ export default function DesktopChrome() {
   };
 
   const hasFloatingActivity =
-    updateStatus?.state === "downloaded" ||
-    updateStatus?.state === "downloading" ||
     dockerInstalling ||
     activePortCount > 0 ||
     liveViewerCount > 0;
@@ -146,6 +144,15 @@ export default function DesktopChrome() {
         activeProfile={activeProfile}
         onOpenControlCenter={openTab}
       />
+
+      {updateStatus && (
+        <DesktopUpdateNotice
+          status={updateStatus}
+          updater={bridge.updater}
+          aboveActivity={hasFloatingActivity}
+          hidden={controlCenterOpen}
+        />
+      )}
 
       {hasFloatingActivity && (
         <div
@@ -193,35 +200,14 @@ export default function DesktopChrome() {
               <span>{liveViewerCount}</span>
             </button>
           )}
-
-          {updateStatus?.state === "downloading" && (
-            <span className="inline-flex items-center gap-1 text-sky-400">
-              <Loader2 className="h-3 w-3 animate-spin" />
-              <span>Updating {updateStatus.progressPercent ?? 0}%</span>
-            </span>
-          )}
-
-          {updateStatus?.state === "downloaded" && (
-            <button
-              type="button"
-              data-testid="desktop-bar-install-update"
-              onClick={() => void bridge.updater?.quitAndInstall()}
-              className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-500 hover:bg-emerald-500/25 transition-colors"
-              title="Restart to install the downloaded update"
-            >
-              <Download className="h-3 w-3" />
-              <span>
-                Restart to update
-                {updateStatus.availableVersion ? ` (v${updateStatus.availableVersion})` : ""}
-              </span>
-            </button>
-          )}
         </div>
       )}
 
       <DesktopControlCenter
         open={controlCenterOpen}
         initialTab={controlTab}
+        updateStatus={updateStatus}
+        onUpdateStatus={setUpdateStatus}
         onClose={() => setControlCenterOpen(false)}
         onStateUpdated={refreshSummary}
       />

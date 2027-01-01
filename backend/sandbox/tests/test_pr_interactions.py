@@ -21,6 +21,8 @@ def _mock_resp(payload=None, status=200, headers=None, text=""):
 @override_settings(SANDBOX_PROVIDER="docker")
 class PullRequestInteractionsTests(TestCase):
     def setUp(self):
+        # Repository discovery would otherwise provision a real Docker workspace.
+        self.enterContext(patch("sandbox.repository_views.read_repository", return_value={"github_repository": "acme/app"}))
         self.user = User.objects.create_user(username="dev", email="dev@example.com", password="pw")
         self.workspace = Workspace.objects.create(owner=self.user, name="Team", slug="team")
         WorkspaceMembership.objects.create(workspace=self.workspace, user=self.user, role="owner")

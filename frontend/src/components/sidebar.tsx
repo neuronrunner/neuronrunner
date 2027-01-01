@@ -25,6 +25,7 @@ import {
   LuGitPullRequest,
   LuPlug,
   LuPin,
+  LuArrowRightLeft,
   LuLoader as LuLoader2,
   LuServer,
   LuBox,
@@ -41,6 +42,7 @@ import useWorkspaceTabsStore from "@/stores/workspace-tabs";
 import { cn } from "@/lib/utils";
 import NeuronLogo from "@/components/neuron-logo";
 import { prepareConversationTransition, prepareNewChatTransition } from "@/lib/prompt-transition";
+import type { MovableProject } from "@/extensions/types";
 import { getDesktopBridge } from "@/lib/desktop-bridge";
 import CreateWorkspaceDialog from "@/components/workspace/create-workspace-dialog";
 import ManageWorkspaceMembersDialog from "@/components/workspace/manage-members-dialog";
@@ -345,6 +347,8 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
   const [editTitle, setEditTitle] = useState("");
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [removeProjectTarget, setRemoveProjectTarget] = useState<IProject | null>(null);
+  const [moveTarget, setMoveTarget] = useState<MovableProject | null>(null);
+  const MoveProjectDialog = frontendExtension.MoveProjectDialog;
   const [editProjectTarget, setEditProjectTarget] = useState<IProject | null>(null);
   const lastExpandedConvRef = useRef<string | null>(null);
 
@@ -385,7 +389,7 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
   }, [sandboxes, currentWorkspace?.uuid]);
 
   const localEnvProjects = useMemo(
-    () => workspaceProjects.filter((project) => project.runtime_kind === "local"),
+    () => workspaceProjects.filter((project) => project.runtime_kind === "local" && !project.filesystem_path.startsWith("docker://")),
     [workspaceProjects],
   );
 
@@ -393,6 +397,29 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
     () => workspaceProjects.filter((project) => project.runtime_kind !== "local"),
     [workspaceProjects],
   );
+
+  function folderMoveMenu(name: string, path: string) {
+    if (!MoveProjectDialog || !currentWorkspace || !getDesktopBridge()?.localFs?.exportProject) return null;
+    const project = workspaceProjects.find(p => p.runtime_kind === "local" && p.filesystem_path === path);
+    return (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" aria-label={t("sidebar.projectActionsFor", { name })}
+            onClick={event => event.stopPropagation()}
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground">
+            <LuEllipsis className="size-3.5" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" onClick={event => event.stopPropagation()}>
+          <DropdownMenuItem onSelect={() => setMoveTarget(project || {
+            display_name: name, filesystem_path: path, runtime_kind: "local", workspace_uuid: currentWorkspace.uuid,
+          })}>
+            <LuArrowRightLeft />{t("sidebar.moveMachine")}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  }
 
   const fallbackLocalFolders = useMemo(() => {
     const envPaths = new Set(localEnvProjects.map((p) => p.filesystem_path));
@@ -700,6 +727,9 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
       <ManageWorkspaceMembersDialog />
       <WorkspaceSandboxSettingsDialog />
       <CreateProjectDialog />
+      {MoveProjectDialog && moveTarget && moveTarget.workspace_uuid === currentWorkspace?.uuid && (
+        <MoveProjectDialog project={moveTarget} onClose={() => setMoveTarget(null)} />
+      )}
       <EditProjectDialog project={editProjectTarget} onOpenChange={open => { if (!open) setEditProjectTarget(null); }} />
       <RemoveProjectDialog project={removeProjectTarget} onOpenChange={open => { if (!open) setRemoveProjectTarget(null); }} />
       {/* Mobile Backdrop */}
@@ -857,40 +887,44 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                   <div className="flex flex-col gap-1 mt-1 px-1">
                     {dockerProjects.map((dp) => {
                       const isSelected = activeLocalTarget.workdir === dp.path;
+                      const uri = `docker://${activeDockerContainerName}${dp.path}`;
+                      const registered = workspaceProjects.find(p => p.runtime_kind === "local" && p.filesystem_path === uri);
                       return (
-                        <button
-                          key={dp.path}
-                          type="button"
-                          onClick={() => {
-                            useSandboxProjectsStore.setState({ currentSandbox: null });
-                            setActiveLocalAgentTarget({
-                              ...activeLocalTarget,
-                              workdir: dp.path,
-                            });
-                            useChatStore.getState().setChatMode("code");
-                            closeSidebarOnMobile();
-                          }}
-                          title={`${activeLocalTarget.label || activeLocalTarget.containerName}: ${dp.path}`}
-                          className={cn(
-                            "flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition-colors",
-                            isSelected
-                              ? "bg-muted text-foreground font-medium"
-                              : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-                          )}
-                        >
-                          <LuFolderCode
+                        <div key={dp.path} className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              useSandboxProjectsStore.setState({ currentSandbox: registered || null });
+                              setActiveLocalAgentTarget({
+                                ...activeLocalTarget,
+                                workdir: dp.path,
+                              });
+                              useChatStore.getState().setChatMode("code");
+                              closeSidebarOnMobile();
+                            }}
+                            title={`${activeLocalTarget.label || activeLocalTarget.containerName}: ${dp.path}`}
                             className={cn(
-                              "h-4 w-4 shrink-0",
-                              isSelected ? "text-sky-500" : "text-muted-foreground",
+                              "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 text-left text-xs transition-colors",
+                              isSelected
+                                ? "bg-muted text-foreground font-medium"
+                                : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
                             )}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate font-medium text-foreground">{dp.name}</div>
-                            <div className="truncate font-mono text-[11px] text-muted-foreground">
-                              {dp.path}
+                          >
+                            <LuFolderCode
+                              className={cn(
+                                "h-4 w-4 shrink-0",
+                                isSelected ? "text-sky-500" : "text-muted-foreground",
+                              )}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium text-foreground">{dp.name}</div>
+                              <div className="truncate font-mono text-[11px] text-muted-foreground">
+                                {dp.path}
+                              </div>
                             </div>
-                          </div>
-                        </button>
+                          </button>
+                        {folderMoveMenu(dp.name, uri)}
+                        </div>
                       );
                     })}
                   </div>
@@ -1020,6 +1054,11 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                                   <LuPin />{p.is_favorite ? t("sidebar.unpin") : t("sidebar.pin")}
                                 </DropdownMenuItem>
                                 <DropdownMenuItem onSelect={() => setEditProjectTarget(p)}><LuPencil />{t("sidebar.editDetails")}</DropdownMenuItem>
+                                {MoveProjectDialog && (p.runtime_kind !== "local" || getDesktopBridge()?.localFs?.exportProject) && (
+                                  <DropdownMenuItem onSelect={() => setMoveTarget(p)}>
+                                    <LuArrowRightLeft />{t("sidebar.moveMachine")}
+                                  </DropdownMenuItem>
+                                )}
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setRemoveProjectTarget(p)}><LuTrash2 />{t("sidebar.delete")}</DropdownMenuItem>
                               </DropdownMenuContent>
@@ -1085,6 +1124,7 @@ const Sidebar = ({ hideOverlay = false, offsetTop = 0 }: SidebarProps) => {
                           <span className="min-w-0 flex-1 truncate font-medium">
                             {lp.name}
                           </span>
+                          {folderMoveMenu(lp.name, lp.path)}
                           <button
                             type="button"
                             aria-label={`Remove ${lp.name}`}

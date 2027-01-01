@@ -205,6 +205,27 @@ class BackendPerfAndLocalSyncTests(TestCase):
         finally:
             clear_request_events(req_uuid)
 
+    def test_native_title_replaces_only_the_first_provisional_title(self):
+        for manual in (False, True):
+            conv_id, req_id = str(uuid.uuid4()), str(uuid.uuid4())
+            start = self.client.post("/conversations/sync/start/", {
+                "conversation_uuid": conv_id, "request_uuid": req_id, "content": "test prompt",
+            }, format="json")
+            self.assertEqual(start.status_code, 200)
+            conv = Conversation.objects.get(uuid=conv_id)
+            if manual:
+                Conversation.objects.filter(pk=conv.pk).update(title="My name")
+            payload = {"request_uuid": req_id, "status": "completed", "content": "done",
+                       "assistant_message_uuid": str(uuid.uuid4()), "provisional_title": "test prompt",
+                       "title": "Native title"}
+            for attempt in range(2):
+                response = self.client.post("/conversations/sync/finish/", payload, format="json")
+                self.assertEqual(response.status_code, 200)
+                conv.refresh_from_db()
+                self.assertEqual(conv.title, "My name" if manual else "Native title")
+                payload["title"] = "Replay"
+            clear_request_events(req_id)
+
     def test_remote_cancel_signals_local_run_delta(self):
         conv_uuid = str(uuid.uuid4())
         req_uuid = str(uuid.uuid4())
@@ -488,6 +509,44 @@ class BackendPerfAndLocalSyncTests(TestCase):
                 self.assertEqual(mock_extract.call_count, 2)
                 self.client.post("/conversations/sync/", payload, format="json", HTTP_X_WORKSPACE_ID=str(ws.pk))
                 self.assertEqual(mock_extract.call_count, 2)
+        finally:
+            clear_request_events(req_uuid)
+
+    def test_sync_local_run_finish_locks_only_self_for_postgres_nullable_fks(self):
+        """PostgreSQL rejects FOR UPDATE across nullable LEFT OUTER JOINs (conversation, parent)."""
+        from chat.models import Request as RequestModel
+
+        conv_uuid = str(uuid.uuid4())
+        req_uuid = str(uuid.uuid4())
+        seen_of_args: list[tuple] = []
+        orig_select_for_update = RequestModel.objects.select_for_update
+
+        def spy_select_for_update(*args, **kwargs):
+            seen_of_args.append(tuple(kwargs.get("of") or ()))
+            return orig_select_for_update(*args, **kwargs)
+
+        try:
+            self.client.post(
+                "/conversations/sync/start/",
+                {
+                    "conversation_uuid": conv_uuid,
+                    "request_uuid": req_uuid,
+                    "content": "merhaba",
+                },
+                format="json",
+            )
+            with patch.object(RequestModel.objects, "select_for_update", side_effect=spy_select_for_update):
+                resp = self.client.post(
+                    "/conversations/sync/finish/",
+                    {
+                        "request_uuid": req_uuid,
+                        "status": "completed",
+                        "content": "Merhaba! Size nasıl yardımcı olabilirim?",
+                    },
+                    format="json",
+                )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(seen_of_args, [("self",)])
         finally:
             clear_request_events(req_uuid)
 

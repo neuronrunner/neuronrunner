@@ -133,7 +133,10 @@ export default function ChatProjectSelector() {
       `${folder.name} ${folder.path}`.toLocaleLowerCase().includes(dockerQuery),
     );
     const selectDockerWorkdir = (nextWorkdir: string) => {
-      useSandboxProjectsStore.setState({ currentSandbox: null });
+      const uri = `docker://${activeLocalTarget.containerName}${nextWorkdir}`;
+      const registered = projects.find(p =>
+        p.workspace_uuid === workspaceUuid && p.runtime_kind === "local" && p.filesystem_path === uri);
+      useSandboxProjectsStore.setState({ currentSandbox: registered || null });
       setActiveLocalAgentTarget({
         ...activeLocalTarget,
         workdir: nextWorkdir,
@@ -292,7 +295,7 @@ export default function ChatProjectSelector() {
   const visibleProjects = projects
     .filter(project => project.workspace_uuid === workspaceUuid)
     .filter(project =>
-      isLocalComputer ? project.runtime_kind === "local" : project.runtime_kind !== "local",
+      isLocalComputer ? project.runtime_kind === "local" && !project.filesystem_path.startsWith("docker://") : project.runtime_kind !== "local",
     )
     .filter(project =>
       `${project.display_name} ${project.repo_full_name || ""} ${project.filesystem_path}`

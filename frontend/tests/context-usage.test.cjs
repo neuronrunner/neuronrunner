@@ -126,3 +126,14 @@ test("PromptInput places ContextUsageIndicator immediately to the left of the mi
   assert.ok(ctxIdx < voiceIdx, "ContextUsageIndicator must appear to the left of the microphone button");
   assert.ok(voiceIdx - ctxIdx < 400, "ContextUsageIndicator should sit directly before the Voice Input section");
 });
+
+test("local usage replaces full transcript estimates before adding the draft", () => {
+  const base = contextUsage.applyLocalUsage({ model: {}, sync: {} }, {
+    usedTokens: 412, limit: 1024, source: "provider_usage", resumed: true, compacted: true,
+  });
+  const snapshot = contextUsage.mergeDraftIntoContext(base, "test", []);
+  assert.equal(snapshot.used_tokens, 412 + snapshot.draft_tokens);
+  assert.equal(snapshot.sync.mode, "resume");
+  assert.equal(snapshot.breakdown[0].tokens, 412);
+  assert.ok(snapshot.compacted);
+});

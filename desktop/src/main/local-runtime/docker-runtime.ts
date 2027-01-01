@@ -973,10 +973,11 @@ export class LocalDockerRuntime {
       '{{.Label "neuronrunner.gpu_provider"}}',
     ].join("\t");
 
-    const [desktopPs, sandboxPs] = await Promise.all([
-      this.runCmd("docker", ["ps", "-a", "--filter", "label=neuronrunner.desktop=true", "--format", format], 8000),
-      this.runCmd("docker", ["ps", "-a", "--filter", `name=${SANDBOX_PREFIX}`, "--format", format], 8000),
-    ]);
+    // Backend sandboxes are recreated on demand and are not desktop-managed machines.
+    const desktopPs = await this.runCmd("docker", [
+      "ps", "-a", "--filter", "label=neuronrunner.desktop=true", "--format", format,
+    ], 8000);
+    if (!desktopPs.ok) throw new Error(desktopPs.stderr || "Could not list Docker containers.");
 
     const byName = new Map<string, LocalDockerContainer>();
 
@@ -984,16 +985,6 @@ export class LocalDockerRuntime {
       for (const line of desktopPs.stdout.split(/\r?\n/)) {
         const parsed = parseDockerPsLine(line, true);
         if (parsed) {
-          if (overrides[parsed.id]) parsed.name = overrides[parsed.id];
-          byName.set(parsed.containerName, parsed);
-        }
-      }
-    }
-
-    if (sandboxPs.ok && sandboxPs.stdout) {
-      for (const line of sandboxPs.stdout.split(/\r?\n/)) {
-        const parsed = parseDockerPsLine(line, false);
-        if (parsed && !byName.has(parsed.containerName)) {
           if (overrides[parsed.id]) parsed.name = overrides[parsed.id];
           byName.set(parsed.containerName, parsed);
         }
@@ -1041,7 +1032,7 @@ export class LocalDockerRuntime {
         ["ps", "-a", "--filter", "name=neuronrunner", "--format", "{{.Names}}\t{{.Status}}\t{{.State}}"],
         6000
       ),
-      this.fetchManagedContainersInternal(),
+      this.fetchManagedContainersInternal().catch(() => undefined),
       this.detectGpuCapability(),
     ]);
 
@@ -1062,7 +1053,7 @@ export class LocalDockerRuntime {
 
     const hasRunning =
       containers.some((c) => c.state === "running") ||
-      managedContainers.some((c) => c.state === "running");
+      managedContainers?.some((c) => c.state === "running");
 
     return {
       dockerAvailable: true,
@@ -1110,8 +1101,11 @@ export class LocalDockerRuntime {
       };
     }
 
-    const containers = await this.fetchManagedContainersInternal();
-    return { ok: true, containers };
+    try {
+      return { ok: true, containers: await this.fetchManagedContainersInternal() };
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
   }
 
   private async resolveImage(requested?: string): Promise<string> {
@@ -1358,8 +1352,13 @@ export class LocalDockerRuntime {
       return { ok: false, dockerUnavailable: true, error: dockerCheck.error };
     }
 
+    const managed = await this.fetchManagedContainersInternal();
+    const selected = managed.find(c => c.containerName === containerName.trim());
+    if (!selected?.id) {
+      return { ok: false, error: "Container is not managed by Desktop." };
+    }
     this.closeDesktopProxy(containerName.trim());
-    const res = await this.runCmd("docker", ["rm", "-f", containerName.trim()], 30_000);
+    const res = await this.runCmd("docker", ["rm", "-f", selected.id], 30_000);
     if (!res.ok) {
       return { ok: false, error: res.stderr || `Failed to remove container "${containerName}".` };
     }

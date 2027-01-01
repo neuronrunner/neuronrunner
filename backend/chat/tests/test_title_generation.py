@@ -110,6 +110,31 @@ class TitleGenerationTests(TransactionTestCase):
         Message.objects.create(conversation=self.conversation, role="assistant", content="Hello")
         self.assertFalse(title_generation_available(self.conversation))
 
+    def test_byos_prefers_native_title_without_a_second_model_request(self):
+        service = self.service()
+        service.model_tag = SimpleNamespace(provider_name="opencode_sub")
+        callback = Mock()
+        with patch("chat.services.chat_service.generate_title") as generate:
+            self.assertIsNone(service._start_title_generation(callback))
+            service._generate_chat_title(*service._pending_harness_title, native_title="Python örneği")
+            self.conversation.refresh_from_db()
+            self.assertEqual(self.conversation.title, "Python örneği")
+            callback.assert_called_once_with("Python örneği")
+            service._auxiliary_llm_target.assert_not_called()
+            generate.assert_not_called()
+
+    def test_byos_missing_title_uses_existing_fallback(self):
+        service = self.service()
+        service.model_tag = SimpleNamespace(provider_name="openai_sub")
+        with patch("chat.services.chat_service.generate_title", return_value="Fallback title") as generate:
+            service._start_title_generation()
+            generate.assert_not_called()
+            thread = service._generate_chat_title(*service._pending_harness_title)
+            thread.join(3)
+            generate.assert_called_once()
+        self.conversation.refresh_from_db()
+        self.assertEqual(self.conversation.title, "Fallback title")
+
     def test_ensure_title_never_calls_model(self):
         with patch("chat.services.chat_service.generate_title") as generate:
             self.assertEqual(self.service()._ensure_title(), "Untitled Conversation")
@@ -282,3 +307,54 @@ class TitleGenerationTests(TransactionTestCase):
         gen_title.assert_called_once_with(self.message.content, is_image=False, **AUX_TARGET)
         self.conversation.refresh_from_db()
         self.assertEqual(self.conversation.title, "Workspace API Başlığı")
+
+
+class HarnessTitleLookupTests(TransactionTestCase):
+    def test_session_metadata_lookup_is_scoped_to_exact_id(self):
+        import os
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+
+        from chat.services.harness_title import lookup
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+            "CODEX_HOME": directory, "CLAUDE_CONFIG_DIR": directory, "XDG_DATA_HOME": directory,
+        }):
+            base = Path(directory)
+            (base / "opencode").mkdir()
+            for filename, table in (("opencode/opencode.db", "session_v2"), ("state_5.sqlite", "threads")):
+                db = sqlite3.connect(base / filename)
+                db.execute(f"CREATE TABLE {table} (id TEXT, title TEXT, first_user_message TEXT)")
+                db.executemany(f"INSERT INTO {table} VALUES (?, ?, ?)", [
+                    ("other", "Other chat", "a"), ("match", "Kısa başlık", "b"), ("raw", "prompt", "prompt"),
+                ])
+                db.commit()
+                db.close()
+            for provider in ("opencode", "codex"):
+                self.assertEqual(lookup(provider, "match", directory), "Kısa başlık")
+                self.assertEqual(lookup(provider, "missing", directory), "")
+            self.assertEqual(lookup("codex", "raw", directory), "")
+            folder = base / "projects" / "-workspace"
+            folder.mkdir(parents=True)
+            (folder / "match.jsonl").write_text(
+                '{"type":"ai-title","aiTitle":"Claude chat"}\n{"type":"assistant","title":"tool"}\n'
+            )
+            self.assertEqual(lookup("claude", "match", "/workspace"), "Claude chat")
+            self.assertEqual(lookup("claude", "../match", "/workspace"), "")
+            output = "ID     SIZE    TITLE\nother  2 kB    Wrong\nmatch  3 kB    AGY chat\n"
+            with patch("chat.services.harness_title.subprocess.run", return_value=SimpleNamespace(stdout=output)):
+                self.assertEqual(lookup("agy", "match", directory), "AGY chat")
+
+    def test_guest_uses_isolated_interpreter_and_ignores_missing_metadata(self):
+        from chat.services.byos_runner import _guest_session_title
+        runtime = Mock()
+        proc = runtime.exec.return_value
+        proc.wait.return_value = 0
+        proc.stdout.read.return_value = b"Project review\n"
+        self.assertEqual(_guest_session_title(runtime, "opencode", "ses_123", "/workspace"), "Project review")
+        self.assertEqual(runtime.exec.call_args.args[:3], ("python3", "-I", "-c"))
+        proc.stdout.read.return_value = b"(untitled)\n"
+        self.assertEqual(_guest_session_title(runtime, "agy", "id", "/workspace"), "")
+        runtime.exec.side_effect = TimeoutError()
+        self.assertEqual(_guest_session_title(runtime, "codex", "id", "/workspace"), "")

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { version as desktopVersion } from "../../package.json";
 import { app, Menu, safeStorage, shell } from "electron";
 import { LoopbackStaticServer } from "./static-server";
 import { ProfileStore } from "./profiles/profile-store";
@@ -224,7 +225,8 @@ app.whenReady().then(async () => {
   void cloudSyncManager.flush();
 
   appUpdaterManager = new AppUpdaterManager({
-    currentVersion: app.getVersion(),
+    // Launching the main script directly makes app.getVersion() report Electron in development.
+    currentVersion: app.isPackaged ? app.getVersion() : `${desktopVersion}-dev`,
     isPackaged: app.isPackaged,
     onStatusChanged: (status) => {
       windowManager?.sendToAll("nr:event:updateStatusChanged", status);

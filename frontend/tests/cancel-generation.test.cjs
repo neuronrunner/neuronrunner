@@ -9,6 +9,7 @@ global.localStorage = { getItem: key => key === 'token' ? 'test-token' : null, s
 global.window = { localStorage: global.localStorage };
 const sidebar = { conversations: [], setConversationTitle() {}, moveConversationToTop() {} };
 let subscribeToTestRequest;
+const catalog = [];
 const projects = { currentSandbox: null, workspaceSandbox: null, linkConversationToSandbox() {}, fetchFiles() {} };
 
 function load(filename) {
@@ -33,7 +34,7 @@ function load(filename) {
     if (id === './sandbox-projects') return { __esModule: true, default: { getState: () => projects } };
     if (id === './workspace-tabs') return { __esModule: true, default: { getState: () => ({ openChatTab() {} }) } };
     if (id === './vms') return { __esModule: true, default: { getState: () => ({ selectedVMUuid: null }) } };
-    if (id === './search-models') return { __esModule: true, default: { getState: () => ({ models: [] }) } };
+    if (id === './search-models') return { __esModule: true, default: { getState: () => ({ models: catalog }) } };
     if (id === './recent-models') return { __esModule: true, default: { getState: () => ({ recentModels: [] }) } };
     if (id === '@/stores/chat-branch') return { getWorktreeProjectKey: () => null, useChatBranchStore: { getState: () => ({ pending: null, activeByProject: {}, setPending() {}, setActiveWorktree() {} }) } };
     if (id === '@/hooks/use-repository-status') return { useRepositoryChanges: { getState: () => ({ changed() {} }) } };
@@ -51,7 +52,7 @@ function load(filename) {
   return loaded.exports;
 }
 
-const store = load(path.resolve(__dirname, '../src/stores/chat.ts')).default;
+const { default: store, localHistory } = load(path.resolve(__dirname, '../src/stores/chat.ts'));
 const conversationId = 'conv-123';
 
 beforeEach(() => {
@@ -346,4 +347,150 @@ test('parallel desktop Codex streams keep their request listeners and conversati
   sendEvent('b', { type: 'terminal', status: 'completed' });
   assert.equal(await second, 'b');
   assert.equal(listeners.size, 0);
+});
+
+test('a fast local reply survives delayed history, repeat refresh and switching chats', { timeout: 3000 }, async t => {
+  store.getState().reset();
+  store.setState({ conversationCache: {}, generatingConversations: {} });
+  const listeners = new Set();
+  const initialWindow = global.window;
+  const originalFetch = global.fetch;
+  t.after(() => { global.window = initialWindow; global.fetch = originalFetch; });
+  const savedSidebar = { ...sidebar };
+  const titles = [];
+  sidebar.conversations = [{ uuid: conversationId, title: 'merhaba' }];
+  sidebar.setConversationTitle = (uuid, title) => titles.push([uuid, title]);
+  t.after(() => Object.assign(sidebar, savedSidebar));
+  const savedStorage = global.localStorage;
+  const cache = new Map();
+  global.localStorage = {
+    getItem: key => cache.get(key) || savedStorage.getItem(key),
+    setItem: (key, value) => cache.set(key, value),
+    removeItem: key => cache.delete(key),
+  };
+  t.after(() => { global.localStorage = savedStorage; });
+  let history = [];
+  let request;
+  global.fetch = async () => Response.json({ conversation: {
+    uuid: conversationId, messages: history,
+    active_request: { uuid: request, status: 'processing', parent_uuid: 'prompt' },
+  } });
+  global.window = {
+    localStorage: { getItem: key => key === 'nr_desktop_local_target' ? '{"kind":"local"}' : 'opencode' },
+    nrDesktop: {
+      isDesktop: true,
+      events: { onLocalAgentStream(fn) { listeners.add(fn); return () => listeners.delete(fn); } },
+      localAgent: {
+        async startRun({ requestId }) {
+          request = requestId;
+          for (const notify of listeners) {
+            notify({ requestId, seq: 1, type: 'delta', data: { content_delta: 'Merhaba!' } });
+            notify({ requestId, seq: 2, type: 'terminal', status: 'completed',
+              data: { assistant_message_uuid: 'reply', request: { partial_content: 'Merhaba!', harnessTitle: 'Selamlama', provisionalTitle: 'merhaba', localContext: { usedTokens: 321, limit: 128000, source: "provider_usage" } } } });
+          }
+          return { ok: true, conversationId, requestId, userMessageId: 'prompt' };
+        }
+      }
+    }
+  };
+  store.getState().switchConversation(conversationId);
+  assert.equal(await store.getState().sendMessage('merhaba'), conversationId);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(listeners.size, 0);
+  assert.deepEqual(titles, [[conversationId, 'Selamlama']]);
+  const ids = () => store.getState().messages.map(m => m.uuid);
+  assert.deepEqual(ids(), ['prompt', 'reply']);
+  history = [{ role: 'user', uuid: 'prompt', content: 'merhaba', created_at: '2099-01-01T00:00:00Z' }];
+  await store.getState().fetchConversation(conversationId);
+  assert.equal(store.getState().isStreaming, false);
+  assert.deepEqual(ids(), ['prompt', 'reply']);
+  store.getState().switchConversation('other');
+  await store.getState().fetchConversation(conversationId);
+  assert.deepEqual(ids(), []);
+  store.getState().switchConversation(conversationId);
+  assert.deepEqual(ids(), ['prompt', 'reply']);
+  history.push({ role: 'assistant', uuid: 'reply', parent_uuid: 'prompt', content: 'Merhaba!', request_uuid: request });
+  await store.getState().fetchConversation(conversationId);
+  assert.equal(store.getState().isStreaming, false);
+  assert.deepEqual(ids(), ['prompt', 'reply']);
+  assert.equal(store.getState().messages[1].parent, 'prompt');
+  assert.equal(store.getState().messages[1].localContext.usedTokens, 321);
+  store.setState({ messages: [], conversationCache: {} });
+  await store.getState().fetchConversation(conversationId);
+  assert.equal(store.getState().messages[1].localContext.usedTokens, 321);
+  assert.ok(!cache.get("nr-local-context-v1").includes("Merhaba!"));
+});
+
+test('local OpenCode sends exact workspace model IDs and never starts a missing selection', async t => {
+  store.getState().reset();
+  store.setState({ conversationCache: {}, generatingConversations: {} });
+  const originalWindow = global.window;
+  const originalFetch = global.fetch;
+  t.after(() => {
+    global.window = originalWindow;
+    global.fetch = originalFetch;
+    catalog.length = 0;
+  });
+  const selected = 'ws-abc-byos-opencode-github-copilot-gpt-5-5';
+  catalog.push({ name: selected, provider_name: 'opencode_sub', external_model_id: 'github-copilot/gpt-5.5' });
+  const runs = [];
+  global.window = {
+    localStorage: { getItem: key => key === 'nr_desktop_local_target' ? '{"kind":"local"}' : 'opencode' },
+    nrDesktop: {
+      isDesktop: true,
+      events: { onLocalAgentStream: () => () => {} },
+      localAgent: { async startRun(input) { runs.push(input.modelName); return { ok: false, error: 'test stop' }; } },
+    },
+  };
+  global.fetch = async url => url.includes('/models/ws-abc-byos-opencode-mimo/')
+    ? Response.json({ external_model_id: 'opencode/mimo-v2.6-flash-free' })
+    : new Response(null, { status: 404 });
+  for (const model of [selected, 'ws-abc-byos-opencode-mimo', 'ws-abc-byos-opencode-unknown']) {
+    store.getState().switchConversation(model);
+    await store.getState().sendMessage('hello', undefined, model, model);
+  }
+  assert.deepEqual(runs, ['github-copilot/gpt-5.5', 'opencode/mimo-v2.6-flash-free']);
+  assert.equal(store.getState().error, 'chat:store.openCodeModelMissing');
+});
+
+test('Desktop passes exact Codex and Antigravity IDs rather than the display slugs', async t => {
+  store.getState().reset();
+  store.setState({ conversationCache: {}, generatingConversations: {} });
+  const original = global.window;
+  t.after(() => { global.window = original; catalog.length = 0; });
+  const runs = [];
+  for (const [provider, provider_name, name, external_model_id] of [
+    ['codex', 'openai_sub', 'ws-ab-byos-gpt-6-1-terra', 'gpt-6.1-terra'],
+    ['antigravity', 'antigravity_sub', 'ws-ab-byos-antigravity-gemini-3-5-flash', 'gemini-3.5-flash'],
+  ]) {
+    catalog.push({ name, provider_name, external_model_id });
+    global.window = {
+      localStorage: { getItem: key => key === 'nr_desktop_local_target' ? '{"kind":"local"}' : provider },
+      nrDesktop: {
+        isDesktop: true,
+        events: { onLocalAgentStream: () => () => {} },
+        localAgent: { async startRun(input) { runs.push([input.provider, input.modelName]); return { ok: false, error: 'test stop' }; } },
+      },
+    };
+    store.getState().switchConversation(provider);
+    await store.getState().sendMessage('hello', undefined, name, provider);
+  }
+  assert.deepEqual(runs, [['codex', 'gpt-6.1-terra'], ['antigravity', 'gemini-3.5-flash']]);
+});
+
+test('local handoff follows only the chosen branch and bounds IPC', () => {
+  const messages = [
+    { uuid: 'a', role: 'user', content: 'root' },
+    { uuid: 'b', role: 'assistant', parent: 'a', content: 'excluded' },
+    { uuid: 'c', role: 'assistant', parent: 'a', content: 'chosen', thinking: 'secret' },
+  ];
+  assert.deepEqual(localHistory(messages, 'c').messages, [
+    { role: 'user', content: 'root' }, { role: 'assistant', content: 'chosen' }
+  ]);
+  assert.deepEqual(localHistory(messages).messages, []);
+  messages.push({ uuid: 'd', role: 'user', parent: 'c', content: '🧪'.repeat(100000) });
+  const result = localHistory(messages, 'd');
+  assert.equal(result.compacted, true);
+  assert.equal(result.messages[0].content, 'root');
+  assert.ok(result.messages.at(-1).content.length < 128 * 1024);
 });

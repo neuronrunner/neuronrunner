@@ -1161,8 +1161,15 @@ class ChatService:
             return None
         content = parent.content
         original_title = self.conversation.title
-        title_target = self._auxiliary_llm_target()
-        if title_target is None:
+        if is_byos_model(getattr(self, "model_tag", None)):
+            # Defer the paid fallback until the guest has finished its first session.
+            self._pending_harness_title = (content, original_title, on_title)
+            return None
+        return self._generate_chat_title(content, original_title, on_title)
+
+    def _generate_chat_title(self, content, original_title, on_title, native_title=""):
+        title_target = None if native_title else self._auxiliary_llm_target()
+        if not native_title and title_target is None:
             server_key = (getattr(settings, "OPENROUTER_API_KEY", None) or os.getenv("OPENROUTER_API_KEY", "")).strip()
             server_model = (getattr(settings, "OPENROUTER_TITLE_MODEL", None) or os.getenv("OPENROUTER_TITLE_MODEL", "")).strip()
             if server_key and server_model:
@@ -1176,7 +1183,9 @@ class ChatService:
         def worker():
             close_old_connections()
             try:
-                if title_target is None:
+                if native_title:
+                    raw_title = native_title
+                elif title_target is None:
                     # No key may pay for a title: use the first line of the message.
                     raw_title = fallback_title(content)
                 else:
@@ -1201,6 +1210,9 @@ class ChatService:
             finally:
                 close_old_connections()
 
+        if native_title:
+            worker()
+            return None
         thread = Thread(target=worker, daemon=True)
         thread.start()
         return thread
@@ -1218,6 +1230,7 @@ class ChatService:
                     title_thread = self._start_title_generation()
                     for _event in self._generate_stream_events():
                         pass
+                    title_thread = title_thread or getattr(self, "_harness_title_thread", None)
                     if title_thread:
                         title_thread.join(timeout=0.5)
                     final_title = self._ensure_title()
@@ -1276,6 +1289,7 @@ class ChatService:
                             event_queue.put(event)
                     # Keep the stream open briefly for a late title if it's nearly done,
                     # but don't stall the finished assistant stream if title generation takes long.
+                    title_thread = title_thread or getattr(self, "_harness_title_thread", None)
                     if title_thread:
                         title_thread.join(timeout=0.3)
                     if terminal_event:
@@ -1403,6 +1417,7 @@ class ChatService:
 
             self._raise_if_canceled(force=True)
 
+            title_thread = title_thread or getattr(self, "_harness_title_thread", None)
             if title_thread:
                 title_thread.join()
             self._raise_if_canceled(force=True)

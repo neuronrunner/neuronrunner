@@ -1,3 +1,4 @@
+import type { LocalAgentStreamEvent, LocalContextUsage, StartLocalAgentRunInput } from "@/lib/desktop-bridge-types";
 import { env } from "@/lib/env";
 import { workspaceHeaders, notifyInsufficientBalanceIfNeeded } from "@/lib/axios";
 import {
@@ -63,6 +64,86 @@ const findKnownModelRecord = (modelIdentifier?: string) => {
   );
 };
 
+// Workspace slugs lose punctuation and may be truncated. Recent models and
+// older caches may lack the native ID, so consult the full catalog first.
+async function resolveLocalModel(name: string, token: string, signal: AbortSignal) {
+  const key = extractModelKey(name);
+  const record = useModelStore.getState().models.find(m => m.name === key);
+  const provider = record?.provider_name === "opencode_sub" || key.includes("-byos-opencode-") ? "opencode"
+    : record?.provider_name === "antigravity_sub" || key.includes("-byos-antigravity-") ? "antigravity"
+    : record?.provider_name === "anthropic_sub" || key.includes("-byos-claude-") ? "claude"
+    : record?.provider_name === "openai_sub" || /-byos-(gpt|codex)-/.test(key) ? "codex"
+    : undefined;
+  if (!provider) return { name, provider };
+  if (record?.external_model_id) return { name: record.external_model_id, provider };
+  if (key.startsWith("nr-byos-opencode-")) return { name: key, provider };
+  const response = await fetch(`${env.API_URL}/models/${encodeURIComponent(key)}/?fields=external_model_id`, {
+    headers: { ...workspaceHeaders(), Authorization: `Bearer ${token}` },
+    signal,
+  });
+  const externalId = response.ok && (await response.json()).external_model_id;
+  if (!externalId) {
+    throw new Error(i18n.t(provider === "opencode" ? "chat:store.openCodeModelMissing" : "chat:store.localModelMissing"));
+  }
+  return { name: externalId as string, provider };
+}
+
+// Follow only the selected parent chain. Exclude hidden reasoning and raw tool
+// results, and bound IPC even when a conversation contains large pasted files.
+export function localHistory(messages: Message[], parent?: string): NonNullable<StartLocalAgentRunInput["history"]> {
+  const byId = new Map(messages.map(message => [message.uuid, message]));
+  const chain: Message[] = [];
+  while (parent) {
+    const message = byId.get(parent);
+    if (!message) break;
+    byId.delete(parent);
+    if (message.type !== "error" && message.content &&
+        (message.role === "user" || message.role === "assistant")) chain.push(message);
+    parent = message.parent || undefined;
+  }
+  const result: NonNullable<StartLocalAgentRunInput["history"]> = { messages: [], compacted: !!parent };
+  let available = 128 * 1024;
+  for (let i = 0; i < chain.length; i++) {
+    const { role, content } = chain[i];
+    const root = i === chain.length - 1;
+    const limit = root ? available : available - 8192;
+    if (limit < 64 || (!root && i >= 255)) {
+      result.compacted = true;
+      continue;
+    }
+    let text = content;
+    if (text.length > limit) {
+      result.compacted = true;
+      const half = Math.floor((limit - 5) / 2);
+      text = text.slice(0, half).replace(/[\uD800-\uDBFF]$/, "") + " […] " +
+        text.slice(-half).replace(/^[\uDC00-\uDFFF]/, "");
+    }
+    available -= text.length;
+    if (role === "user" || role === "assistant") result.messages.push({ role, content: text });
+  }
+  result.messages.reverse();
+  return result;
+}
+
+// Cache counters only. A restored measurement belongs to one exact reply.
+type LocalMeasurement = { uuid: string; model: string; usage: LocalContextUsage };
+const measurementKey = "nr-local-context-v1";
+function recentMeasurements(): LocalMeasurement[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(measurementKey) || "[]");
+    return Array.isArray(parsed) ? parsed.filter(item => typeof item?.uuid === "string" &&
+      typeof item.model === "string" && Number.isSafeInteger(item.usage?.limit) && item.usage.limit > 0 &&
+      Number.isSafeInteger(item.usage.usedTokens) && item.usage.usedTokens >= 0) : [];
+  } catch { return []; }
+}
+
+function rememberMeasurement(item: LocalMeasurement) {
+  try {
+    const recent = recentMeasurements().filter(previous => previous.uuid !== item.uuid);
+    localStorage.setItem(measurementKey, JSON.stringify([item, ...recent.slice(0, 99)]));
+  } catch { /* Optional when browser storage is unavailable. */ }
+}
+
 const INITIAL_DEFAULT_MODEL = DEFAULT_CHAT_MODEL;
 const INITIAL_DEFAULT_REASONING_SPEC = getModelReasoningSpec(
   DEFAULT_PLATFORM_MODELS.find((m) => m.name === INITIAL_DEFAULT_MODEL) ?? {
@@ -121,6 +202,7 @@ export interface AttachmentData {
 }
 
 export interface Message {
+  localContext?: LocalContextUsage;
   role: Role;
   content: string;
   thinking?: string;
@@ -132,6 +214,8 @@ export interface Message {
   uuid?: string;
   /** Stable client-side render key preserved when a temporary UUID is replaced by a server UUID. */
   clientKey?: string;
+  /** A local or canceled reply may be visible before the server persists it. */
+  pendingHistorySync?: boolean;
   request_uuid?: string | null;
   parent?: string | null;
   created_at?: string;
@@ -788,6 +872,7 @@ const useChatStore = create<ChatState>()(
               branchStore?.setActiveWorktree?.(activeProj.uuid, null);
             }
           }
+          const measurements = new Map(recentMeasurements().map(item => [item.uuid, item]));
           const existingClientKeys = new Map<string, string>();
           const cached = get().conversationCache[id];
           const isCurrent = get().conversationId === id;
@@ -866,7 +951,8 @@ const useChatStore = create<ChatState>()(
                       const normalizedModel = m.model
                         ? (m.model.includes(":") && m.model.split(":")[0] === m.model.split(":")[1] ? m.model.split(":")[0] : m.model)
                         : undefined;
-                      const resolvedModel = normalizedModel || prevExisting?.model;
+                      const measurement = measurements.get(m.uuid);
+                      const resolvedModel = measurement?.model || normalizedModel || prevExisting?.model;
 
                       return {
                         role: m.role,
@@ -881,6 +967,7 @@ const useChatStore = create<ChatState>()(
                         created_at: m.created_at,
                         type: m.type || "text",
                         model: resolvedModel,
+                        localContext: prevExisting?.localContext ?? measurement?.usage,
                         modelDisplayName: m.model_display_name ?? resolveModelDisplayName(resolvedModel) ?? prevExisting?.modelDisplayName,
                         totalDurationMs: typeof m.duration_ms === "number" ? m.duration_ms : (typeof m.duration_seconds === "number" ? Math.round(m.duration_seconds * 1000) : prevExisting?.totalDurationMs),
                         tag: (m.tag && m.tag !== m.model) ? m.tag : undefined,
@@ -915,26 +1002,33 @@ const useChatStore = create<ChatState>()(
                       };
                     });
 
-          const localMessages = get().messages;
-          const lastLocalMsg = localMessages[localMessages.length - 1];
-          if (
-            lastLocalMsg &&
-            lastLocalMsg.role === "assistant" &&
-            (lastLocalMsg.content || lastLocalMsg.thinking || lastLocalMsg.tool_calls?.length) &&
-            !messages.some(m => m.uuid === lastLocalMsg.uuid || (m.role === "assistant" && m.parent && m.parent === lastLocalMsg.parent))
-          ) {
-            const lastFetchedMsg = messages[messages.length - 1];
-            const hasRecentAssistant = lastFetchedMsg?.role === "assistant";
-            if (!hasRecentAssistant) {
-              messages.push(lastLocalMsg);
+          // A local run can finish before either message reaches the server. Reconcile
+          // both sides by identity, always using this conversation's own cache.
+          const pendingReplies = existingMessages.filter(m => m.pendingHistorySync);
+          if (pendingReplies.length) {
+            const byId = new Map(existingMessages.map(m => [m.uuid, m]));
+            const fetchedIds = new Set(messages.map(m => m.uuid));
+            const savedReplies = messages.filter(m => m.role === "assistant");
+            const savedRequests = new Set(savedReplies.map(m => m.request_uuid));
+            const savedParents = new Set(savedReplies.map(m => m.parent));
+            for (const reply of pendingReplies) {
+              const parent = reply.parent ? byId.get(reply.parent) : undefined;
+              if (parent?.role === "user" && !fetchedIds.has(parent.uuid)) {
+                messages.push(parent);
+                fetchedIds.add(parent.uuid);
+              }
+              if (fetchedIds.has(reply.uuid) || (reply.request_uuid && savedRequests.has(reply.request_uuid))) continue;
+              if (reply.parent ? savedParents.has(reply.parent) : messages.at(-1)?.role === "assistant") continue;
+              messages.push(reply);
             }
           }
 
           const latestMessage = messages[messages.length - 1];
           const activeRequest = data?.conversation?.active_request as ActiveRequestPayload | null;
-          const isAlreadyFinished = Boolean(
-            options?.finishedRequestId && activeRequest?.uuid === options.finishedRequestId
-          );
+          const isAlreadyFinished = Boolean(activeRequest?.uuid && (
+            activeRequest.uuid === options?.finishedRequestId ||
+            messages.some(m => m.role === "assistant" && m.request_uuid === activeRequest.uuid)
+          ));
           const hasActiveRequest = Boolean(
             activeRequest &&
               !isAlreadyFinished &&
@@ -1095,22 +1189,16 @@ const useChatStore = create<ChatState>()(
             ? getActiveLocalAgentTarget()
             : null;
         const sandboxState = useSandboxProjectsStore.getState();
-        const matchedLocalSandbox =
-          activeLocalTarget && activeLocalTarget.kind !== "docker"
-            ? (sandboxState.currentSandbox?.runtime_kind === "local" &&
-              (!activeLocalTarget.folderPath ||
-                sandboxState.currentSandbox.filesystem_path === activeLocalTarget.folderPath)
-                ? sandboxState.currentSandbox
-                : null) ||
-              (activeLocalTarget.folderPath
-                ? sandboxState.sandboxes.find(
-                    (s) =>
-                      s.runtime_kind === "local" &&
-                      s.filesystem_path === activeLocalTarget.folderPath,
-                  )
-                : null) ||
-              null
-            : null;
+        const dockerProjectPath = activeLocalTarget?.kind === "docker"
+          ? `docker://${activeLocalTarget.containerName}${activeLocalTarget.workdir}`
+          : null;
+        const currentLocal = sandboxState.currentSandbox?.runtime_kind === "local" ? sandboxState.currentSandbox : null;
+        const matchedLocalSandbox = activeLocalTarget && activeLocalTarget.kind !== "docker"
+          ? (!activeLocalTarget.folderPath || currentLocal?.filesystem_path === activeLocalTarget.folderPath
+              ? currentLocal
+              : sandboxState.sandboxes.find(s =>
+                  s.runtime_kind === "local" && s.filesystem_path === activeLocalTarget.folderPath) || null)
+          : dockerProjectPath && currentLocal?.filesystem_path === dockerProjectPath ? currentLocal : null;
         const activeCloudProjectId =
           sandboxState.currentSandbox?.runtime_kind === "local"
             ? sandboxState.workspaceSandbox?.uuid
@@ -1294,6 +1382,7 @@ const useChatStore = create<ChatState>()(
           tool_calls: [],
         };
         let isLocalAgentRun = false;
+        let cleanupEarlyLocalListener: (() => void) | null = null;
         const streamStartTime = Date.now();
         let flushRaf: number | null = null;
         const cancelPendingFlush = () => {
@@ -1501,6 +1590,7 @@ const useChatStore = create<ChatState>()(
           let acceptedConvId: string;
           let acceptedReqId: string;
           let acceptedUserMsgId: string | null = null;
+          const earlyLocalEvents: LocalAgentStreamEvent[] = [];
 
           const selectedLocalProvider = getActiveLocalAgentProvider();
           if (activeLocalTarget && desktopBridge?.localAgent && selectedLocalProvider !== "neuron") {
@@ -1516,16 +1606,35 @@ const useChatStore = create<ChatState>()(
                   ? { ...activeLocalTarget, workdir: localWt.path }
                   : { ...activeLocalTarget, folderPath: localWt.path }
                 : activeLocalTarget;
+            if (!desktopBridge.events?.onLocalAgentStream) {
+              throw new Error(i18n.t("chat:store.localStreamUnavailable"));
+            }
+            const localModel = await resolveLocalModel(modelToUse, token, streamController.signal);
+            if (selectedLocalProvider && localModel.provider && selectedLocalProvider !== localModel.provider) {
+              throw new Error(i18n.t("chat:store.localModelMissing"));
+            }
+            const preGeneratedReqId = crypto.randomUUID();
+            cleanupEarlyLocalListener = desktopBridge.events.onLocalAgentStream((ev: LocalAgentStreamEvent) => {
+              if (ev.requestId === preGeneratedReqId) earlyLocalEvents.push(ev);
+            });
             const localStart = await desktopBridge.localAgent.startRun({
               conversationId: currentConversationId || undefined,
-              parentMessageId: actualParentId,
+              requestId: preGeneratedReqId,
+              parentMessageId: parentIdToUse,
+              history: localHistory(originMessages, parentIdToUse),
+              contextLimit: useModelStore.getState().models.find(m => m.name === extractModelKey(modelToUse))?.context_length
+                ?? knownTargetModel?.context_length ?? undefined,
+              systemPrompt,
               sandboxUuid: matchedLocalSandbox?.uuid,
               prompt: provisionalContent,
-              provider: selectedLocalProvider || "auto",
-              modelName: modelToUse,
+              provider: selectedLocalProvider || localModel.provider || "auto",
+              modelName: localModel.name,
+              reasoningEffort: resolvedReasoningLevel,
               target: effectiveLocalTarget,
             });
             if (!localStart?.ok || !localStart.requestId || !localStart.conversationId) {
+              cleanupEarlyLocalListener?.();
+              cleanupEarlyLocalListener = null;
               throw new Error(localStart?.error || i18n.t("chat:store.sendMessageFailed"));
             }
             acceptedConvId = localStart.conversationId;
@@ -1611,7 +1720,11 @@ const useChatStore = create<ChatState>()(
 
           returnedRequestId = acceptedReqId;
           returnedUserMessageId = acceptedUserMsgId || tempId;
-          workingMessage = { ...workingMessage, parent: returnedUserMessageId };
+          workingMessage = {
+            ...workingMessage,
+            parent: returnedUserMessageId,
+            created_at: new Date().toISOString(),
+          };
           const replaceProvisionalId = (message: Message): Message =>
             acceptedUserMsgId && message.uuid === tempId
               ? { ...message, uuid: acceptedUserMsgId, clientKey: message.clientKey ?? message.uuid }
@@ -1685,8 +1798,16 @@ const useChatStore = create<ChatState>()(
               onTitle: handleTitle,
               onTerminal: handleTerminal,
             };
+            if (isLocalAgentRun) {
+              cleanupEarlyLocalListener?.();
+              cleanupEarlyLocalListener = null;
+            }
             subscription = isLocalAgentRun
-              ? subscribeToLocalAgentRun({ ...callbacks, requestId: acceptedReqId })
+              ? subscribeToLocalAgentRun({
+                  ...callbacks,
+                  requestId: acceptedReqId,
+                  bufferedEvents: earlyLocalEvents,
+                })
               : subscribeToRequest({
                   ...callbacks,
                   requestId: acceptedReqId,
@@ -1719,18 +1840,36 @@ const useChatStore = create<ChatState>()(
                 workingMessage.tool_calls?.length ||
                 workingMessage.phases?.length
             );
-            finishTurn(
-              hasLocalAssistantResult
-                ? {
-                    ...workingMessage,
-                    uuid: streamResult.payload?.assistant_message_uuid || `local-${acceptedReqId}`,
-                    request_uuid: acceptedReqId,
-                    totalDurationMs: Date.now() - streamStartTime,
-                    phases: workingMessage.phases?.map((phase) => ({ ...phase, streaming: false })),
-                    model: modelToUse,
-                  }
-                : undefined
+            if (!hasLocalAssistantResult) throw new Error(i18n.t("chat:store.localEmptyResponse"));
+            const finalizedToolCalls = workingMessage.tool_calls?.map((tc) =>
+              tc.status === "calling" ? { ...tc, status: "done" as const } : tc
             );
+            const { harnessTitle, provisionalTitle } = streamResult.payload ?? {};
+            if (harnessTitle) {
+              const sidebar = useSidebarStore.getState();
+              const existing = sidebar.conversations.find(c => c.uuid === acceptedConvId)
+                ?? sidebar.generalConversations.find(c => c.uuid === acceptedConvId)
+                ?? Object.values(sidebar.projectConversations).flat().find(c => c.uuid === acceptedConvId);
+              if (!existing?.title || existing.title === provisionalTitle || existing.title === "New Chat") {
+                sidebar.setConversationTitle(acceptedConvId, harnessTitle);
+              }
+            }
+            if (streamResult.payload?.localContext && streamResult.payload.assistant_message_uuid) {
+              rememberMeasurement({ uuid: streamResult.payload.assistant_message_uuid, model: modelToUse,
+                usage: streamResult.payload.localContext });
+            }
+            finishTurn({
+              ...workingMessage,
+              localContext: streamResult.payload?.localContext,
+              uuid: streamResult.payload?.assistant_message_uuid || `local-${acceptedReqId}`,
+              request_uuid: acceptedReqId,
+              pendingHistorySync: true,
+              created_at: new Date().toISOString(),
+              totalDurationMs: Date.now() - streamStartTime,
+              phases: workingMessage.phases?.map((phase) => ({ ...phase, streaming: false })),
+              tool_calls: finalizedToolCalls,
+              model: modelToUse,
+            });
             void get().fetchConversation(acceptedConvId, {
               silent: true,
               finishedRequestId: acceptedReqId,
@@ -1775,6 +1914,7 @@ const useChatStore = create<ChatState>()(
           const result: Message | undefined = hasPartial ? {
             ...workingMessage,
             uuid: returnedRequestId || `partial-${tempId}`,
+            created_at: new Date().toISOString(),
             totalDurationMs: Date.now() - streamStartTime,
             phases: workingMessage.phases?.map(phase => ({ ...phase, streaming: false })),
             model: modelToUse,
@@ -1790,6 +1930,8 @@ const useChatStore = create<ChatState>()(
           finishTurn(result, isCancelAbort ? null : errorMessage);
           return isCancelAbort ? targetConv : null;
         } finally {
+          cleanupEarlyLocalListener?.();
+          cleanupEarlyLocalListener = null;
           if (targetConv.startsWith("temp-")) {
             set(state => {
               const conversationCache = { ...state.conversationCache };
@@ -1830,6 +1972,8 @@ const useChatStore = create<ChatState>()(
           finalMsg = {
             ...currentMsg,
             uuid: currentMsg.uuid || activeRequestId || `msg_${Date.now()}`,
+            request_uuid: activeRequestId || currentMsg.request_uuid,
+            pendingHistorySync: true,
             role: "assistant",
             type: currentMsg.type || "text",
             created_at: currentMsg.created_at || new Date().toISOString(),

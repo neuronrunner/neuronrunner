@@ -1,4 +1,17 @@
 {
+  "desktopUpdates": {
+    "noticeReady": "Update ready",
+    "noticeDownloading": "Downloading update",
+    "check": "Check for updates",
+    "checking": "Checking…",
+    "current": "Everything is up to date",
+    "available": "Downloading…",
+    "downloading": "Downloading {{percent}}%",
+    "ready": "Ready to install",
+    "restart": "Restart to update",
+    "failed": "Update failed. Try again.",
+    "noPending": "No pending updates"
+  },
   "common": {
     "cancel": "Cancel",
     "save": "Save",

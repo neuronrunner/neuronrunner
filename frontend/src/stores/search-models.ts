@@ -30,7 +30,7 @@ interface StoreState {
   fetchTypeCounts: () => Promise<void>;
 }
 
-const FIELDS = "uuid,name,display_name,author,description,thumbnail,thumbnail_blur_data_url,runs,model_type,benchmark_scores,llm_stats_id,is_free_tier,is_byok,is_byos,is_reasoning,reasoning_mode,reasoning_tiers,default_reasoning_effort,supports_vision,provider_name,context_length";
+const FIELDS = "uuid,name,display_name,author,description,thumbnail,thumbnail_blur_data_url,runs,model_type,benchmark_scores,llm_stats_id,is_free_tier,is_byok,is_byos,is_reasoning,reasoning_mode,reasoning_tiers,default_reasoning_effort,supports_vision,provider_name,external_model_id,context_length";
 const PAGE_SIZE = 50;
 
 export function sanitizeModelList(rawModels: Model[]): Model[] {

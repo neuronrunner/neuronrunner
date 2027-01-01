@@ -470,6 +470,7 @@ export function subscribeToRequest(options: SubscribeToRequestOptions): RequestS
 
 export interface SubscribeToLocalAgentOptions {
   requestId: string;
+  bufferedEvents?: LocalAgentStreamEvent[];
   onSnapshot: (requestPayload: any) => void;
   onDelta: (deltaPayload: RequestStreamPayload) => boolean | void;
   onTitle?: (title: string, conversationId?: string) => void;
@@ -493,8 +494,15 @@ export function subscribeToLocalAgentRun(
 
   let closed = false;
   let terminated = false;
-  const off = bridge.events.onLocalAgentStream((ev: LocalAgentStreamEvent) => {
+  let lastSeq = 0;
+  let off: () => void = () => {};
+
+  const dispatch = (ev: LocalAgentStreamEvent) => {
     if (closed || terminated || ev.requestId !== options.requestId) return;
+    if (typeof ev.seq === "number") {
+      if (ev.seq <= lastSeq) return;
+      lastSeq = ev.seq;
+    }
 
     if (typeof ev.viewers === "number") {
       options.onViewers?.(ev.viewers);
@@ -510,10 +518,25 @@ export function subscribeToLocalAgentRun(
       options.onViewers?.(ev.data.viewers);
     } else if (ev.type === "terminal") {
       terminated = true;
+      off();
       const status = (ev.status || ev.data?.status || "completed") as TerminalRequestStatus;
-      options.onTerminal(status, ev.data?.request || { uuid: ev.requestId, status });
+      const basePayload = ev.data?.request || { uuid: ev.requestId, status };
+      const assistantUuid = ev.data?.assistant_message_uuid ?? basePayload?.assistant_message_uuid;
+      options.onTerminal(
+        status,
+        assistantUuid ? { ...basePayload, assistant_message_uuid: assistantUuid } : basePayload
+      );
     }
-  });
+  };
+
+  off = bridge.events.onLocalAgentStream(dispatch);
+
+  if (options.bufferedEvents && options.bufferedEvents.length > 0) {
+    for (const ev of options.bufferedEvents) {
+      dispatch(ev);
+      if (closed || terminated) break;
+    }
+  }
 
   return {
     close: () => {

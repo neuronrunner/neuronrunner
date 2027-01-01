@@ -121,7 +121,11 @@ def _runtime_activity_key(container: str) -> str:
 
 
 def _session_key(project: "Sandbox") -> str:
-    """A team workspace owns one runtime; projects select directories inside it."""
+    """Local projects share a container, remote projects can be pinned to different machines."""
+    from sandbox.services.runtime_provider import uses_remote_runtime
+
+    if uses_remote_runtime():
+        return f"project:{project.pk}"
     return f"workspace:{project.workspace_id or f'user-{project.user_id}'}"
 
 
@@ -140,6 +144,10 @@ def _runtime_active(object_id: str | None) -> bool:
 
 
 def _workspace_projects(project):
+    from sandbox.services.runtime_provider import uses_remote_runtime
+
+    if uses_remote_runtime():
+        return Sandbox.objects.filter(pk=project.pk)
     if project.workspace_id:
         return Sandbox.objects.filter(workspace_id=project.workspace_id)
     return Sandbox.objects.filter(user_id=project.user_id, workspace__isnull=True)

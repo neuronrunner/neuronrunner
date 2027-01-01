@@ -117,6 +117,9 @@ const desktopBridge: DesktopBridgeAPI = {
   },
 
   localFs: {
+    exportProject: (source: string) => ipcRenderer.invoke("nr:localFs:exportProject", source),
+    importProject: (container: string | null, name: string, archive: Uint8Array) =>
+      ipcRenderer.invoke("nr:localFs:importProject", container, name, archive),
     getFileHost: () => ipcRenderer.invoke("nr:localFs:getFileHost"),
     list: (rootPath?: string | null) => ipcRenderer.invoke("nr:localFs:list", rootPath),
     read: (filePath: string) => ipcRenderer.invoke("nr:localFs:read", filePath),

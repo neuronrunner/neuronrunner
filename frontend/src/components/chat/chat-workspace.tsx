@@ -14,6 +14,7 @@ import useRecentModelsStore from "@/stores/recent-models";
 import PromptInput from "@/components/prompt-input";
 import { ChatLoadingDots } from "@/components/loading-dots";
 import ChatMessage from "@/components/chat/chat-message";
+import { orderConversationMessages } from "@/components/chat/message-order";
 import { collectChatPullRequestSummaries } from "@/components/chat/chat-pr-summaries";
 import { useWorkspaceRepoSlugs } from "@/hooks/use-workspace-repo-slugs";
 import { extractGitHubRepoSlug } from "@/lib/pr-links";
@@ -781,9 +782,7 @@ const ChatWorkspace = () => {
 
   const conversationChain = useMemo<Message[]>(() => {
     if (!messages.length) return [];
-    const sorted = [...messages].sort(
-      (a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
-    );
+    const sorted = orderConversationMessages(messages);
 
     const chain: Message[] = [];
     for (const msg of sorted) {

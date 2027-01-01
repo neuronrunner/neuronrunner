@@ -1,9 +1,12 @@
+import { harnessTitle } from "./harness-title";
+import { codexLastStep, contextTokens, estimateTokens, handoff, promptByteLimit } from "./context";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import type {
+  LocalContextUsage,
   LocalAgentCapabilities,
   LocalAgentProvider,
   LocalAgentProviderStatus,
@@ -78,6 +81,7 @@ interface ActiveRun {
   cwd?: string;
   prompt: string;
   title: string;
+  allowHarnessTitle: boolean;
   provider: string;
   providerKey: string;
   target: LocalAgentTarget;
@@ -89,6 +93,10 @@ interface ActiveRun {
   toolCalls: Array<Record<string, any>>;
   phases: Array<Record<string, any>>;
   externalSessionId?: string;
+  sessionFile?: string;
+  context: LocalContextUsage;
+  codexTotal?: number;
+  previousCodexTotal: number;
   viewers: number;
   cloudStartSynced: boolean;
   dirtyForLiveRelay: boolean;
@@ -103,6 +111,8 @@ interface ActiveRun {
 }
 
 interface ParsedCliLine {
+  failure?: string;
+  recovered?: boolean;
   contentDelta?: string;
   contentFull?: string;
   thinkingDelta?: string;
@@ -1040,23 +1050,33 @@ export function normalizeLocalToolName(name: string): string {
   return trimmed;
 }
 
-export function parseCliStreamLine(line: string, provider: string): ParsedCliLine | null {
+export function parseCliStreamLine(line: string, provider: string, onUsage?: (tokens: number) => void): ParsedCliLine | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
 
   if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
     try {
       const obj = JSON.parse(trimmed) as Record<string, any>;
-      const sessionId =
-        typeof obj.session_id === "string"
-          ? obj.session_id
-          : typeof obj.sessionID === "string"
-            ? obj.sessionID
-            : typeof obj.thread_id === "string"
-              ? obj.thread_id
-              : typeof obj.conversation_id === "string"
-                ? obj.conversation_id
-                : undefined;
+      const tokens = contextTokens(provider, obj);
+      if (tokens) onUsage?.(tokens);
+      const ids = provider === "antigravity"
+        ? [obj.conversation_id, obj.conversationId, obj.init?.conversation_id, obj.result?.conversation_id,
+           obj.step_update?.conversation_id, obj.init?.session_id, obj.result?.session_id, obj.sessionId, obj.session_id]
+        : [obj.thread_id, obj.session_id, obj.sessionID, obj.conversation_id, obj.part?.sessionID, obj.part?.session_id];
+      const sessionId = ids.find(id => typeof id === "string" && SESSION_ID.test(id));
+      if (provider === "codex" || provider === "antigravity") {
+        const result = obj.event === "result" ? obj.result : undefined;
+        const failed = obj.type === "turn.failed" || obj.type === "error" || obj.event === "error" ||
+          result?.error || /^(error|failed|cancelled|canceled)$/i.test(result?.status);
+        if (failed) {
+          const error = obj.error ?? result?.error;
+          const message = error?.message || error?.data?.message || (typeof error === "string" && error) ||
+            obj.message || result?.message || result?.response || `${provider} CLI failed`;
+          return { failure: String(message), externalSessionId: sessionId };
+        }
+        // Codex can recover after a transient connection error.
+        if (obj.type === "turn.completed") return { recovered: true, externalSessionId: sessionId };
+      }
 
       // OpenCode (`opencode run --format json`): {"type", "sessionID", "part" | "error"}
       if (obj.part && typeof obj.part === "object") {
@@ -1092,7 +1112,7 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
           typeof err === "object" && err !== null
             ? String((err as Record<string, any>).message || (err as Record<string, any>).type || "CLI error")
             : String(err);
-        return { contentDelta: `\n[Error] ${msg}\n`, externalSessionId: sessionId };
+        return { failure: String(err?.data?.message || msg), externalSessionId: sessionId };
       }
 
       // Antigravity (`agy --output-format stream-json`): {"event": "step_update" | "result" | "error", ...}
@@ -1113,6 +1133,19 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
         if (su.step_type === "tool") {
           const info = su.tool_info && typeof su.tool_info === "object" ? (su.tool_info as Record<string, any>) : {};
           const stateUpper = String(su.state || "").toUpperCase();
+          const rawResult = info.output ?? info.error;
+          const formattedResult =
+            rawResult === undefined || rawResult === null
+              ? undefined
+              : typeof rawResult === "string"
+                ? rawResult
+                : (() => {
+                    try {
+                      return JSON.stringify(rawResult);
+                    } catch {
+                      return String(rawResult);
+                    }
+                  })();
           return {
             toolCall: {
               id: String(su.tool_id || info.id || `agy_step_${su.step_index ?? 0}`),
@@ -1120,7 +1153,7 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
               ...(info.parameters && typeof info.parameters === "object" && Object.keys(info.parameters).length
                 ? { arguments: info.parameters } : {}),
               status: stateUpper === "DONE" ? (info.error ? "failed" : "completed") : "running",
-              result: info.output || info.error ? String(info.output || info.error) : undefined,
+              result: formattedResult,
             },
             externalSessionId: sessionId,
           };
@@ -1160,6 +1193,9 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
         };
       }
 
+      if (provider === "claude" && obj.type === "result" && obj.is_error) {
+        return { failure: String(obj.result || obj.subtype || "Claude request failed"), externalSessionId: sessionId };
+      }
       if (obj.type === "result" && typeof obj.result === "string") {
         return { contentFull: obj.result, externalSessionId: sessionId };
       }
@@ -1216,7 +1252,25 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
   return { contentDelta: `${line}\n` };
 }
 
-const SAFE_CLI_MODEL_ID_RE = /^[A-Za-z0-9._-]+$/;
+const SESSION_ID = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,254}$/;
+const SAFE_CLI_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+// Match backend/sandbox/services/byos_models.py. Keep punctuation in native IDs.
+const OPENCODE_MODEL_ID = /^[a-z0-9][a-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:@/+-]*$/;
+
+function openCodeModelId(modelName?: string): string | undefined {
+  const name = modelName?.trim();
+  if (!name) return undefined;
+  if (OPENCODE_MODEL_ID.test(name)) return name;
+  // The built-in models can be selected before the catalog has loaded.
+  switch (name.split(":")[0]) {
+    case "nr-byos-opencode-opencode-deepseek-v4-1-flash-free":
+      return "opencode/deepseek-v4.1-flash-free";
+    case "nr-byos-opencode-opencode-big-pickle":
+      return "opencode/big-pickle";
+  }
+  return undefined;
+}
 
 export function normalizeAntigravityModelId(modelName?: string): string | undefined {
   let raw = String(modelName || "").trim();
@@ -1236,11 +1290,13 @@ export function buildProviderCliArgs(
   resumeSessionId?: string,
   mcpOptions?: PreparedMcpConfig | null,
   modelName?: string,
-  options?: { sandboxed?: boolean }
+  options?: { sandboxed?: boolean; reasoningEffort?: string }
 ): { command: string; args: string[] } {
+  const effort = options?.reasoningEffort;
   switch (provider) {
     case "claude": {
       const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
+      if (modelName && /^(claude-[\w.-]+|sonnet|opus|haiku)$/.test(modelName)) args.push("--model", modelName);
       if (mcpOptions?.claudeConfigPath) {
         args.push("--mcp-config", mcpOptions.claudeConfigPath);
       }
@@ -1250,7 +1306,12 @@ export function buildProviderCliArgs(
       return { command: "claude", args };
     }
     case "codex": {
-      const args = ["exec", "--json"];
+      // Keep the CLI's normal permissions. Local folders need not be Git repositories.
+      const args = ["exec", ...(resumeSessionId ? ["resume"] : []), "--json", "--skip-git-repo-check"];
+      if (modelName && SAFE_CLI_MODEL_ID_RE.test(modelName)) args.push("--model", modelName);
+      if (effort && /^(minimal|low|medium|high|xhigh|max)$/.test(effort)) {
+        args.push("-c", `model_reasoning_effort="${effort}"`);
+      }
       if (mcpOptions?.runnerCommand && mcpOptions?.runnerArgs) {
         args.push(
           "-c",
@@ -1262,11 +1323,15 @@ export function buildProviderCliArgs(
           args.push("-c", 'mcp_servers.neuronrunner.env.ELECTRON_RUN_AS_NODE="1"');
         }
       }
-      args.push(prompt);
+      if (resumeSessionId) args.push(resumeSessionId);
+      args.push("--", prompt);
       return { command: "codex", args };
     }
     case "opencode": {
       const args = ["run", "--format", "json"];
+      if (resumeSessionId) args.push("--session", resumeSessionId);
+      const modelId = openCodeModelId(modelName);
+      if (modelId) args.push("--model", modelId);
       if (mcpOptions) {
         args.push("--standalone");
       }
@@ -1278,6 +1343,7 @@ export function buildProviderCliArgs(
       if (options?.sandboxed) {
         args.push("--dangerously-skip-permissions");
       }
+      if (effort && /^(low|medium|high|xhigh|max)$/.test(effort)) args.push("--effort", effort);
       const agyModel = normalizeAntigravityModelId(modelName);
       if (agyModel) {
         args.push("--model", agyModel);
@@ -1875,6 +1941,20 @@ export class LocalAgentManager {
       };
     }
 
+    if (chosen === "opencode" && input.modelName &&
+        (input.modelName.includes("-byos-opencode-") || input.modelName.includes("/")) &&
+        !openCodeModelId(input.modelName)) {
+      return { ok: false, error: "Could not identify the selected OpenCode model. Refresh the model list and select it again." };
+    }
+
+    if (input.resumeSessionId && !SESSION_ID.test(input.resumeSessionId)) {
+      return { ok: false, error: "Invalid local session ID." };
+    }
+    if ((chosen === "codex" || chosen === "antigravity") && input.modelName && (input.modelName.includes("-byos-") ||
+        !(chosen === "codex" ? SAFE_CLI_MODEL_ID_RE.test(input.modelName) : normalizeAntigravityModelId(input.modelName)))) {
+      return { ok: false, error: "Select an available model for this local agent." };
+    }
+
     const conversationId = input.conversationId || crypto.randomUUID();
     const requestId = input.requestId || crypto.randomUUID();
     const userMessageId = input.userMessageId || crypto.randomUUID();
@@ -1893,6 +1973,39 @@ export class LocalAgentManager {
         ? target.folderPath || os.homedir()
         : undefined;
     const syncCwd = target.kind === "docker" ? target.workdir || "/workspace" : spawnCwd;
+
+    // Resume only the exact preceding reply on this machine and checkout. Never
+    // use the CLI's global last session, which might belong to another chat.
+    let resumeSessionId = input.resumeSessionId;
+    let limit = Number.isSafeInteger(input.contextLimit) && input.contextLimit! > 0 ? input.contextLimit! : 128000;
+    let budget = Math.floor(limit * 0.8);
+    const system = input.systemPrompt?.trim() || "";
+    const required = Buffer.byteLength(system) + Buffer.byteLength(prompt);
+    if (required > Math.min(promptByteLimit, budget * 3)) {
+      return { ok: false, error: "Prompt exceeds the local agent input budget. Shorten the message or system prompt." };
+    }
+    const scope = [creds?.apiUrl, conversationId, chosen, input.sandboxUuid,
+      target.kind === "docker" ? target.containerName : null, syncCwd, !!target.useBwrap, input.modelName, system];
+    const key = crypto.createHash("sha256").update(JSON.stringify(scope)).digest("hex");
+    const sessionFile = path.join(this.userDataDir, "local-agent-sessions", key + ".json");
+    let previousTokens = 0;
+    let previousCodexTotal = 0;
+    let compacted = false;
+    if (!resumeSessionId && input.parentMessageId) {
+      try {
+        const saved = JSON.parse(fs.readFileSync(sessionFile, "utf8"));
+        if (saved.messageId === input.parentMessageId && typeof saved.id === "string" && SESSION_ID.test(saved.id)) {
+          resumeSessionId = saved.id;
+          previousTokens = saved.usedTokens || 0;
+          previousCodexTotal = saved.codexTotal || 0;
+          if (chosen === "codex" && saved.nativeLimit) {
+            limit = saved.nativeLimit;
+            budget = Math.floor(limit * 0.8);
+          }
+          compacted = !!saved.compacted;
+        }
+      } catch { /* No saved turn for this checkout. */ }
+    }
 
     let startRes: Awaited<ReturnType<CloudSyncManager["notifyRunStart"]>> | null = null;
     if (this.cloudSync.isEnabled()) {
@@ -1931,11 +2044,18 @@ export class LocalAgentManager {
       }
     }
 
+    if (resumeSessionId && input.history?.messages.length &&
+        previousTokens + estimateTokens(prompt) + estimateTokens(startRes?.savedContext || "") >= budget) {
+      resumeSessionId = undefined;
+      previousTokens = 0;
+      compacted = true;
+    }
     const promptSections: string[] = [];
-    if (mcpConfig && !input.resumeSessionId && startRes?.mcpInstructions) {
+    if (!resumeSessionId && system) promptSections.push(system);
+    if (mcpConfig && !resumeSessionId && startRes?.mcpInstructions) {
       promptSections.push(startRes.mcpInstructions);
     }
-    if (target.kind === "docker" && !input.resumeSessionId) {
+    if (target.kind === "docker" && !resumeSessionId) {
       promptSections.push(
         "Docker sandbox desktop environment (DISPLAY=:1): Google Chrome (`google-chrome`) is pre-installed along with XFCE desktop apps. " +
           "Whenever the user asks to open Chrome or a GUI app on the desktop, launch it with:\n" +
@@ -1946,12 +2066,19 @@ export class LocalAgentManager {
     if (startRes?.savedContext) {
       promptSections.push(startRes.savedContext);
     }
+    if (!resumeSessionId && input.parentMessageId && input.history) {
+      const available = Math.min(promptByteLimit, budget * 3) - Buffer.byteLength([...promptSections, prompt].join("\n\n")) - 2;
+      const transfer = handoff(input.history, available);
+      if (transfer.text) promptSections.push(transfer.text);
+      compacted ||= transfer.compacted;
+    }
     promptSections.push(prompt);
     const effectivePrompt = promptSections.join("\n\n");
 
     const isSandboxedTarget =
       target.kind === "docker" || (target.useBwrap === true && caps.bwrapAvailable && Boolean(target.folderPath));
-    const cli = buildProviderCliArgs(chosen, effectivePrompt, input.resumeSessionId, mcpConfig, input.modelName, {
+    const cli = buildProviderCliArgs(chosen, effectivePrompt, resumeSessionId, mcpConfig, input.modelName, {
+      reasoningEffort: input.reasoningEffort,
       sandboxed: isSandboxedTarget,
     });
 
@@ -1995,6 +2122,11 @@ export class LocalAgentManager {
       return { ok: false, error: `Failed to start local agent (${spawnCmd}): ${err?.message || err}` };
     }
 
+    // A resumed CLI mutates its session even if the turn fails or is stopped.
+    // Only a successful terminal event may make it resumable again.
+    if (resumeSessionId) {
+      try { fs.unlinkSync(sessionFile); } catch { /* No writable checkpoint. */ }
+    }
     const run: ActiveRun = {
       requestId,
       conversationId,
@@ -2002,9 +2134,15 @@ export class LocalAgentManager {
       assistantMessageId,
       parentMessageId: input.parentMessageId,
       sandboxUuid: input.sandboxUuid,
-      cwd: spawnCwd,
+      cwd: syncCwd,
+      sessionFile,
+      externalSessionId: resumeSessionId,
+      previousCodexTotal: resumeSessionId ? previousCodexTotal : 0,
+      context: { usedTokens: previousTokens + estimateTokens(effectivePrompt), limit,
+        source: "estimated", resumed: !!resumeSessionId, compacted },
       prompt,
       title,
+      allowHarnessTitle: !input.title && !input.parentMessageId && !resumeSessionId,
       provider: chosen,
       providerKey: providerMeta.providerKey,
       target,
@@ -2063,13 +2201,31 @@ export class LocalAgentManager {
   private attachProcessListeners(run: ActiveRun): void {
     let stdoutBuf = "";
     let stderrText = "";
+    let failure: string | undefined;
 
     const handleLine = (line: string) => {
-      const parsed = parseCliStreamLine(line, run.provider);
+      const parsed = parseCliStreamLine(line, run.provider, tokens => {
+        if (run.provider === "codex") {
+          const prior = run.previousCodexTotal;
+          run.codexTotal = tokens;
+          // Docker and ephemeral profiles may not expose a session log.
+          // A single model step can use the difference of thread counters.
+          if (!run.toolCalls.length && (!run.context.resumed || prior) && tokens > prior) {
+            run.context.usedTokens = tokens - prior;
+            run.context.source = "provider_usage";
+          }
+          return;
+        }
+        run.context.usedTokens = tokens;
+        run.context.source = "provider_usage";
+      });
       if (!parsed) return;
       if (parsed.externalSessionId) {
         run.externalSessionId = parsed.externalSessionId;
       }
+
+      if (parsed.failure) failure = parsed.failure;
+      if (parsed.recovered) failure = undefined;
 
       const deltaPayload: Record<string, any> = {};
       if (parsed.contentFull !== undefined) {
@@ -2165,6 +2321,8 @@ export class LocalAgentManager {
       }
       if (run.canceled) {
         void this.finalizeRun(run, "canceled", "Canceled by user");
+      } else if (failure) {
+        void this.finalizeRun(run, "failed", failure);
       } else if (code === 0) {
         void this.finalizeRun(run, "completed");
       } else {
@@ -2239,6 +2397,26 @@ export class LocalAgentManager {
 
     const fileDiff = status === "completed" ? await captureGitDiffSummary(run.target) : null;
     const finalContent = run.content.trim();
+    const step = run.codexTotal && run.externalSessionId && run.target.kind !== "docker"
+      ? await codexLastStep(run.externalSessionId, run.codexTotal, process.env.CODEX_HOME || path.join(os.homedir(), ".codex"))
+      : undefined;
+    if (step) {
+      run.context.usedTokens = step.used;
+      run.context.limit = step.limit ?? run.context.limit;
+      run.context.source = "provider_usage";
+    }
+    if (run.context.source === "estimated") {
+      run.context.usedTokens += estimateTokens(finalContent + run.thinking + JSON.stringify(run.toolCalls));
+    }
+    if (run.sessionFile && status === "completed" && run.externalSessionId) {
+      try {
+        fs.mkdirSync(path.dirname(run.sessionFile), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(run.sessionFile, JSON.stringify({
+          id: run.externalSessionId, messageId: run.assistantMessageId,
+          codexTotal: run.codexTotal, nativeLimit: step?.limit, usedTokens: run.context.usedTokens, compacted: run.context.compacted,
+        }), { mode: 0o600 });
+      } catch { /* A read-only profile must not prevent delivering the reply. */ }
+    }
     const providerSession = run.externalSessionId
       ? {
           provider: run.providerKey,
@@ -2247,6 +2425,13 @@ export class LocalAgentManager {
           cli_binary: run.provider,
         }
       : undefined;
+
+    const provisionalTitle = run.title;
+    if (status === "completed" && run.allowHarnessTitle && run.externalSessionId) {
+      const native = await harnessTitle(run.provider, run.externalSessionId, run.target, buildEnrichedPath()).catch(() => "");
+      if (native && native.length <= 80 && !/[\r\n]/.test(native)) run.title = native;
+    }
+    const renamed = run.title !== provisionalTitle;
 
     // Guaranteed durable Cloud Sync via persistent Outbox — enqueue & give flush a bounded head-start
     // before emitting the local terminal event so post-terminal fetchConversation sees the finished run.
@@ -2262,6 +2447,7 @@ export class LocalAgentManager {
         file_diff: fileDiff,
         error_message: errorMessage || null,
         title: run.title,
+        provisional_title: renamed ? provisionalTitle : undefined,
         provider_session: providerSession,
       });
       await Promise.race([
@@ -2323,6 +2509,9 @@ export class LocalAgentManager {
           error_message: errorMessage || null,
           duration_seconds: Math.max(0, (Date.now() - run.startedAt) / 1000),
           local: true,
+          localContext: run.context,
+          harnessTitle: renamed ? run.title : undefined,
+          provisionalTitle: renamed ? provisionalTitle : undefined,
           runtime_name: run.runtimeName,
         },
         assistant_message_uuid: run.assistantMessageId,

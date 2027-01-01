@@ -134,6 +134,10 @@ export class AppUpdaterManager {
   }
 
   async checkForUpdates(): Promise<DesktopUpdateStatus> {
+    // A scheduled check must not replace a manual download or a pending restart.
+    if (["checking", "available", "downloading", "downloaded"].includes(this.status.state)) {
+      return this.getStatus();
+    }
     if (!this.isPackaged || !this.updater) {
       return this.updateStatus({
         state: "up_to_date",
@@ -148,7 +152,10 @@ export class AppUpdaterManager {
       lastCheckedAt: new Date().toISOString(),
     });
     try {
-      await this.updater.checkForUpdates();
+      const result = await this.updater.checkForUpdates();
+      if (result === null) {
+        return this.updateStatus({ state: "idle", autoUpdateSupported: false });
+      }
       return this.getStatus();
     } catch (err: any) {
       return this.updateStatus({

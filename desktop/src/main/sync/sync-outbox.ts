@@ -56,7 +56,8 @@ export class CloudSyncManager {
   private readonly webSocketFactory?: (url: string) => any;
 
   private state: PersistedSyncState;
-  private flushing = false;
+  private flushPromise: Promise<CloudSyncStatus> | null = null;
+  private flushAgain = false;
   private retryTimer: NodeJS.Timeout | null = null;
   private controlWs: any = null;
   private controlConnected = false;
@@ -307,8 +308,12 @@ export class CloudSyncManager {
   }
 
   async flush(): Promise<CloudSyncStatus> {
-    if (this.disposed || !this.state.enabled || this.flushing) {
+    if (this.disposed || !this.state.enabled) {
       return this.getStatus();
+    }
+    if (this.flushPromise) {
+      this.flushAgain = true;
+      return this.flushPromise;
     }
     if (this.state.queue.length === 0) {
       return this.getStatus();
@@ -318,64 +323,88 @@ export class CloudSyncManager {
       return this.getStatus();
     }
 
-    this.flushing = true;
-    try {
-      const now = Date.now();
-      const remaining: SyncOutboxItem[] = [];
-      let nextEarliestRetry = Number.POSITIVE_INFINITY;
+    this.flushPromise = (async () => {
+      try {
+        do {
+          this.flushAgain = false;
+          const now = Date.now();
+          const remaining: SyncOutboxItem[] = [];
+          const blockedConversations = new Set<string>();
+          let nextEarliestRetry = Number.POSITIVE_INFINITY;
 
-      for (let i = 0; i < this.state.queue.length; i += 1) {
-        const item = this.state.queue[i];
-        if (item.nextRetryAt > now) {
-          remaining.push(item);
-          nextEarliestRetry = Math.min(nextEarliestRetry, item.nextRetryAt);
-          continue;
-        }
+          for (let i = 0; i < this.state.queue.length; i += 1) {
+            const item = this.state.queue[i];
+            if (blockedConversations.has(item.conversationId)) {
+              remaining.push(item);
+              continue;
+            }
+            if (item.nextRetryAt > now) {
+              remaining.push(item);
+              blockedConversations.add(item.conversationId);
+              nextEarliestRetry = Math.min(nextEarliestRetry, item.nextRetryAt);
+              continue;
+            }
 
-        const res = await this.postJson(item.endpoint, item.payload, 10_000);
-        if (res.ok) {
-          const syncedAt = new Date().toISOString();
-          this.state.lastSyncedAt = syncedAt;
-          this.state.lastError = undefined;
-          this.state.syncedConversations[item.conversationId] = {
-            syncedAt,
-            lastRequestId: item.requestId,
-          };
-          continue;
-        }
+            const res = await this.postJson(item.endpoint, item.payload, 10_000);
+            if (res.ok) {
+              const syncedAt = new Date().toISOString();
+              this.state.lastSyncedAt = syncedAt;
+              this.state.lastError = undefined;
+              this.state.syncedConversations[item.conversationId] = {
+                syncedAt,
+                lastRequestId: item.requestId,
+              };
+              continue;
+            }
 
-        // Permanent client error (400/403/404): drop so it does not poison the outbox forever
-        if (res.status && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429) {
-          this.state.lastError = res.error;
-          continue;
-        }
+            // Permanent client error (400/403/404): drop so it does not poison the outbox forever
+            if (res.status && res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429) {
+              this.state.lastError = res.error;
+              continue;
+            }
 
-        item.attempts += 1;
-        item.lastError = res.error;
-        const delayMs = Math.min(MAX_RETRY_MS, BASE_RETRY_MS * Math.pow(2, Math.min(item.attempts - 1, 5)));
-        item.nextRetryAt = Date.now() + delayMs;
-        this.state.lastError = res.error;
-        remaining.push(item);
-        nextEarliestRetry = Math.min(nextEarliestRetry, item.nextRetryAt);
-        // Preserve FIFO ordering for remaining items on transient outage
-        for (let j = i + 1; j < this.state.queue.length; j += 1) {
-          remaining.push(this.state.queue[j]);
-        }
-        break;
+            item.attempts += 1;
+            item.lastError = res.error;
+            const delayMs = Math.min(MAX_RETRY_MS, BASE_RETRY_MS * Math.pow(2, Math.min(item.attempts - 1, 5)));
+            item.nextRetryAt = Date.now() + delayMs;
+            this.state.lastError = res.error;
+            remaining.push(item);
+            blockedConversations.add(item.conversationId);
+            nextEarliestRetry = Math.min(nextEarliestRetry, item.nextRetryAt);
+
+            // An item-level HTTP 500 should preserve per-conversation FIFO without
+            // head-of-line blocking unrelated conversations behind it. Network
+            // outages / auth / rate-limit / gateway errors still pause the batch.
+            if (res.status === 500) {
+              continue;
+            }
+            for (let j = i + 1; j < this.state.queue.length; j += 1) {
+              remaining.push(this.state.queue[j]);
+            }
+            break;
+          }
+
+          this.state.queue = remaining;
+          this.saveState();
+          this.emitStatus();
+
+          if (remaining.length > 0 && Number.isFinite(nextEarliestRetry)) {
+            const waitMs = Math.max(500, nextEarliestRetry - Date.now());
+            this.scheduleRetry(waitMs);
+          }
+        } while (
+          !this.disposed &&
+          this.state.enabled &&
+          this.flushAgain &&
+          this.state.queue.some((it) => it.nextRetryAt <= Date.now())
+        );
+      } finally {
+        this.flushPromise = null;
+        this.flushAgain = false;
       }
-
-      this.state.queue = remaining;
-      this.saveState();
-      this.emitStatus();
-
-      if (remaining.length > 0 && Number.isFinite(nextEarliestRetry)) {
-        const waitMs = Math.max(500, nextEarliestRetry - Date.now());
-        this.scheduleRetry(waitMs);
-      }
-    } finally {
-      this.flushing = false;
-    }
-    return this.getStatus();
+      return this.getStatus();
+    })();
+    return this.flushPromise;
   }
 
   private scheduleRetry(delayMs: number): void {
