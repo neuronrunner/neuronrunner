@@ -91,6 +91,12 @@ class PullRequestInteractionsTests(TestCase):
             branch="feat/pr-ui",
         )
         with patch(
+            "sandbox.repository_views.requests.get",
+            return_value=_mock_resp({
+                "head": {"ref": "feat/pr-ui", "repo": {"full_name": "acme/app"}},
+                "base": {"ref": "main"},
+            }),
+        ), patch(
             "sandbox.repository_views.requests.put",
             return_value=_mock_resp({"merged": True, "sha": "deadbeef", "message": "Pull Request successfully merged"}),
         ) as mock_put, patch(
@@ -104,8 +110,6 @@ class PullRequestInteractionsTests(TestCase):
                     "merge_method": "squash",
                     "commit_title": "feat: PR UI (#42)",
                     "delete_branch": True,
-                    "head": "feat/pr-ui",
-                    "base": "main",
                 },
                 format="json",
             )
