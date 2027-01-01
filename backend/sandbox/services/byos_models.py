@@ -386,7 +386,7 @@ _OPENCODE_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._:
 
 _OPENCODE_WORDS = {
     "deepseek": "DeepSeek", "gpt": "GPT", "glm": "GLM", "qwen": "Qwen", "kimi": "Kimi", "grok": "Grok",
-    "minimax": "MiniMax", "llama": "Llama", "vl": "VL", "ai": "AI", "oss": "OSS", "moe": "MoE", "r1": "R1",
+    "minimax": "MiniMax", "mimo": "MiMo", "llama": "Llama", "vl": "VL", "ai": "AI", "oss": "OSS", "moe": "MoE", "r1": "R1",
 }
 
 
