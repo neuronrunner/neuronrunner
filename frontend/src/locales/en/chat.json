@@ -30,6 +30,13 @@
     "clearSearch": "Clear search",
     "noModelsFound": "No models found",
     "viewUsage": "View Usage",
+    "quota": {
+      "title": "Remaining Quota",
+      "allLimits": "Subscription Quota",
+      "loading": "Checking subscription quota...",
+      "resetsIn": "resets",
+      "refresh": "Refresh quota"
+    },
     "badgeNew": "New",
     "badgeNotice": "Notice",
     "listening": "Listening...",

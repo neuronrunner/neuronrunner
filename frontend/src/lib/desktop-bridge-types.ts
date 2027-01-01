@@ -269,6 +269,31 @@ export interface LocalAgentProviderStatus {
   installCommand?: string;
 }
 
+export interface HarnessQuotaBucket {
+  id: string;
+  label: string;
+  window?: string;
+  remainingPercent: number;
+  resetAt?: string | null;
+  description?: string;
+}
+
+export interface HarnessQuotaGroup {
+  name: string;
+  modelsHint?: string;
+  buckets: HarnessQuotaBucket[];
+}
+
+export interface HarnessQuotaSnapshot {
+  ok: boolean;
+  provider: "antigravity_sub" | "openai_sub" | "anthropic_sub" | "opencode_sub" | "neuron";
+  source?: string;
+  planLabel?: string | null;
+  groups: HarnessQuotaGroup[];
+  fetchedAt: string;
+  error?: string;
+}
+
 export interface LocalAgentCapabilities {
   bwrapAvailable: boolean;
   providers: LocalAgentProviderStatus[];
@@ -534,6 +559,11 @@ export interface DesktopBridgeAPI {
 
   localAgent: {
     getCapabilities: (target?: LocalAgentTarget | null) => Promise<LocalAgentCapabilities>;
+    getQuota?: (
+      provider: string,
+      target?: LocalAgentTarget | null,
+      options?: { forceRefresh?: boolean }
+    ) => Promise<HarnessQuotaSnapshot>;
     startRun: (input: StartLocalAgentRunInput) => Promise<StartLocalAgentRunResult>;
     cancelRun: (requestId: string) => Promise<{ ok: boolean; error?: string }>;
     listActiveRuns: () => Promise<Array<{ requestId: string; conversationId: string; viewers: number; provider: string; target: LocalAgentTarget }>>;

@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { openCodePresentation } from "@/lib/opencode-model";
 import CloudAgentSelector from "@/components/chat/cloud-agent-selector";
 import ContextUsageIndicator from "@/components/chat/context-usage-indicator";
+import HarnessQuotaFooter from "@/components/chat/harness-quota-footer";
 import ImageLightbox from "@/components/image-lightbox";
 import type { ImageData } from "@/stores/chat";
 import {
@@ -23,7 +24,6 @@ import {
     LuSearch,
     LuSquare,
     LuLoader as LuLoader2,
-    LuGauge,
     LuInfo,
 } from "react-icons/lu";
 import {
@@ -605,6 +605,21 @@ const PromptInput: React.FC<PromptInputProps> = ({
     const hasContent = Boolean(message.trim() || uploadedFiles.length > 0);
     const isSendDisabled = !hasContent || loading || disabled;
 
+    const inferredCurrentScope = useMemo(() => {
+        const normalizedCurrent = currentModel
+            ? (currentModel === "deepseek-v4.1-flash" ? "deepseek-v4.1-flash-1017" : currentModel)
+            : "";
+        const currentObj = (searchResults || []).find((m: any) => m.name === normalizedCurrent);
+        const p = currentObj?.provider_name;
+        if (p === "anthropic_sub" || normalizedCurrent.includes("-byos-claude-")) return "anthropic_sub";
+        if (p === "openai_sub" || normalizedCurrent.includes("-byos-gpt-") || normalizedCurrent.includes("-byos-codex-")) return "openai_sub";
+        if (p === "antigravity_sub" || normalizedCurrent.includes("-byos-antigravity-")) return "antigravity_sub";
+        if (p === "opencode_sub" || normalizedCurrent.includes("-byos-opencode-")) return "opencode_sub";
+        return "neuron";
+    }, [currentModel, searchResults]);
+
+    const activeProviderMatch = localProviderScope || inferredCurrentScope;
+
     const allAvailableModels = useMemo(() => {
         type AvailableModelItem = {
             name: string;
@@ -820,18 +835,6 @@ const PromptInput: React.FC<PromptInputProps> = ({
             add(rm);
         });
         const normalizedCurrent = currentModel ? normalizeModelName(currentModel) : "";
-        const currentObj = (searchResults || []).find((m: any) => m.name === normalizedCurrent);
-        const inferredCurrentScope = (() => {
-            const p = currentObj?.provider_name;
-            if (p === "anthropic_sub" || normalizedCurrent.includes("-byos-claude-")) return "anthropic_sub";
-            if (p === "openai_sub" || normalizedCurrent.includes("-byos-gpt-") || normalizedCurrent.includes("-byos-codex-")) return "openai_sub";
-            if (p === "antigravity_sub" || normalizedCurrent.includes("-byos-antigravity-")) return "antigravity_sub";
-            if (p === "opencode_sub" || normalizedCurrent.includes("-byos-opencode-")) return "opencode_sub";
-            return "neuron";
-        })();
-
-        // Filter models to only those belonging to the currently active Cloud / Local Agent.
-        const activeProviderMatch = localProviderScope || inferredCurrentScope;
 
         if (normalizedCurrent && (!localProviderScope || inferredCurrentScope === localProviderScope)) {
             add({
@@ -916,7 +919,7 @@ const PromptInput: React.FC<PromptInputProps> = ({
             (a, b) => Number(Boolean(b.isFreeTier)) - Number(Boolean(a.isFreeTier))
         );
         return grouped;
-    }, [currentModel, defaultReasoningEffort, localProviderScope, reasoningMode, reasoningTiers, recentModels, searchResults, showReasoningOptions]);
+    }, [activeProviderMatch, currentModel, defaultReasoningEffort, inferredCurrentScope, localProviderScope, reasoningMode, reasoningTiers, recentModels, searchResults, showReasoningOptions]);
 
     const findMatchingModelItem = useCallback(
         (targetName: string) => {
@@ -1460,16 +1463,16 @@ const PromptInput: React.FC<PromptInputProps> = ({
                                     <div className="shrink-0 pt-0.5">
                                         <DropdownMenuSeparator className="mx-1 my-1.5 h-px bg-border" />
 
-                                        <DropdownMenuItem
-                                            onClick={() => {
+                                        <HarnessQuotaFooter
+                                            provider={activeProviderMatch}
+                                            currentModel={currentModel}
+                                            currentModelDisplayName={currentModelDisplayName}
+                                            localTarget={activeLocalTarget}
+                                            open={modelDropdownOpen}
+                                            onOpenViewUsage={() => {
                                                 useWorkspacesStore.getState().setWorkspaceSettingsDialogOpen(true, "logs");
                                             }}
-                                            className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm text-muted-foreground hover:text-foreground hover:bg-accent/60 cursor-pointer transition-colors outline-none"
-                                        >
-                                            <LuGauge className="h-4 w-4 text-muted-foreground shrink-0" />
-                                            <span className="font-medium text-sm flex-1 text-foreground">{t("composer.viewUsage")}</span>
-                                            <LuChevronRight className="h-4 w-4 text-muted-foreground/70 shrink-0 ml-auto" />
-                                        </DropdownMenuItem>
+                                        />
                                     </div>
                                 </DropdownMenuContent>
                             </DropdownMenu>

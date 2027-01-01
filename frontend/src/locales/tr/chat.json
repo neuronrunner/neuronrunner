@@ -30,6 +30,13 @@
     "clearSearch": "Aramayı temizle",
     "noModelsFound": "Model bulunamadı",
     "viewUsage": "Kullanımı görüntüle",
+    "quota": {
+      "title": "Kalan Kota",
+      "allLimits": "Abonelik Kotası",
+      "loading": "Abonelik kotası kontrol ediliyor...",
+      "resetsIn": "yenilenir",
+      "refresh": "Kotayı yenile"
+    },
     "badgeNew": "Yeni",
     "badgeNotice": "Bilgi",
     "listening": "Dinleniyor...",

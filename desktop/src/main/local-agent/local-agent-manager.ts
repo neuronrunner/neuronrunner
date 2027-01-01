@@ -7,6 +7,7 @@ import path from "node:path";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import type {
   LocalContextUsage,
+  HarnessQuotaSnapshot,
   LocalAgentCapabilities,
   LocalAgentProvider,
   LocalAgentProviderStatus,
@@ -15,6 +16,7 @@ import type {
   StartLocalAgentRunInput,
   StartLocalAgentRunResult,
 } from "../../shared/bridge-types";
+import { fetchLocalHarnessQuota } from "./harness-quota";
 import {
   buildDockerPath,
   captureContainerAgentCredentials,
@@ -1825,6 +1827,14 @@ export class LocalAgentManager {
       providers,
       activeRunIds: Array.from(this.activeRuns.keys()),
     };
+  }
+
+  async getQuota(
+    provider: string,
+    target?: LocalAgentTarget | null,
+    options?: { forceRefresh?: boolean }
+  ): Promise<HarnessQuotaSnapshot> {
+    return fetchLocalHarnessQuota(provider, target, options);
   }
 
   listActiveRuns(): Array<{

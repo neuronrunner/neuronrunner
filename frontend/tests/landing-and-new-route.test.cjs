@@ -98,6 +98,7 @@ function loadTs(relPath) {
     if (id === "@/components/ui/toaster") return { Toaster: stubComponent("Toaster") };
     if (id === "@/components/ui/button") return { Button: (p) => React.createElement("button", p) };
     if (id === "@/components/neuron-logo") return { __esModule: true, default: stubComponent("NeuronLogo"), NeuronLogo: stubComponent("NeuronLogo") };
+    if (id === "@/components/github-stars") return { GitHubNavLink: stubComponent("GitHubNavLink"), GitHubStarLink: stubComponent("GitHubStarLink") };
     if (id === "@/components/language-switcher") return { LanguageSwitcher: stubComponent("LanguageSwitcher") };
     if (id === "@/components/conversation-title-input") return { __esModule: true, default: stubComponent("ConversationTitleInput") };
     if (id === "@/components/fading-text") return { __esModule: true, default: ({ text }) => React.createElement("span", null, text) };
