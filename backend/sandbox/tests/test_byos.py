@@ -1117,10 +1117,10 @@ class OpencodeBYOSTests(TestCase):
 
         models = _parse_opencode_models_output(
             'opencode/tidepool-alpha-free\nopencode/nemotron-3.5-super-vl-free\nopencode/flint-40b-free\n'
-            'opencode/deepseek-v4.1-flash-free\nopenai/gpt-5.5\n')
+            'opencode/deepseek-v4.1-flash-free\nopencode/mimo-v2.6-flash-free\nopenai/gpt-5.5\n')
         self.assertEqual([m['display_name'] for m in models],
-                         ['Tidepool Alpha', 'Nemotron 3.5 Super VL', 'Flint 40B', 'DeepSeek V4.1 Flash', 'GPT 5.5'])
-        self.assertEqual([m['is_free_tier'] for m in models], [True, True, True, True, False])
+                         ['Tidepool Alpha', 'Nemotron 3.5 Super VL', 'Flint 40B', 'DeepSeek V4.1 Flash', 'MiMo V2.6 Flash', 'GPT 5.5'])
+        self.assertEqual([m['is_free_tier'] for m in models], [True, True, True, True, True, False])
         slugs = [m['slug_suffix'] for m in models]
         self.assertEqual(len(set(slugs)), len(slugs))
         self.assertTrue(all(len(slug) <= 48 for slug in slugs))
