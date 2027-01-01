@@ -97,7 +97,7 @@ On a fresh Ubuntu/Debian server (2 GB RAM+, ports 80/443 open) this installs Doc
 curl -fsSL https://raw.githubusercontent.com/neuronrunner/neuronrunner/main/deploy/install.sh | sudo bash
 ```
 
-No domain? It uses a free `<ip>.sslip.io` name. See [Install on a VPS](docs/02-self-hosting/04-vps-install.md) for options, local models (Ollama/vLLM), backups and updates.
+No domain? It uses a free `<ip>.sslip.io` name. See [Install on a VPS](docs/08-self-hosting/02-vps-install.md) for options, local models (Ollama/vLLM), backups and updates.
 
 ---
 

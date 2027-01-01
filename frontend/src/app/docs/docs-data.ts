@@ -1,9 +1,15 @@
-// Builds the docs navigation and pages from the Markdown files in the
-// repository's `docs/` folder. See docs/README.md for the file conventions.
+// Builds the docs navigation, pages, and full-text search index from the
+// Markdown files in the repository's `docs/` folder. See docs/README.md.
 
 export interface DocHeading {
   id: string;
   title: string;
+}
+
+export interface DocSection {
+  headingId?: string;
+  headingTitle?: string;
+  text: string;
 }
 
 export interface DocPage {
@@ -11,11 +17,14 @@ export interface DocPage {
   title: string;
   description: string;
   badge?: string;
+  keywords: string[];
   body: string;
+  plainText: string;
+  sections: DocSection[];
   headings: DocHeading[];
   categoryId: string;
   categoryTitle: string;
-  /** Path of the Markdown file relative to `docs/`, e.g. `01-getting-started/02-quickstart.md`. */
+  /** Path of the Markdown file relative to `docs/`, e.g. `01-getting-started/01-introduction.md`. */
   sourcePath: string;
 }
 
@@ -30,6 +39,14 @@ export interface DocsIndex {
   categories: DocCategory[];
   pages: Record<string, DocPage>;
   ordered: DocPage[];
+}
+
+export interface DocSearchResult {
+  page: DocPage;
+  score: number;
+  matchedHeadingId?: string;
+  matchedHeadingTitle?: string;
+  snippet?: string;
 }
 
 interface CategoryMeta {
@@ -68,7 +85,7 @@ function unquote(value: string): string {
 
 /** Parses a minimal `key: value` front matter block. */
 export function parseFrontMatter(source: string): { data: Record<string, string>; body: string } {
-  const normalized = source.replace(/^﻿/, "").replace(/\r\n/g, "\n");
+  const normalized = source.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
   const match = normalized.match(/^---\n([\s\S]*?)\n---\n?/);
   if (!match) return { data: {}, body: normalized };
 
@@ -95,7 +112,8 @@ export function slugifyHeading(text: string): string {
     text
       .toLowerCase()
       .normalize("NFKD")
-      .replace(/[̀-ͯ]/g, "")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/ı/g, "i")
       .replace(/[^\p{L}\p{N}\s-]/gu, "")
       .trim()
       .replace(/\s+/g, "-")
@@ -112,6 +130,22 @@ export function createSlugger(): (text: string) => string {
     seen.set(base, count + 1);
     return count === 0 ? base : `${base}-${count}`;
   };
+}
+
+/** Strips Markdown syntax while keeping error strings, commands, and prose searchable. */
+export function markdownToPlainText(markdown: string): string {
+  return markdown
+    .replace(/```[^\n]*\n([\s\S]*?)```/g, " $1 ")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, " $1 ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, " $1 ")
+    .replace(/^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/gim, "")
+    .replace(/^>\s?/gm, "")
+    .replace(/^\|[\s:-]+\|$/gm, " ")
+    .replace(/\|/g, " ")
+    .replace(/^[#*-]+\s+/gm, "")
+    .replace(/[`*_~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /** Level-2 headings outside fenced code blocks, used for the table of contents. */
@@ -135,6 +169,50 @@ export function extractHeadings(body: string): DocHeading[] {
     if (heading[1].length === 2) headings.push({ id, title });
   }
   return headings;
+}
+
+/** Splits the document into heading-tagged plain-text sections for snippet search. */
+export function extractSections(body: string): DocSection[] {
+  const sections: DocSection[] = [];
+  const slug = createSlugger();
+  let fence: string | null = null;
+  let current: { headingId?: string; headingTitle?: string; lines: string[] } = { lines: [] };
+
+  const flush = () => {
+    const text = markdownToPlainText(current.lines.join("\n"));
+    if (text || current.headingTitle) {
+      sections.push({
+        headingId: current.headingId,
+        headingTitle: current.headingTitle,
+        text,
+      });
+    }
+  };
+
+  for (const line of body.split("\n")) {
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      if (!fence) fence = fenceMatch[1][0];
+      else if (fenceMatch[1][0] === fence) fence = null;
+      current.lines.push(line);
+      continue;
+    }
+    if (!fence) {
+      const heading = line.match(/^(#{1,6})\s+(.+)$/);
+      if (heading) {
+        const title = headingText(heading[2]);
+        const id = slug(title);
+        if (heading[1].length <= 3) {
+          flush();
+          current = { headingId: id, headingTitle: title, lines: [] };
+          continue;
+        }
+      }
+    }
+    current.lines.push(line);
+  }
+  flush();
+  return sections;
 }
 
 /** Picks the best entry for `language`: exact match, then base language, then English. */
@@ -164,6 +242,158 @@ export function slugFromDocLink(href: string): { slug: string; hash: string } | 
   const match = fileName.match(FILE_NAME);
   if (!match) return null;
   return { slug: match[1], hash: hash ? `#${hash}` : "" };
+}
+
+function normalizeForSearch(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ı/g, "i");
+}
+
+function buildSnippet(text: string, queryNorm: string, terms: string[]): string | undefined {
+  if (!text) return undefined;
+  const lower = normalizeForSearch(text);
+  let idx = lower.indexOf(queryNorm);
+  let matchLen = queryNorm.length;
+  if (idx === -1) {
+    for (const term of terms) {
+      const pos = lower.indexOf(term);
+      if (pos !== -1) {
+        idx = pos;
+        matchLen = term.length;
+        break;
+      }
+    }
+  }
+  if (idx === -1) return undefined;
+  const radius = 58;
+  const start = Math.max(0, idx - radius);
+  const end = Math.min(text.length, idx + matchLen + radius);
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < text.length ? "…" : "";
+  return `${prefix}${text.slice(start, end).trim()}${suffix}`;
+}
+
+/** Full-text search across titles, descriptions, keywords, headings, and body/error messages. */
+export function searchDocs(pages: DocPage[], rawQuery: string, limit = 20): DocSearchResult[] {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return [];
+
+  const queryNorm = normalizeForSearch(trimmed);
+  const terms = queryNorm.split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return [];
+
+  const results: DocSearchResult[] = [];
+
+  for (const page of pages) {
+    const titleNorm = normalizeForSearch(page.title);
+    const descNorm = normalizeForSearch(page.description);
+    const slugNorm = normalizeForSearch(page.slug);
+    const catNorm = normalizeForSearch(page.categoryTitle);
+    const keywordsNorm = normalizeForSearch(page.keywords.join(" "));
+    const bodyNorm = normalizeForSearch(page.plainText);
+    const combined = `${titleNorm} ${descNorm} ${slugNorm} ${catNorm} ${keywordsNorm} ${bodyNorm}`;
+
+    // Require every whitespace-separated term to appear somewhere in the page.
+    if (!terms.every((term) => combined.includes(term))) continue;
+
+    let score = 0;
+    if (titleNorm === queryNorm || slugNorm === queryNorm) score += 120;
+    else if (titleNorm.includes(queryNorm)) score += 80;
+    else if (terms.every((t) => titleNorm.includes(t))) score += 60;
+
+    if (keywordsNorm.includes(queryNorm)) score += 45;
+    if (descNorm.includes(queryNorm)) score += 35;
+    if (bodyNorm.includes(queryNorm)) score += 30;
+
+    for (const term of terms) {
+      if (titleNorm.includes(term)) score += 15;
+      if (keywordsNorm.includes(term)) score += 12;
+      if (descNorm.includes(term)) score += 8;
+      if (bodyNorm.includes(term)) score += 5;
+    }
+
+    let matchedHeadingId: string | undefined;
+    let matchedHeadingTitle: string | undefined;
+    let snippet: string | undefined;
+
+    // Prefer the most specific section matching the full query or the most terms.
+    let bestSectionScore = -1;
+    let bestHeadingBonus = 0;
+    for (const section of page.sections) {
+      const hNorm = normalizeForSearch(section.headingTitle ?? "");
+      const tNorm = normalizeForSearch(section.text);
+      let sScore = 0;
+      let hBonus = 0;
+      if (hNorm && hNorm.includes(queryNorm)) {
+        sScore += 50;
+        hBonus += 40;
+      }
+      if (tNorm.includes(queryNorm)) sScore += 40;
+      for (const term of terms) {
+        if (hNorm.includes(term)) {
+          sScore += 18;
+          hBonus += 15;
+        }
+        if (tNorm.includes(term)) sScore += 6;
+      }
+      if (sScore > bestSectionScore) {
+        bestSectionScore = sScore;
+        bestHeadingBonus = hBonus;
+        matchedHeadingId = section.headingId;
+        matchedHeadingTitle = section.headingTitle;
+        snippet = buildSnippet(section.text, queryNorm, terms);
+      }
+    }
+
+    if (bestHeadingBonus > 0) {
+      score += bestHeadingBonus;
+    }
+
+    if (!snippet && bodyNorm.includes(terms[0])) {
+      snippet = buildSnippet(page.plainText, queryNorm, terms);
+    }
+
+    results.push({
+      page,
+      score,
+      matchedHeadingId,
+      matchedHeadingTitle,
+      snippet,
+    });
+  }
+
+  return results
+    .sort((a, b) => b.score - a.score || a.page.title.localeCompare(b.page.title))
+    .slice(0, limit);
+}
+
+/** Suggests existing pages close to an invalid or mistyped docs slug. */
+export function suggestSimilarPages(pages: DocPage[], unknownSlug: string, limit = 4): DocPage[] {
+  const tokens = normalizeForSearch(unknownSlug)
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length >= 2);
+  if (tokens.length === 0) return pages.slice(0, limit);
+
+  const scored = pages
+    .map((page) => {
+      const haystack = normalizeForSearch(
+        `${page.slug} ${page.title} ${page.description} ${page.keywords.join(" ")}`
+      );
+      let score = 0;
+      for (const token of tokens) {
+        if (page.slug.includes(token)) score += 6;
+        if (haystack.includes(token)) score += 2;
+      }
+      return { page, score };
+    })
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  if (scored.length === 0) return pages.slice(0, limit);
+  return scored.slice(0, limit).map((entry) => entry.page);
 }
 
 export function buildDocsIndex(
@@ -220,12 +450,19 @@ export function buildDocsIndex(
       }
       const chosen = pickLanguage(variants, language)!;
       const { data, body } = parseFrontMatter(chosen.source);
+      const keywords = (data.keywords ?? "")
+        .split(",")
+        .map((k) => k.trim())
+        .filter(Boolean);
       const page: DocPage = {
         slug,
         title: data.title || headingText(body.match(/^#\s+(.+)$/m)?.[1] ?? slug),
         description: data.description ?? "",
         badge: data.badge || undefined,
+        keywords,
         body,
+        plainText: markdownToPlainText(body),
+        sections: extractSections(body),
         headings: extractHeadings(body),
         categoryId: category.id,
         categoryTitle: category.title,

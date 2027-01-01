@@ -12,14 +12,49 @@
   },
   "article": {
     "copyHeadingTitle": "Başlık bağlantısını kopyala",
-    "empty": "docs/ klasöründe dokümantasyon sayfası bulunamadı."
+    "empty": "docs/ klasöründe dokümantasyon sayfası bulunamadı.",
+    "zoomImage": "Görseli büyüt"
+  },
+  "overview": {
+    "localBadge": "$0/saat · Desktop",
+    "localTitle": "Bu bilgisayarda",
+    "localDesc": "Desktop’ı kur; Yerel Docker konteyneri veya yerel proje klasöründe ücretsiz çalış.",
+    "localCta": "Desktop kurulumu",
+    "cloudBadge": "İndirme gerekmez",
+    "cloudTitle": "Bulutta",
+    "cloudDesc": "Web’de oturum aç, saniyeler içinde Bulut VM başlat ve laptop kapalıyken bile çalıştır.",
+    "cloudCta": "Bulut VM’leri incele",
+    "sshBadge": "Kendi sunucun",
+    "sshTitle": "Kendi sunucumda",
+    "sshDesc": "Desktop Denetim Merkezi’nden Linux veya GPU sunucunu SSH ile bağla ve IDE’de aç.",
+    "sshCta": "SSH yapılandır",
+    "diagramCaption": "Makine seçici · Ajan sohbeti · Araç paneli",
+    "calloutMachine": "Makine seçici",
+    "calloutMachineDesc": "Yerel Docker, Yerel klasör, Bulut VM veya SSH seç ve canlı CPU/RAM izle.",
+    "calloutChat": "Ajan sohbeti",
+    "calloutChatDesc": "Claude Code, Codex, OpenCode veya Antigravity ile görev verip araç çağrılarını takip et.",
+    "calloutTools": "Araç paneli",
+    "calloutToolsDesc": "Git farklarını incele, dosya düzenle, Terminal çalıştır veya Önizleme / VNC aç.",
+    "firstTaskCta": "İlk görevini çalıştır",
+    "selfHostCta": "Self-host Neuron Runner"
+  },
+  "notFound": {
+    "seoTitle": "Sayfa bulunamadı — Neuron Runner Dokümanları",
+    "title": "Dokümantasyon sayfası bulunamadı",
+    "description": "İstenen dokümantasyon sayfası mevcut değil.",
+    "subtitle": "/docs/{{slug}} adresinde bir rehber bulunamadı. Sayfa taşınmış veya adres hatalı yazılmış olabilir.",
+    "goOverview": "Başlarken sayfasına git",
+    "searchDocs": "Dokümanlarda ara",
+    "suggested": "Önerilen sayfalar"
   },
   "feedback": {
     "title": "Bu dokümantasyon sayfası faydalı oldu mu?",
     "subtitle": "Geri bildirimleriniz geliştirici rehberlerimizi sürekli iyileştirmemize yardımcı olur.",
-    "thanks": "Geri bildiriminiz için teşekkürler!",
+    "thanks": "Geri bildirimin kaydedildi. Teşekkürler!",
     "yes": "Evet",
-    "needsWork": "Geliştirilmeli"
+    "needsWork": "Geliştirilmeli",
+    "notePlaceholder": "İsteğe bağlı: eksik, hatalı veya anlaşılmayan kısmı yaz...",
+    "reportIssue": "GitHub'da sorun bildir"
   },
   "pagination": {
     "prev": "Önceki Makale",
@@ -29,11 +64,13 @@
     "onThisPage": "Bu Sayfada",
     "linkCopied": "Bağlantı kopyalandı!",
     "copyPageLink": "Sayfa bağlantısını kopyala",
+    "copyMarkdown": "Markdown olarak kopyala",
+    "markdownCopied": "Markdown kopyalandı!",
     "askAi": "Bu konu hakkında AI'a sor",
     "startCoding": "Kodlamaya Başlayın",
     "editPage": "Bu sayfayı GitHub'da düzenle",
     "tryItTitle": "Çalışma alanında dene",
-    "tryItDesc": "Bir çalışma alanı aç ve ajandan bu adımları sandbox içinde çalıştırmasını iste."
+    "tryItDesc": "Bu rehberin bağlamı hazır dolu şekilde çalışma alanını aç."
   },
   "codeTabs": {
     "copySnippet": "Kod parçasını kopyala",
@@ -41,8 +78,9 @@
     "copy": "Kopyala"
   },
   "searchDialog": {
-    "placeholder": "Dokümanlar, API'ler, CLI, rehberler ara (Çıkmak için Esc)...",
+    "placeholder": "Doküman, komut veya hata mesajı ara (Çıkmak için Esc)...",
     "empty": "Eşleşen dokümantasyon makalesi bulunamadı.",
+    "clear": "Temizle",
     "jump": "Git",
     "navigate": "Gezin",
     "select": "Seç",
