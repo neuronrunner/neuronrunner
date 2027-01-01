@@ -1161,7 +1161,7 @@ class ChatService:
             return None
         content = parent.content
         original_title = self.conversation.title
-        if is_byos_model(getattr(self, "model_tag", None)) and self._auxiliary_llm_target() is None:
+        if is_byos_model(getattr(self, "model_tag", None)):
             # Defer the paid fallback until the guest has finished its first session.
             self._pending_harness_title = (content, original_title, on_title)
             return None
