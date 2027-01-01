@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { openCodePresentation } from "@/lib/opencode-model";
 import CloudAgentSelector from "@/components/chat/cloud-agent-selector";
 import ContextUsageIndicator from "@/components/chat/context-usage-indicator";
 import ImageLightbox from "@/components/image-lightbox";
@@ -899,6 +900,17 @@ const PromptInput: React.FC<PromptInputProps> = ({
             };
         }
 
+        // Normalize after merging recent and live records so stale flags cannot override the badge.
+        if (activeProviderMatch === "opencode_sub") {
+            for (const model of grouped) {
+                const presentation = openCodePresentation(model.name, model.displayName, model.isFreeTier);
+                model.displayName = presentation.displayName;
+                model.isFreeTier = presentation.isFreeTier;
+                model.providerName = "opencode_sub";
+                model.isByos = true;
+            }
+        }
+
         // Surface Free-tier models first
         grouped.sort(
             (a, b) => Number(Boolean(b.isFreeTier)) - Number(Boolean(a.isFreeTier))
@@ -1019,6 +1031,9 @@ const PromptInput: React.FC<PromptInputProps> = ({
             return allAvailableModels[0].displayName.replace(/\s*\(1017\)/g, "").replace(/\s*\(BYOS\)\s*$/i, "").trim();
         }
         if (normalized === "deepseek-v4.1-flash-1017") return "DeepSeek V4.1 Flash";
+        if (currentModel.includes("-byos-opencode-") || currentModel.startsWith("opencode/")) {
+            return openCodePresentation(currentModel, currentModel).displayName;
+        }
         return currentModel.includes("/") ? currentModel.split("/").pop() || currentModel : currentModel;
     }, [allAvailableModels, currentModel, findMatchingModelItem, localProviderScope]);
 
