@@ -302,7 +302,7 @@ export default function DocsClient() {
       {/* ------------------------------------------------------------ */}
       {/* Mobile Top Header Bar (Search + Section Menu)                */}
       {/* ------------------------------------------------------------ */}
-      <div className="sticky top-16 z-40 flex items-center justify-between gap-2 border-b border-border/60 bg-background/90 px-4 py-2.5 backdrop-blur-md lg:hidden">
+      <div className="sticky top-14 z-40 flex items-center justify-between gap-2 border-b border-border/60 bg-background/90 px-4 py-2.5 backdrop-blur-md lg:hidden">
         <button
           type="button"
           onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -327,7 +327,7 @@ export default function DocsClient() {
       {/* Mobile Drawer (Slide-over navigation)                        */}
       {/* ------------------------------------------------------------ */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 top-[108px] z-50 overflow-y-auto bg-background/95 p-5 backdrop-blur-md lg:hidden">
+        <div className="fixed inset-0 top-[100px] z-50 overflow-y-auto bg-background/95 p-5 backdrop-blur-md lg:hidden">
           <div className="space-y-5 pb-10">
             {docCategories.map((cat) => {
               const IconComp = categoryIcon(cat.icon);

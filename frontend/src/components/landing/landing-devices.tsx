@@ -24,7 +24,12 @@ import { DesktopWorkspace, BlackHole3DCanvas, VNC_START } from "./landing-3d-sho
 function Laptop({ children }: { children: ReactNode }) {
   return (
     <div className="nr-laptop">
-      <div className="nr-lid">{children}</div>
+      <div className="nr-laptop-stage">
+        <div className="nr-lid-assembly">
+          <div className="nr-lid">{children}</div>
+          <div className="nr-lid-top" />
+        </div>
+      </div>
       <div className="nr-deck" />
     </div>
   );
@@ -286,7 +291,7 @@ export function MobileHandoff() {
           aria-hidden="true"
           style={
             {
-              "--lid-angle": 5 - 85 * lid + "deg",
+              "--lid-angle": 4 - 94 * lid + "deg",
               "--laptop": returning || 1 - progress(time, CLOSE_START + 0.7, CLOSE_START + 1.55),
               "--lift": 90 * (1 - phone) + "px",
               "--turn": -26 * (1 - phone) + "deg",
