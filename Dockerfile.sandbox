@@ -8,142 +8,99 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    adwaita-icon-theme \
+    arc-theme \
     bash \
     build-essential \
     ca-certificates \
     curl \
     dbus-x11 \
-    fluxbox \
+    dconf-cli \
     fonts-dejavu-core \
+    fonts-liberation \
+    fonts-noto-core \
+    fonts-noto-mono \
     git \
+    gnupg \
     jq \
+    libglib2.0-bin \
+    librsvg2-common \
+    mousepad \
     nodejs \
     novnc \
     npm \
     openssh-client \
+    papirus-icon-theme \
+    plank \
     procps \
+    pulseaudio \
+    pulseaudio-utils \
     ripgrep \
+    scrot \
+    thunar \
     tigervnc-standalone-server \
     unzip \
     websockify \
     x11-utils \
     x11-xserver-utils \
-    x11vnc \
+    xclip \
+    xdg-utils \
     xdotool \
-    xterm \
-    xvfb \
-    && mkdir -p /tmp/.X11-unix \
+    xfce4-notifyd \
+    xfce4-panel \
+    xfce4-session \
+    xfce4-settings \
+    xfce4-terminal \
+    xfdesktop4 \
+    xfwm4 \
+    && if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
+         curl -fsSL -o /tmp/google-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
+         && apt-get install -y --no-install-recommends /tmp/google-chrome.deb \
+         && rm -f /tmp/google-chrome.deb \
+         && ln -sf /usr/bin/google-chrome-stable /usr/local/bin/chrome \
+         && ln -sf /usr/bin/google-chrome-stable /usr/local/bin/chromium \
+         && ln -sf /usr/bin/google-chrome-stable /usr/local/bin/chromium-browser; \
+       else \
+         apt-get install -y --no-install-recommends chromium \
+         && ln -sf "$(command -v chromium)" /usr/local/bin/chromium-browser \
+         && ln -sf "$(command -v chromium)" /usr/local/bin/google-chrome; \
+       fi \
+    && mkdir -p /tmp/.X11-unix /usr/share/backgrounds /usr/share/pixmaps \
     && chmod 1777 /tmp/.X11-unix \
     && rm -rf /var/lib/apt/lists/*
+
+# Pre-install all supported AI coding harnesses system-wide so containers are ready out of the box.
+ARG CLAUDE_CODE_VERSION=2.1.332
+ARG CODEX_CLI_VERSION=0.172.0
+ARG OPENCODE_CLI_VERSION=2.4.4
+RUN npm install -g --prefix /usr/local --no-audit --no-fund \
+        "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+        "@openai/codex@${CODEX_CLI_VERSION}" \
+        "@opencode/cli@${OPENCODE_CLI_VERSION}" \
+    && npm cache clean --force >/dev/null 2>&1 || true \
+    && (curl -fsSL https://antigravity.google/cli/install.sh | bash || true) \
+    && for candidate in /root/.local/bin/agy /root/.gemini/bin/agy /usr/local/bin/agy; do \
+         if [ -f "$candidate" ]; then \
+           if [ "$candidate" != "/usr/local/bin/agy" ]; then \
+             install -m 755 "$candidate" /usr/local/bin/agy && rm -f "$candidate"; \
+           else \
+             chmod 755 /usr/local/bin/agy; \
+           fi; \
+           break; \
+         fi; \
+       done
+
+COPY desktop/assets/neuronrunner-wallpaper.jpg /usr/share/backgrounds/neuronrunner.jpg
+COPY desktop/assets/sandbox-desktop.py /usr/local/bin/neuronrunner-desktop.py
+
+RUN chmod 755 /usr/local/bin/neuronrunner-desktop.py \
+    && chmod 644 /usr/share/backgrounds/neuronrunner.jpg \
+    && python3 /usr/local/bin/neuronrunner-desktop.py --prepare-system
 
 RUN cat <<'EOF' >/usr/local/bin/start-desktop.sh
 #!/bin/sh
 set -eu
-
-is_port_open() {
-  python3 - "$1" <<'PY' >/dev/null 2>&1
-import socket, sys
-s = socket.socket()
-s.settimeout(0.3)
-sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)
-PY
-}
-
-is_proc_running() {
-  if command -v pgrep >/dev/null 2>&1; then
-    pgrep -x "$1" >/dev/null 2>&1
-    return $?
-  fi
-  ps -eo comm= 2>/dev/null | grep -qx "$1"
-}
-
-run_bg() {
-  if command -v setsid >/dev/null 2>&1; then
-    setsid "$@" </dev/null &
-  else
-    nohup "$@" </dev/null &
-  fi
-}
-
-NOVNC_DIR=$(ls -d /usr/share/novnc /opt/novnc 2>/dev/null | head -n1 || true)
-if [ -z "$NOVNC_DIR" ]; then
-  echo "noVNC directory not found" >&2
-  exit 42
-fi
-
-mkdir -p /tmp/.X11-unix 2>/dev/null || true
-chmod 1777 /tmp/.X11-unix 2>/dev/null || true
-export DISPLAY=:1
-
-XVFB_ALIVE=0
-if is_proc_running Xvfb && [ -S /tmp/.X11-unix/X1 ]; then
-  if ! command -v xset >/dev/null 2>&1 || DISPLAY=:1 xset q >/dev/null 2>&1; then
-    XVFB_ALIVE=1
-  fi
-fi
-
-XVFB_RESTARTED=0
-if [ "$XVFB_ALIVE" -eq 0 ]; then
-  if command -v pkill >/dev/null 2>&1; then pkill -x Xvfb >/dev/null 2>&1 || true; fi
-  rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 2>/dev/null || true
-  run_bg Xvfb :1 -screen 0 1280x720x24 -ac -nolisten tcp >/tmp/xvfb.log 2>&1
-  XVFB_RESTARTED=1
-  i=0
-  while [ "$i" -lt 50 ]; do
-    if [ -S /tmp/.X11-unix/X1 ]; then
-      if ! command -v xset >/dev/null 2>&1 || DISPLAY=:1 xset q >/dev/null 2>&1; then
-        break
-      fi
-    fi
-    sleep 0.1
-    i=$((i + 1))
-  done
-fi
-
-if command -v xsetroot >/dev/null 2>&1; then
-  DISPLAY=:1 xsetroot -solid "#1e293b" -cursor_name left_ptr >/dev/null 2>&1 || true
-fi
-
-if command -v fluxbox >/dev/null 2>&1 && ! is_proc_running fluxbox; then
-  run_bg fluxbox >/tmp/fluxbox.log 2>&1
-  sleep 0.2
-fi
-
-if command -v xterm >/dev/null 2>&1 && ! is_proc_running xterm; then
-  run_bg xterm -geometry 100x28+80+60 -bg "#0f172a" -fg "#e2e8f0" -fa "DejaVu Sans Mono" -fs 11 -title "NeuronRunner Terminal" >/tmp/xterm.log 2>&1
-fi
-
-if [ "$XVFB_RESTARTED" -eq 1 ] && command -v pkill >/dev/null 2>&1; then
-  pkill -x x11vnc >/dev/null 2>&1 || true
-  sleep 0.1
-fi
-
-if ! is_port_open 5901; then
-  run_bg x11vnc -display :1 -nopw -forever -shared -noxdamage -noshm -xkb -rfbport 5901 -localhost >/tmp/x11vnc.log 2>&1
-  i=0
-  while [ "$i" -lt 40 ] && ! is_port_open 5901; do
-    sleep 0.1
-    i=$((i + 1))
-  done
-fi
-
-if ! is_port_open 5901; then
-  exit 1
-fi
-
-if ! is_port_open 6080; then
-  run_bg websockify --web="$NOVNC_DIR" 0.0.0.0:6080 127.0.0.1:5901 >/tmp/novnc.log 2>&1
-  i=0
-  while [ "$i" -lt 50 ] && ! is_port_open 6080; do
-    sleep 0.1
-    i=$((i + 1))
-  done
-fi
-
-if is_port_open 6080; then
-  exit 0
-fi
-exit 1
+exec python3 /usr/local/bin/neuronrunner-desktop.py --ensure
 EOF
 RUN chmod 755 /usr/local/bin/start-desktop.sh
 

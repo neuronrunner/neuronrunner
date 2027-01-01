@@ -144,7 +144,7 @@ test("ChatProjectSelector and Sidebar isolate Docker containers from Cloud and T
     /const isLocalComputerActive =\s*\n\s*activeLocalTarget\?\.kind === "local" \|\| activeLocalTarget\?\.kind === "folder";/,
   );
   assert.match(sidebarSource, /if \(isLocalDockerActive\) return \[\];/);
-  assert.match(sidebarSource, /Container workspace/);
+  assert.match(sidebarSource, /dockerProjects\.length > 0/);
 
   const chatStoreSource = fs.readFileSync(path.join(srcDir, "stores/chat.ts"), "utf8");
   assert.match(chatStoreSource, /activeLocalTarget && activeLocalTarget\.kind !== "docker"/);
@@ -225,4 +225,74 @@ test("normalizeLocalProjectPath supports relative names, POSIX/Windows absolute 
   assert.equal(normalizeLocalProjectPath("../escape", "/Users/kaan/Projects"), null);
   assert.equal(normalizeLocalProjectPath("/Users/kaan/.git"), null);
   assert.equal(normalizeLocalProjectPath("/"), null);
+});
+
+test("switching to a Docker container automatically selects OpenCode and syncs composer models", () => {
+  const filename = path.join(srcDir, "lib/request-stream.ts");
+  const compiled = ts.transpileModule(fs.readFileSync(filename, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  });
+  const loaded = new Module(filename, module);
+  loaded._compile(compiled.outputText, filename);
+  const {
+    setActiveLocalAgentTarget,
+    setActiveLocalAgentProvider,
+    getActiveLocalAgentProvider,
+  } = loaded.exports;
+
+  const store = new Map();
+  const dispatched = [];
+  const prevWindow = global.window;
+  const prevCustomEvent = global.CustomEvent;
+  global.CustomEvent = class CustomEvent {
+    constructor(type, init) {
+      this.type = type;
+      this.detail = init?.detail;
+    }
+  };
+  global.window = {
+    nrDesktop: { isDesktop: true },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    dispatchEvent: (ev) => dispatched.push(ev),
+  };
+
+  try {
+    // Simulate a previous Antigravity local provider before switching from Cloud VM -> Docker
+    setActiveLocalAgentProvider("antigravity");
+    assert.equal(getActiveLocalAgentProvider(), "antigravity");
+
+    setActiveLocalAgentTarget({ kind: "docker", containerName: "nr-local-box1", label: "Box 1" });
+    assert.equal(getActiveLocalAgentProvider(), "opencode");
+
+    // Explicitly switching to Claude inside the SAME container and updating workdir preserves Claude
+    setActiveLocalAgentProvider("claude");
+    setActiveLocalAgentTarget({ kind: "docker", containerName: "nr-local-box1", label: "Box 1", workdir: "/workspace/app" });
+    assert.equal(getActiveLocalAgentProvider(), "claude");
+
+    // Switching to a DIFFERENT Docker container resets back to OpenCode
+    setActiveLocalAgentTarget({ kind: "docker", containerName: "nr-local-box2", label: "Box 2" });
+    assert.equal(getActiveLocalAgentProvider(), "opencode");
+  } finally {
+    global.window = prevWindow;
+    global.CustomEvent = prevCustomEvent;
+  }
+
+  const selectorSource = fs.readFileSync(
+    path.join(srcDir, "components/chat/cloud-agent-selector.tsx"),
+    "utf8",
+  );
+  assert.match(selectorSource, /p\.id === "opencode" && p\.available && p\.authenticated/);
+  assert.match(selectorSource, /setActiveLocalAgentProvider\(expectedLocal\)/);
+  assert.match(selectorSource, /const matchingModel = findModelForByosProvider\(activeAgentId\)/);
+
+  const promptInputSource = fs.readFileSync(
+    path.join(srcDir, "components/prompt-input.tsx"),
+    "utf8",
+  );
+  assert.match(promptInputSource, /const activeProviderMatch = localProviderScope \|\| inferredCurrentScope;/);
+  assert.match(promptInputSource, /const showModelSelector = Boolean\(/);
 });

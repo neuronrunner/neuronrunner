@@ -12,7 +12,8 @@ import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import useSidebarStore from "./sidebar";
 import useSandboxProjectsStore from "./sandbox-projects";
-import { useChatBranchStore } from "@/stores/chat-branch";
+import { getWorktreeProjectKey, useChatBranchStore } from "@/stores/chat-branch";
+import { useRepositoryChanges } from "@/hooks/use-repository-status";
 import useWorkspaceTabsStore from "./workspace-tabs";
 import frontendExtension from "@cloud";
 import { DEFAULT_CHAT_MODEL, DEFAULT_PLATFORM_MODELS } from "@/lib/default-models";
@@ -30,6 +31,7 @@ import { toaster } from "@/components/ui/toaster";
 import { formatToolName } from "@/components/chat/tool-status";
 import {
   extractBrowserTriggerUrl,
+  extractWorktreeSyncEvent,
   getToolCallTriggerKey,
   isDesktopTriggerToolCall,
 } from "@/lib/agent-panel-triggers";
@@ -291,7 +293,7 @@ interface ChatState {
   undoSandboxChanges: (sandboxUuid: string, messageUuid?: string) => Promise<{ ok: boolean; error?: string }>;
   undoMessage: (messageUuid: string, conversationId?: string) => Promise<{ ok: boolean; error?: string }>;
 
-  fetchConversation: (id: string, options?: { silent?: boolean; completedController?: AbortController }) => Promise<void>;
+  fetchConversation: (id: string, options?: { silent?: boolean; completedController?: AbortController; finishedRequestId?: string }) => Promise<void>;
   sendMessage: (content: string, parentMessageId?: string, model?: string, conversationId?: string | null, files?: File[]) => Promise<string | null>;
   cancelGeneration: () => Promise<boolean>;
   stopStreaming: () => void;
@@ -749,7 +751,7 @@ const useChatStore = create<ChatState>()(
           }
         }
       },
-      fetchConversation: async (id: string, options?: { silent?: boolean; completedController?: AbortController }) => {
+      fetchConversation: async (id: string, options?: { silent?: boolean; completedController?: AbortController; finishedRequestId?: string }) => {
         conversationFetches.get(id)?.abort();
         const controller = new AbortController();
         conversationFetches.set(id, controller);
@@ -930,8 +932,13 @@ const useChatStore = create<ChatState>()(
 
           const latestMessage = messages[messages.length - 1];
           const activeRequest = data?.conversation?.active_request as ActiveRequestPayload | null;
+          const isAlreadyFinished = Boolean(
+            options?.finishedRequestId && activeRequest?.uuid === options.finishedRequestId
+          );
           const hasActiveRequest = Boolean(
-            activeRequest && (activeRequest.status === "pending" || activeRequest.status === "processing")
+            activeRequest &&
+              !isAlreadyFinished &&
+              (activeRequest.status === "pending" || activeRequest.status === "processing")
           );
           const activeModelType: "text" | "image" = activeRequest?.model_type === "image" ? "image" : "text";
           const activeParentId = activeRequest?.parent_uuid ?? latestMessage?.uuid ?? null;
@@ -1180,8 +1187,13 @@ const useChatStore = create<ChatState>()(
           })),
         };
 
-        // Upload attached files to sandbox VM at /workspace/.uploads/
-        if (!activeLocalTarget && actualHasFiles && actualFiles && activeProjectId) {
+        const selectedLocalProviderEarly = getActiveLocalAgentProvider();
+        const willRunViaLocalAgent = Boolean(
+          activeLocalTarget && desktopBridge?.localAgent && selectedLocalProviderEarly !== "neuron",
+        );
+
+        // Upload attached files to sandbox VM at /workspace/.uploads/ when running on Cloud backend
+        if (!willRunViaLocalAgent && actualHasFiles && actualFiles && activeProjectId) {
           const targetSandbox = activeProjectId;
           void Promise.all(
             actualFiles.map(async (file) => {
@@ -1440,6 +1452,46 @@ const useChatStore = create<ChatState>()(
                     tabsStore.openBrowserTab(browserUrl);
                   }
                 }
+
+                const wtEvent = extractWorktreeSyncEvent(tc);
+                if (wtEvent) {
+                  const wtKey = `worktree:${getToolCallTriggerKey(tc, i)}:${wtEvent.action}:${wtEvent.path || wtEvent.removedPath || "main"}`;
+                  if (!openedPanelTriggerKeys.has(wtKey)) {
+                    openedPanelTriggerKeys.add(wtKey);
+                    const targetKey =
+                      wtEvent.projectUuid ||
+                      getWorktreeProjectKey({
+                        localTarget: activeLocalTarget,
+                        projectUuid: activeProjectId,
+                      });
+                    if (targetKey) {
+                      const branchStore = useChatBranchStore.getState();
+                      if (wtEvent.action === "set" && wtEvent.path) {
+                        branchStore.setActiveWorktree(targetKey, {
+                          path: wtEvent.path,
+                          name: wtEvent.name || wtEvent.path.split("/").pop() || "worktree",
+                          branch: wtEvent.branch || wtEvent.name || "worktree",
+                          isMain: false,
+                        });
+                      } else if (wtEvent.action === "clear") {
+                        branchStore.setActiveWorktree(targetKey, null);
+                      } else if (
+                        wtEvent.action === "removed" &&
+                        branchStore.activeByProject[targetKey]?.path === wtEvent.removedPath
+                      ) {
+                        branchStore.setActiveWorktree(targetKey, null);
+                      }
+                      const wsUuidForGit = useSandboxProjectsStore.getState().workspaceSandbox?.uuid;
+                      const repoScope = activeLocalTarget ? "__local__" : (wsUuidForGit || activeProjectId || "");
+                      const rawWtPath = wtEvent.path || wtEvent.removedPath || "";
+                      const normalizedWtKeyPath =
+                        activeLocalTarget?.kind === "docker" && activeLocalTarget.containerName && rawWtPath && !rawWtPath.startsWith("docker://")
+                          ? `docker://${activeLocalTarget.containerName}${rawWtPath.startsWith("/") ? rawWtPath : `/${rawWtPath}`}`
+                          : rawWtPath;
+                      useRepositoryChanges.getState().changed(`${repoScope}:${normalizedWtKeyPath}`);
+                    }
+                  }
+                }
               }
             } catch {}
           };
@@ -1450,16 +1502,28 @@ const useChatStore = create<ChatState>()(
           let acceptedReqId: string;
           let acceptedUserMsgId: string | null = null;
 
-          if (activeLocalTarget && desktopBridge?.localAgent) {
+          const selectedLocalProvider = getActiveLocalAgentProvider();
+          if (activeLocalTarget && desktopBridge?.localAgent && selectedLocalProvider !== "neuron") {
             isLocalAgentRun = true;
+            const localWtKey = getWorktreeProjectKey({
+              localTarget: activeLocalTarget,
+              projectUuid: matchedLocalSandbox?.uuid || activeProjectId,
+            });
+            const localWt = localWtKey ? useChatBranchStore.getState().activeByProject[localWtKey] || null : null;
+            const effectiveLocalTarget =
+              localWt && !localWt.isMain
+                ? activeLocalTarget.kind === "docker"
+                  ? { ...activeLocalTarget, workdir: localWt.path }
+                  : { ...activeLocalTarget, folderPath: localWt.path }
+                : activeLocalTarget;
             const localStart = await desktopBridge.localAgent.startRun({
               conversationId: currentConversationId || undefined,
               parentMessageId: actualParentId,
               sandboxUuid: matchedLocalSandbox?.uuid,
               prompt: provisionalContent,
-              provider: getActiveLocalAgentProvider() || inferLocalAgentProviderFromModel(modelToUse),
+              provider: selectedLocalProvider || "auto",
               modelName: modelToUse,
-              target: activeLocalTarget,
+              target: effectiveLocalTarget,
             });
             if (!localStart?.ok || !localStart.requestId || !localStart.conversationId) {
               throw new Error(localStart?.error || i18n.t("chat:store.sendMessageFailed"));
@@ -1468,6 +1532,10 @@ const useChatStore = create<ChatState>()(
             acceptedReqId = localStart.requestId;
             acceptedUserMsgId = localStart.userMessageId || null;
           } else {
+            // When running Cloud BYOK ("neuron") while a Local/Docker target is active, don't bind a local-only project_uuid to the Cloud request
+            if (activeLocalTarget && matchedLocalSandbox?.runtime_kind === "local" && payload.project_uuid === matchedLocalSandbox.uuid) {
+              delete payload.project_uuid;
+            }
             payload.stateful = true;
             const reqHeaders: Record<string, string> = {
               "Content-Type": "application/json",
@@ -1644,8 +1712,37 @@ const useChatStore = create<ChatState>()(
             throw abortErr;
           }
 
-          await get().fetchConversation(acceptedConvId, { silent: true, completedController: streamController });
-          finishTurn();
+          if (isLocalAgentRun) {
+            const hasLocalAssistantResult = Boolean(
+              workingMessage.content?.trim() ||
+                workingMessage.thinking?.trim() ||
+                workingMessage.tool_calls?.length ||
+                workingMessage.phases?.length
+            );
+            finishTurn(
+              hasLocalAssistantResult
+                ? {
+                    ...workingMessage,
+                    uuid: streamResult.payload?.assistant_message_uuid || `local-${acceptedReqId}`,
+                    request_uuid: acceptedReqId,
+                    totalDurationMs: Date.now() - streamStartTime,
+                    phases: workingMessage.phases?.map((phase) => ({ ...phase, streaming: false })),
+                    model: modelToUse,
+                  }
+                : undefined
+            );
+            void get().fetchConversation(acceptedConvId, {
+              silent: true,
+              finishedRequestId: acceptedReqId,
+            });
+          } else {
+            await get().fetchConversation(acceptedConvId, {
+              silent: true,
+              completedController: streamController,
+              finishedRequestId: acceptedReqId,
+            });
+            finishTurn();
+          }
 
           if (returnedTitle) {
             useSidebarStore.getState().setConversationTitle(acceptedConvId, returnedTitle);

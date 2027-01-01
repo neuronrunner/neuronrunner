@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import {
+  AlertTriangle,
   Check,
   Cloud,
   CloudOff,
@@ -35,6 +37,7 @@ import {
   type DetectedIDE,
   type LocalAgentCapabilities,
   type LocalAgentTarget,
+  type LocalDockerContainer,
   type LocalRuntimeStatus,
   type PortForwardRule,
   type SSHConfigHostCandidate,
@@ -47,6 +50,13 @@ import { getActiveLocalAgentTarget, setActiveLocalAgentTarget } from "@/lib/requ
 import { useDesktopDockerSetup } from "@/hooks/use-desktop-docker-setup";
 import { toaster } from "@/components/ui/toaster";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 
 export type DesktopControlTab = "servers" | "local" | "ssh" | "ports";
@@ -64,6 +74,7 @@ export default function DesktopControlCenter({
   onClose,
   onStateUpdated,
 }: DesktopControlCenterProps) {
+  const { t } = useTranslation("workspace");
   const bridge = getDesktopBridge();
   const [tab, setTab] = useState<DesktopControlTab>(initialTab);
 
@@ -84,8 +95,12 @@ export default function DesktopControlCenter({
   const [newContainerFolder, setNewContainerFolder] = useState("");
   const [newContainerGpu, setNewContainerGpu] = useState(true);
   const [localContainerBusy, setLocalContainerBusy] = useState<string | null>(null);
+  const [containerToDelete, setContainerToDelete] = useState<LocalDockerContainer | null>(null);
+  const [containerDeleteConfirmText, setContainerDeleteConfirmText] = useState("");
+  const [isDeletingContainer, setIsDeletingContainer] = useState(false);
   const [renamingContainer, setRenamingContainer] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const localRefreshSeqRef = useRef(0);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus | null>(null);
   const [localAgentCaps, setLocalAgentCaps] = useState<LocalAgentCapabilities | null>(null);
   const [activeLocalRuns, setActiveLocalRuns] = useState<
@@ -123,8 +138,25 @@ export default function DesktopControlCenter({
     setTab(initialTab);
   }, [initialTab, open]);
 
+  const isContainerDeleteConfirmed = useMemo(() => {
+    if (!containerToDelete) return false;
+    const trimmed = containerDeleteConfirmText.trim();
+    return (
+      trimmed.toLowerCase() === "delete" ||
+      trimmed === containerToDelete.name ||
+      trimmed === containerToDelete.containerName
+    );
+  }, [containerDeleteConfirmText, containerToDelete]);
+
+  const applyManagedContainers = useCallback((containers?: LocalDockerContainer[]) => {
+    if (!Array.isArray(containers)) return;
+    localRefreshSeqRef.current += 1;
+    setLocalStatus((prev) => (prev ? { ...prev, managedContainers: containers } : prev));
+  }, []);
+
   const refreshAll = useCallback(async () => {
     if (!bridge) return;
+    const seq = ++localRefreshSeqRef.current;
     const [profileRes, localRes, sshRes, pubKeyRes, ideRes, pfRes, syncRes, capsRes, runsRes] = await Promise.all([
       bridge.profiles.list(),
       bridge.localRuntime.getStatus(),
@@ -138,7 +170,9 @@ export default function DesktopControlCenter({
     ]);
     setProfiles(profileRes.profiles);
     setActiveProfileId(profileRes.activeProfileId);
-    setLocalStatus(localRes);
+    if (seq === localRefreshSeqRef.current) {
+      setLocalStatus(localRes);
+    }
     setSshServers(sshRes);
     if (pubKeyRes.ok && pubKeyRes.publicKey) {
       setSshPublicKey(pubKeyRes.publicKey);
@@ -181,11 +215,11 @@ export default function DesktopControlCenter({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !containerToDelete) onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, containerToDelete]);
 
   if (!open || !bridge) return null;
 
@@ -241,6 +275,7 @@ export default function DesktopControlCenter({
   };
 
   const handleLocalAction = async (action: "start" | "stop" | "refresh") => {
+    const seq = ++localRefreshSeqRef.current;
     setLocalBusy(true);
     try {
       const status =
@@ -249,7 +284,9 @@ export default function DesktopControlCenter({
           : action === "stop"
             ? await bridge.localRuntime.stop()
             : await bridge.localRuntime.getStatus();
-      setLocalStatus(status);
+      if (seq === localRefreshSeqRef.current) {
+        setLocalStatus(status);
+      }
       onStateUpdated?.();
     } finally {
       setLocalBusy(false);
@@ -317,23 +354,67 @@ export default function DesktopControlCenter({
 
   const handleLocalContainerControl = async (
     containerName: string,
-    action: "start" | "stop" | "remove"
+    action: "start" | "stop"
   ) => {
     setLocalContainerBusy(containerName);
     try {
       const res =
         action === "start"
           ? await bridge.localRuntime.startContainer(containerName)
-          : action === "stop"
-            ? await bridge.localRuntime.stopContainer(containerName)
-            : await bridge.localRuntime.removeContainer(containerName);
+          : await bridge.localRuntime.stopContainer(containerName);
       if (!res.ok) {
         toaster.create({ title: res.error || "Docker container action failed", type: "error" });
         return;
       }
+      applyManagedContainers(res.containers);
+      const currentTarget = getActiveLocalAgentTarget();
+      if (
+        action === "stop" &&
+        currentTarget?.kind === "docker" &&
+        currentTarget.containerName === containerName
+      ) {
+        setActiveLocalAgentTarget(null);
+      }
       notifyLocalContainersChanged();
-      await handleLocalAction("refresh");
+      onStateUpdated?.();
     } finally {
+      setLocalContainerBusy(null);
+    }
+  };
+
+  const handleConfirmDeleteLocalContainer = async () => {
+    if (!containerToDelete || !isContainerDeleteConfirmed || isDeletingContainer) return;
+    const container = containerToDelete;
+    setIsDeletingContainer(true);
+    setLocalContainerBusy(container.containerName);
+    try {
+      const res = await bridge.localRuntime.removeContainer(container.containerName);
+      if (!res.ok) {
+        toaster.create({ title: res.error || "Docker container action failed", type: "error" });
+        return;
+      }
+      applyManagedContainers(res.containers);
+      const currentTarget = getActiveLocalAgentTarget();
+      if (
+        currentTarget?.kind === "docker" &&
+        currentTarget.containerName === container.containerName
+      ) {
+        setActiveLocalAgentTarget(null);
+      }
+      toaster.create({
+        title: t("vm.localDocker.removedTitle", { defaultValue: "Local container removed" }),
+        description: t("vm.localDocker.removedDesc", {
+          name: container.name,
+          defaultValue: `${container.name} has been permanently deleted.`,
+        }),
+        type: "info",
+      });
+      setContainerToDelete(null);
+      setContainerDeleteConfirmText("");
+      notifyLocalContainersChanged();
+      onStateUpdated?.();
+    } finally {
+      setIsDeletingContainer(false);
       setLocalContainerBusy(null);
     }
   };
@@ -1070,9 +1151,10 @@ export default function DesktopControlCenter({
                                   size="sm"
                                   variant="ghost"
                                   disabled={busy}
-                                  onClick={() =>
-                                    void handleLocalContainerControl(c.containerName, "remove")
-                                  }
+                                  onClick={() => {
+                                    setContainerDeleteConfirmText("");
+                                    setContainerToDelete(c);
+                                  }}
                                   className="h-7 px-2 text-destructive"
                                 >
                                   <Trash2 className="h-3 w-3" />
@@ -1619,6 +1701,116 @@ export default function DesktopControlCenter({
           </div>
         </div>
       </div>
+
+      {/* Delete Local Docker Container Confirmation Dialog */}
+      <Dialog
+        open={Boolean(containerToDelete)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !isDeletingContainer) {
+            setContainerToDelete(null);
+            setContainerDeleteConfirmText("");
+          }
+        }}
+      >
+        <DialogContent className="max-w-md rounded-2xl border border-border bg-card p-6 shadow-2xl">
+          <DialogHeader className="flex flex-col gap-1 text-left">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
+                <AlertTriangle className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <DialogTitle className="text-sm font-semibold text-foreground">
+                  {t("vm.localDocker.deleteDialogTitle", {
+                    name: containerToDelete?.name,
+                    defaultValue: `Delete ${containerToDelete?.name || ""}?`,
+                  })}
+                </DialogTitle>
+                <p className="truncate font-mono text-[11px] text-muted-foreground">
+                  {t("vm.localDocker.deleteDialogSubtitle", {
+                    containerName: containerToDelete?.containerName,
+                    defaultValue: `${containerToDelete?.containerName || ""} · Local Docker Container`,
+                  })}
+                </p>
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="space-y-3.5 py-1 text-xs">
+            <p className="leading-relaxed text-muted-foreground">
+              {t("vm.localDocker.deleteDialogWarning", {
+                defaultValue:
+                  "This action cannot be undone. Deleting this container will stop its running processes and permanently remove its container filesystem and any unpushed files inside /workspace (host-mounted folders remain untouched).",
+              })}
+            </p>
+
+            <div className="space-y-2 pt-0.5">
+              <label
+                htmlFor="control-center-docker-delete-confirmation"
+                className="block text-[11px] leading-relaxed text-muted-foreground"
+              >
+                <Trans
+                  i18nKey="vm.localDocker.confirmLabel"
+                  ns="workspace"
+                  values={{ name: containerToDelete?.name || "" }}
+                  defaults="To confirm, type <name>{{name}}</name> below:"
+                  components={{
+                    name: (
+                      <span className="font-mono font-semibold text-foreground select-all bg-muted px-1.5 py-0.5 rounded border border-border/70" />
+                    ),
+                  }}
+                />
+              </label>
+              <Input
+                id="control-center-docker-delete-confirmation"
+                value={containerDeleteConfirmText}
+                onChange={(e) => setContainerDeleteConfirmText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && isContainerDeleteConfirmed && !isDeletingContainer) {
+                    e.preventDefault();
+                    void handleConfirmDeleteLocalContainer();
+                  }
+                }}
+                placeholder={containerToDelete?.name}
+                className="h-9 font-mono text-xs border-border bg-background focus-visible:ring-destructive/30 focus-visible:border-destructive"
+                autoFocus
+                autoComplete="off"
+                spellCheck={false}
+                disabled={isDeletingContainer}
+              />
+            </div>
+          </div>
+
+          <DialogFooter className="mt-2 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end sm:gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setContainerToDelete(null);
+                setContainerDeleteConfirmText("");
+              }}
+              disabled={isDeletingContainer}
+              className="w-full sm:w-auto text-xs"
+            >
+              {t("common.cancel", { defaultValue: "Cancel" })}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              onClick={() => void handleConfirmDeleteLocalContainer()}
+              disabled={!isContainerDeleteConfirmed || isDeletingContainer}
+              loading={isDeletingContainer}
+              className="w-full sm:w-auto text-xs gap-1.5 font-medium"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {isDeletingContainer
+                ? t("vm.localDocker.deletingContainer", { defaultValue: "Deleting…" })
+                : t("vm.localDocker.deleteContainerButton", { defaultValue: "Delete Container" })}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

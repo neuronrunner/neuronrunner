@@ -146,6 +146,15 @@ const ChatWorkspace = () => {
     (Boolean(uuid) && createdFromNewUuid === uuid);
   const isLandingMode = isNewRoute && !isSendingFromNew;
 
+  // Hydrate contextual prompt prefill from `?prompt=...` links (e.g., from Docs).
+  useEffect(() => {
+    if (!isNewRoute || !location.search) return;
+    const prefill = new URLSearchParams(location.search).get("prompt");
+    if (prefill && prefill.trim()) {
+      setDraftPrompt(prefill);
+    }
+  }, [isNewRoute, location.search, setDraftPrompt]);
+
   // Let the workspace shell reserve its header as soon as the first message is sent,
   // not only after the route moves to /chat/<id> (that late switch shifted the content).
   const isSendingFromNewRoute = isNewRoute && isSendingFromNew;

@@ -52,11 +52,16 @@ export function normalizeToolCall(
       : typeof tc?.duration_ms === "number"
         ? tc.duration_ms
         : undefined;
+  const rawStatus = typeof tc?.status === "string" ? tc.status.toLowerCase() : "";
   const status = hasToolResult(tc?.result)
     ? toolResultStatus(tc.result)
-    : tc?.status === "error" || tc?.status === "done" || tc?.status === "calling"
-      ? tc.status
-      : defaultPendingStatus;
+    : rawStatus === "error" || rawStatus === "failed"
+      ? "error"
+      : rawStatus === "done" || rawStatus === "completed"
+        ? "done"
+        : rawStatus === "calling" || rawStatus === "running"
+          ? "calling"
+          : defaultPendingStatus;
 
   return {
     ...tc,

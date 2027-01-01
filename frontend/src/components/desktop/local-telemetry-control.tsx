@@ -5,7 +5,6 @@ import { useTranslation } from "react-i18next";
 import {
   LuBox,
   LuCpu,
-  LuHardDrive,
   LuLaptop,
   LuMemoryStick,
   LuRefreshCw,
@@ -107,12 +106,6 @@ function MiniSparkline({
       />
     </svg>
   );
-}
-
-function formatGb(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0";
-  const gb = bytes / 1024 ** 3;
-  return gb >= 10 ? gb.toFixed(1) : gb.toFixed(2);
 }
 
 function formatRamTotal(bytes: number): string {
@@ -238,19 +231,11 @@ export function LocalTelemetryControl({
     ? `${formatRamUsed(memUsedBytes)}/${formatRamTotal(memTotalBytes)} GB`
     : "…";
 
-  const diskTotalBytes = metrics?.diskTotalBytes ?? 0;
-  const diskUsedBytes = metrics?.diskUsedBytes ?? 0;
-  const diskPct =
-    metrics && diskTotalBytes > 0
-      ? Math.min(100, Math.max(0, metrics.diskPercent))
-      : null;
-
   const cpuValues = history.length > 0 ? history.map((s) => s.cpu) : cpuPct !== null ? [cpuPct] : [];
   const memValues = history.length > 0 ? history.map((s) => s.mem) : memPct !== null ? [memPct] : [];
 
   const cpuTone = cpuPct !== null ? getToneClasses(cpuPct, 85, 95) : null;
   const memTone = memPct !== null ? getToneClasses(memPct, 80, 90) : null;
-  const diskTone = diskPct !== null ? getToneClasses(diskPct, 80, 90) : null;
 
   const activeFolderName = target.folderPath
     ? target.folderPath.split(/[\\/]/).filter(Boolean).pop()
@@ -263,11 +248,7 @@ export function LocalTelemetryControl({
     : target.containerName || "/workspace";
 
   const tooltip = metrics
-    ? `${titleLabel} · CPU ${cpuPct!.toFixed(0)}% · RAM ${ramUsageLabel}${
-        diskPct !== null
-          ? ` · Disk ${formatGb(diskUsedBytes)}/${formatGb(diskTotalBytes)} GB (${Math.round(diskPct)}%)`
-          : ""
-      }`
+    ? `${titleLabel} · CPU ${cpuPct!.toFixed(0)}% · RAM ${ramUsageLabel}`
     : isLocalHost
       ? target.folderPath
         ? `This Computer · ${target.folderPath}`
@@ -325,17 +306,6 @@ export function LocalTelemetryControl({
               {metrics ? ramUsageLabel : metricsErr ? "—" : "…"}
             </span>
           </span>
-          {diskPct !== null && (
-            <>
-              <span className="hidden xl:inline text-border/80 text-[10px]">·</span>
-              <span className="hidden xl:inline-flex items-center gap-1 font-mono text-[11px] tabular-nums">
-                <span className="text-[10px] font-sans text-muted-foreground/80">Disk</span>
-                <span className={cn("font-semibold", diskTone?.text || "text-foreground/90")}>
-                  {Math.round(diskPct)}%
-                </span>
-              </span>
-            </>
-          )}
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -447,37 +417,6 @@ export function LocalTelemetryControl({
                   ? `${Math.round(memPct)}% · ${memFreeGb.toFixed(1)} GB free`
                   : "—"}
               </div>
-            </div>
-          </div>
-
-          {/* Disk bar */}
-          <div className="rounded-lg border border-border/50 bg-muted/15 px-2.5 py-2 space-y-1.5">
-            <div className="flex items-center justify-between text-[10.5px]">
-              <span className="inline-flex items-center gap-1 text-muted-foreground font-medium">
-                <LuHardDrive className="h-3 w-3" />
-                Disk
-              </span>
-              <span
-                className={cn(
-                  "font-mono tabular-nums",
-                  diskTone?.text || "text-muted-foreground",
-                )}
-              >
-                {diskPct !== null
-                  ? `${formatGb(diskUsedBytes)} / ${formatGb(diskTotalBytes)} GB (${Math.round(diskPct)}%)`
-                  : metricsErr
-                    ? "—"
-                    : "…"}
-              </span>
-            </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted/80">
-              <div
-                className={cn(
-                  "h-full rounded-full transition-all duration-300",
-                  diskTone?.bar || "bg-indigo-400",
-                )}
-                style={{ width: `${diskPct !== null ? Math.max(diskPct, 2) : 0}%` }}
-              />
             </div>
           </div>
 

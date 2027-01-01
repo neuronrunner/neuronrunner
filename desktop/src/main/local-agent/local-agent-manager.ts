@@ -12,7 +12,13 @@ import type {
   StartLocalAgentRunInput,
   StartLocalAgentRunResult,
 } from "../../shared/bridge-types";
-import { isManagedContainerName, validateWorkspaceMountPath } from "../local-runtime/docker-runtime";
+import {
+  buildDockerPath,
+  captureContainerAgentCredentials,
+  injectHostCredentialsIntoContainer,
+  isManagedContainerName,
+  validateWorkspaceMountPath,
+} from "../local-runtime/docker-runtime";
 import type { CloudSyncManager } from "../sync/sync-outbox";
 
 export interface LocalAgentProcessLike {
@@ -150,6 +156,32 @@ function hasNonEmptyFile(filePath: string): boolean {
   }
 }
 
+function inspectClaudeCredentialsFile(filePath: string): "valid" | "expired" | "missing" {
+  if (!hasNonEmptyFile(filePath)) return "missing";
+  try {
+    const raw = fs.readFileSync(filePath, "utf8").trim();
+    if (!raw) return "missing";
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed && typeof parsed === "object" && parsed.claudeAiOauth && typeof parsed.claudeAiOauth === "object") {
+      const oauth = parsed.claudeAiOauth as Record<string, unknown>;
+      if (oauth.loginEnded) return "expired";
+      const accessToken = typeof oauth.accessToken === "string" ? oauth.accessToken.trim() : "";
+      const refreshToken = typeof oauth.refreshToken === "string" ? oauth.refreshToken.trim() : "";
+      if (!accessToken && !refreshToken) return "expired";
+      const nowMs = Date.now();
+      const expiresAt = typeof oauth.expiresAt === "number" ? oauth.expiresAt : 0;
+      const refreshExpiresAt = typeof oauth.refreshTokenExpiresAt === "number" ? oauth.refreshTokenExpiresAt : 0;
+      const accessExpired = !accessToken || (expiresAt > 0 && expiresAt <= nowMs);
+      const refreshValid = Boolean(refreshToken) && !(refreshExpiresAt > 0 && refreshExpiresAt <= nowMs);
+      if (accessExpired && !refreshValid) return "expired";
+      return "valid";
+    }
+    return "valid";
+  } catch {
+    return "valid";
+  }
+}
+
 export function isLocalProviderAuthenticated(
   providerId: Exclude<LocalAgentProvider, "auto">,
   available: boolean,
@@ -162,11 +194,12 @@ export function isLocalProviderAuthenticated(
       if (env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN) {
         return true;
       }
-      if (
-        hasNonEmptyFile(path.join(homeDir, ".claude", ".credentials.json")) ||
-        hasNonEmptyFile(path.join(homeDir, ".claude", "credentials.json"))
-      ) {
-        return true;
+      const primaryState = inspectClaudeCredentialsFile(path.join(homeDir, ".claude", ".credentials.json"));
+      if (primaryState === "valid") return true;
+      const fallbackState = inspectClaudeCredentialsFile(path.join(homeDir, ".claude", "credentials.json"));
+      if (fallbackState === "valid") return true;
+      if (primaryState === "expired" || fallbackState === "expired") {
+        return false;
       }
       // macOS Claude Code stores OAuth tokens in Keychain and records oauthAccount in ~/.claude.json
       const claudeJsonPath = path.join(homeDir, ".claude.json");
@@ -189,6 +222,7 @@ export function isLocalProviderAuthenticated(
     case "antigravity": {
       if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY) return true;
       return (
+        hasNonEmptyFile(path.join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified")) ||
         hasNonEmptyFile(path.join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token")) ||
         hasNonEmptyFile(path.join(homeDir, ".config", "antigravity", "credential-user-scope")) ||
         hasNonEmptyFile(path.join(homeDir, ".gemini", "oauth_creds.json"))
@@ -210,7 +244,7 @@ export function buildLocalLoginCommand(providerId: Exclude<LocalAgentProvider, "
     case "codex":
       return `${pathExport}; (command -v codex >/dev/null 2>&1 || npm install -g @openai/codex) && codex login --device-auth`;
     case "antigravity":
-      return `${pathExport}; (command -v agy >/dev/null 2>&1 || curl -fsSL https://antigravity.google/cli/install.sh | bash) && agy -p "Say OK" --output-format text`;
+      return `${pathExport}; (command -v agy >/dev/null 2>&1 || curl -fsSL https://antigravity.google/cli/install.sh | bash) && (agy login || agy -p "Say OK" --output-format text)`;
     case "opencode":
       return `${pathExport}; (command -v opencode >/dev/null 2>&1 || npm install -g @opencode/cli) && opencode auth login --standalone`;
   }
@@ -252,13 +286,21 @@ export function parseDockerCapabilitiesOutput(
   return result;
 }
 
+const PROVIDER_CREDENTIAL_ENV_VARS: Record<Exclude<LocalAgentProvider, "auto">, readonly string[]> = {
+  claude: ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
+  codex: ["OPENAI_API_KEY"],
+  antigravity: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+  opencode: [],
+};
+
 const DOCKER_CAPABILITIES_PROBE_SCRIPT = [
   'export PATH="$HOME/.opencode/bin:$HOME/.gemini/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"',
-  'has_file() { [ -f "$1" ] && [ -s "$1" ]; }',
-  'c_avail=0; c_auth=0; if command -v claude >/dev/null 2>&1; then c_avail=1; if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || [ -n "$ANTHROPIC_API_KEY" ] || [ -n "$ANTHROPIC_AUTH_TOKEN" ] || has_file "$HOME/.claude/.credentials.json" || has_file "$HOME/.claude/credentials.json" || has_file "/root/.claude/.credentials.json"; then c_auth=1; fi; fi; echo "claude:$c_avail:$c_auth"',
+  'has_file() { [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ]; }',
+  'has_valid_claude_cred() { has_file "$1" || return 1; if command -v python3 >/dev/null 2>&1; then python3 - "$1" <<"PY"\nimport json, sys, time\ntry:\n  d = json.load(open(sys.argv[1]))\nexcept Exception:\n  sys.exit(0)\noa = d.get("claudeAiOauth") if isinstance(d, dict) else None\nif not isinstance(oa, dict):\n  sys.exit(0)\nif oa.get("loginEnded"):\n  sys.exit(1)\nat = (oa.get("accessToken") or "").strip() if isinstance(oa.get("accessToken"), str) else ""\nrt = (oa.get("refreshToken") or "").strip() if isinstance(oa.get("refreshToken"), str) else ""\nif not at and not rt:\n  sys.exit(1)\nnow_ms = int(time.time() * 1000)\nexp = oa.get("expiresAt") if isinstance(oa.get("expiresAt"), (int, float)) else 0\nrexp = oa.get("refreshTokenExpiresAt") if isinstance(oa.get("refreshTokenExpiresAt"), (int, float)) else 0\naccess_expired = (not at) or (exp > 0 and exp <= now_ms)\nrefresh_valid = bool(rt) and not (rexp > 0 and rexp <= now_ms)\nsys.exit(1 if (access_expired and not refresh_valid) else 0)\nPY\n  return $?; fi; return 0; }',
+  'c_avail=0; c_auth=0; if command -v claude >/dev/null 2>&1; then c_avail=1; if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || [ -n "$ANTHROPIC_API_KEY" ] || [ -n "$ANTHROPIC_AUTH_TOKEN" ] || has_valid_claude_cred "$HOME/.claude/.credentials.json" || has_valid_claude_cred "$HOME/.claude/credentials.json" || has_valid_claude_cred "/root/.claude/.credentials.json"; then c_auth=1; fi; fi; echo "claude:$c_avail:$c_auth"',
   'x_avail=0; x_auth=0; if command -v codex >/dev/null 2>&1; then x_avail=1; if [ -n "$OPENAI_API_KEY" ] || has_file "$HOME/.codex/auth.json" || has_file "/root/.codex/auth.json"; then x_auth=1; fi; fi; echo "codex:$x_avail:$x_auth"',
   'o_avail=0; if command -v opencode >/dev/null 2>&1; then o_avail=1; fi; echo "opencode:$o_avail:$o_avail"',
-  'a_avail=0; a_auth=0; if command -v agy >/dev/null 2>&1; then a_avail=1; if [ -n "$GEMINI_API_KEY" ] || [ -n "$GOOGLE_API_KEY" ] || has_file "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" || has_file "$HOME/.config/antigravity/credential-user-scope" || has_file "$HOME/.gemini/oauth_creds.json" || has_file "/root/.gemini/antigravity-cli/antigravity-oauth-token" || has_file "/root/.config/antigravity/credential-user-scope" || has_file "/root/.gemini/oauth_creds.json"; then a_auth=1; fi; fi; echo "antigravity:$a_avail:$a_auth"',
+  'a_avail=0; a_auth=0; if command -v agy >/dev/null 2>&1; then a_avail=1; if [ -n "$GEMINI_API_KEY" ] || [ -n "$GOOGLE_API_KEY" ] || has_file "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified" || has_file "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" || has_file "$HOME/.gemini/oauth_creds.json" || has_file "/root/.gemini/antigravity-cli/antigravity-oauth-token-unified" || has_file "/root/.gemini/antigravity-cli/antigravity-oauth-token" || has_file "/root/.gemini/oauth_creds.json"; then a_auth=1; fi; fi; echo "antigravity:$a_avail:$a_auth"',
 ].join("\n");
 
 function inspectDockerContainerCapabilities(
@@ -269,16 +311,31 @@ function inspectDockerContainerCapabilities(
       resolve(new Map());
       return;
     }
+    // Never forward host API keys into capability probes; combine host env presence on the host side below.
+    const execArgs = ["exec", containerName, "sh", "-c", DOCKER_CAPABILITIES_PROBE_SCRIPT];
     execFile(
       "docker",
-      ["exec", containerName, "sh", "-lc", DOCKER_CAPABILITIES_PROBE_SCRIPT],
-      { timeout: 5000, encoding: "utf8" },
+      execArgs,
+      {
+        timeout: 5000,
+        encoding: "utf8",
+        env: { ...process.env, PATH: buildDockerPath(process.env.PATH || "") },
+      },
       (err, stdout) => {
         if (err) {
           resolve(new Map());
           return;
         }
-        resolve(parseDockerCapabilitiesOutput(stdout || ""));
+        const parsed = parseDockerCapabilitiesOutput(stdout || "");
+        for (const [provider, envVars] of Object.entries(PROVIDER_CREDENTIAL_ENV_VARS) as Array<
+          [Exclude<LocalAgentProvider, "auto">, readonly string[]]
+        >) {
+          const entry = parsed.get(provider);
+          if (entry && entry.available && !entry.authenticated && envVars.some((k) => Boolean(process.env[k]))) {
+            entry.authenticated = true;
+          }
+        }
+        resolve(parsed);
       }
     );
   });
@@ -309,8 +366,179 @@ function defaultSpawn(
 }
 
 export const LOCAL_MCP_BRIDGE_SCRIPT = `"use strict";
+const crypto = require("node:crypto");
 const fs = require("node:fs");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 const PROTOCOL_VERSION = "2024-11-05";
+
+const LOCAL_WORKTREE_TOOLS = [
+  {
+    name: "worktree_list",
+    description: "List the repository's main checkout and all linked Git worktrees (path, branch, dirty_count).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "worktree_create",
+    description: "Create a managed isolated Git worktree for this repository on a new or existing branch and switch UI panels to it. Prefer this over raw git worktree add.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        branch: { type: "string", description: "Git branch name for the worktree." },
+        base_branch: { type: "string", description: "Optional base branch to branch from." },
+        name: { type: "string", description: "Optional short folder slug." },
+        create_branch: { type: "boolean", description: "Create the branch if missing (default true)." },
+        switch: { type: "boolean", description: "Switch active UI checkout to the new worktree (default true)." },
+      },
+      required: ["branch"],
+    },
+  },
+  {
+    name: "worktree_switch",
+    description: "Switch the active UI checkout to an existing worktree path, or '' for main.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        worktree_path: { type: "string", description: "Worktree path from worktree_list, or '' for main." },
+      },
+      required: ["worktree_path"],
+    },
+  },
+  {
+    name: "worktree_remove",
+    description: "Remove a linked Git worktree (cannot remove main).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        worktree_path: { type: "string", description: "Exact path of the linked worktree to remove." },
+        force: { type: "boolean", description: "Force removal even if dirty (default false)." },
+      },
+      required: ["worktree_path"],
+    },
+  },
+];
+
+function gitRun(cwd, args) {
+  return execFileSync("git", ["-c", "core.quotepath=false", ...args], {
+    cwd,
+    encoding: "utf8",
+    timeout: 30000,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function listLocalWorktrees(cwd) {
+  const top = gitRun(cwd, ["rev-parse", "--show-toplevel"]).trim();
+  try { gitRun(top, ["worktree", "prune"]); } catch {}
+  const raw = gitRun(top, ["worktree", "list", "--porcelain"]);
+  const entries = [];
+  let cur = {};
+  const flush = () => {
+    if (cur.worktree) {
+      const wtPath = path.resolve(cur.worktree);
+      const ref = cur.branch || "";
+      const branch = ref ? ref.replace(/^refs\\/heads\\//, "") : "Detached HEAD";
+      let dirty = 0;
+      try {
+        dirty = gitRun(wtPath, ["status", "--porcelain=v1", "--untracked-files=all"]).split(/\\r?\\n/).filter((l) => l.trim()).length;
+      } catch {}
+      entries.push({
+        path: wtPath.replace(/\\\\/g, "/"),
+        name: path.basename(wtPath) || branch,
+        branch,
+        head: String(cur.HEAD || "").slice(0, 7),
+        is_main: entries.length === 0,
+        dirty_count: dirty,
+      });
+    }
+    cur = {};
+  };
+  for (const line of raw.split(/\\r?\\n/)) {
+    if (!line.trim()) { flush(); continue; }
+    const idx = line.indexOf(" ");
+    if (idx === -1) cur[line.trim()] = true;
+    else cur[line.slice(0, idx)] = line.slice(idx + 1).trim();
+  }
+  flush();
+  return { mainPath: entries[0] ? entries[0].path : top.replace(/\\\\/g, "/"), worktrees: entries };
+}
+
+function handleLocalWorktreeTool(name, args) {
+  try {
+    const cwd = process.cwd();
+    if (name === "worktree_list") {
+      const listed = listLocalWorktrees(cwd);
+      return { status: "ok", repository_path: listed.mainPath, worktrees: listed.worktrees };
+    }
+    if (name === "worktree_create") {
+      const branch = String(args.branch || "").trim();
+      if (!branch || branch.startsWith("-") || branch.includes("..") || /[\\x00-\\x1f\\x7f\\s~^:?*[\\]\\\\]/.test(branch)) return { error: "Invalid branch name." };
+      const base = String(args.base_branch || "").trim();
+      if (base && (base.startsWith("-") || base.includes("..") || /[\\x00-\\x1f\\x7f\\s~^:?*[\\]\\\\]/.test(base))) return { error: "Invalid base_branch." };
+      const createNew = args.create_branch !== false;
+      const listed = listLocalWorktrees(cwd);
+      const mainAbs = path.resolve(listed.mainPath);
+      const slug = (String(args.name || branch).trim().replace(/\\//g, "-").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "").toLowerCase().slice(0, 60)) || "worktree";
+      const hash8 = crypto.createHash("sha1").update(listed.mainPath).digest("hex").slice(0, 8);
+      const ns = (path.basename(mainAbs).replace(/[^A-Za-z0-9._-]+/g, "-").toLowerCase().slice(0, 40) || "repo") + "-" + hash8;
+      const baseDir = path.join(path.dirname(mainAbs), ".neuronrunner-worktrees", ns);
+      let target = path.join(baseDir, slug);
+      let suffix = 2;
+      while (!args.name && fs.existsSync(target) && suffix < 100) target = path.join(baseDir, slug + "-" + suffix++);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      const locals = new Set(gitRun(mainAbs, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]).split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean));
+      const remotes = new Set(gitRun(mainAbs, ["for-each-ref", "--format=%(refname:short)", "refs/remotes"]).split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean));
+      let cmd;
+      if (locals.has(branch)) {
+        cmd = ["worktree", "add", target, branch];
+      } else if (!createNew && remotes.has("origin/" + branch)) {
+        cmd = ["worktree", "add", "--track", "-b", branch, target, "origin/" + branch];
+      } else if (!createNew) {
+        return { error: "Branch not found. Set create_branch=true to create a new branch." };
+      } else {
+        cmd = base ? ["worktree", "add", "-b", branch, target, base] : ["worktree", "add", "-b", branch, target];
+      }
+      gitRun(mainAbs, cmd);
+      const after = listLocalWorktrees(mainAbs);
+      const norm = target.replace(/\\\\/g, "/");
+      const created = after.worktrees.find((w) => w.path === norm);
+      return {
+        status: "ok",
+        switched: args.switch !== false,
+        worktree_path: norm,
+        worktree_name: (created && created.name) || slug,
+        branch: (created && created.branch) || branch,
+        active_worktree_path: args.switch !== false ? norm : "",
+        worktrees: after.worktrees,
+      };
+    }
+    if (name === "worktree_switch") {
+      const wtPath = String(args.worktree_path || "").trim().replace(/\\/+$/, "");
+      const listed = listLocalWorktrees(cwd);
+      if (!wtPath || wtPath === listed.mainPath) {
+        return { status: "ok", worktree_path: "", worktree_name: "", branch: (listed.worktrees[0] && listed.worktrees[0].branch) || "", is_main: true, active_worktree_path: "" };
+      }
+      const match = listed.worktrees.find((w) => w.path.replace(/\\/+$/, "") === wtPath);
+      if (!match) return { error: "Worktree not found for this repository." };
+      return { status: "ok", worktree_path: match.path, worktree_name: match.name, branch: match.branch, is_main: match.is_main, active_worktree_path: match.is_main ? "" : match.path };
+    }
+    if (name === "worktree_remove") {
+      const wtPath = String(args.worktree_path || "").trim().replace(/\\/+$/, "");
+      const listed = listLocalWorktrees(cwd);
+      const match = listed.worktrees.find((w) => w.path.replace(/\\/+$/, "") === wtPath);
+      if (!match) return { error: "Worktree not found for this repository." };
+      if (match.is_main) return { error: "Cannot remove main checkout." };
+      const cmd = args.force ? ["worktree", "remove", "--force", match.path] : ["worktree", "remove", match.path];
+      gitRun(path.resolve(listed.mainPath), cmd);
+      const after = listLocalWorktrees(path.resolve(listed.mainPath));
+      return { status: "ok", removed_worktree_path: match.path, active_worktree_path: "", worktrees: after.worktrees };
+    }
+  } catch (err) {
+    return { error: (err && err.stderr ? String(err.stderr).trim() : "") || (err && err.message ? err.message : String(err)) };
+  }
+  return null;
+}
 
 function loadConfig() {
   let url = (process.env.NR_MCP_BRIDGE_URL || "").trim();
@@ -382,14 +610,21 @@ async function handle(msg) {
   if (method === "ping") return { jsonrpc: "2.0", id, result: {} };
   if (method === "tools/list") {
     const data = await bridgeCall({ action: "list" });
-    const tools = (data && Array.isArray(data.tools)) ? data.tools : [];
+    const remoteTools = (data && Array.isArray(data.tools)) ? data.tools : [];
+    const seen = new Set(remoteTools.map((t) => t && t.name));
+    const tools = [...remoteTools, ...LOCAL_WORKTREE_TOOLS.filter((t) => !seen.has(t.name))];
     return { jsonrpc: "2.0", id, result: { tools } };
   }
   if (method === "tools/call") {
     const name = String(params.name || "").trim();
     const args = (params.arguments && typeof params.arguments === "object") ? params.arguments : {};
-    const data = await bridgeCall({ action: "call", name, arguments: args });
-    const result = (data && Object.prototype.hasOwnProperty.call(data, "result")) ? data.result : data;
+    let result;
+    if (name === "worktree_list" || name === "worktree_create" || name === "worktree_switch" || name === "worktree_remove") {
+      result = handleLocalWorktreeTool(name, args);
+    } else {
+      const data = await bridgeCall({ action: "call", name, arguments: args });
+      result = (data && Object.prototype.hasOwnProperty.call(data, "result")) ? data.result : data;
+    }
     const isError = Boolean(result && typeof result === "object" && result.error);
     return {
       jsonrpc: "2.0",
@@ -465,13 +700,178 @@ process.stdin.resume();
 
 export const DOCKER_MCP_BRIDGE_SCRIPT = `#!/usr/bin/env python3
 """Stdio MCP server bridging NeuronRunner tools into a Local Docker container."""
+import hashlib
 import json
 import os
+import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
 
 PROTOCOL_VERSION = "2024-11-05"
+
+DOCKER_WORKTREE_TOOLS = [
+    {
+        "name": "worktree_list",
+        "description": "List the repository's main checkout and all linked Git worktrees inside this container.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "worktree_create",
+        "description": "Create a managed isolated Git worktree under /workspace/.worktrees for this project and switch UI panels to it. Prefer this over raw git worktree add.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "branch": {"type": "string", "description": "Git branch name for the worktree."},
+                "base_branch": {"type": "string", "description": "Optional base branch."},
+                "name": {"type": "string", "description": "Optional short folder slug."},
+                "create_branch": {"type": "boolean", "description": "Create the branch if missing (default true)."},
+                "switch": {"type": "boolean", "description": "Switch UI panels to the new worktree (default true)."},
+            },
+            "required": ["branch"],
+        },
+    },
+    {
+        "name": "worktree_switch",
+        "description": "Switch the active UI checkout to an existing worktree path, or '' for main.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"worktree_path": {"type": "string"}},
+            "required": ["worktree_path"],
+        },
+    },
+    {
+        "name": "worktree_remove",
+        "description": "Remove a linked Git worktree (cannot remove main).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"worktree_path": {"type": "string"}, "force": {"type": "boolean"}},
+            "required": ["worktree_path"],
+        },
+    },
+]
+
+def _git(cwd, *args):
+    res = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=cwd, capture_output=True, text=True, timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    if res.returncode != 0:
+        raise RuntimeError((res.stderr or res.stdout or "git command failed").strip())
+    return res.stdout
+
+def _list_docker_worktrees(cwd):
+    top = _git(cwd, "rev-parse", "--show-toplevel").strip()
+    try:
+        _git(top, "worktree", "prune")
+    except Exception:
+        pass
+    raw = _git(top, "worktree", "list", "--porcelain")
+    entries = []
+    cur = {}
+    def flush():
+        nonlocal cur
+        if cur.get("worktree"):
+            wt = cur["worktree"]
+            ref = cur.get("branch") or ""
+            branch = ref.removeprefix("refs/heads/") if ref else "Detached HEAD"
+            dirty = 0
+            try:
+                dirty = sum(1 for ln in _git(wt, "status", "--porcelain=v1", "--untracked-files=all").splitlines() if ln.strip())
+            except Exception:
+                pass
+            entries.append({
+                "path": wt,
+                "name": os.path.basename(wt) or branch,
+                "branch": branch,
+                "head": str(cur.get("HEAD") or "")[:7],
+                "is_main": len(entries) == 0,
+                "dirty_count": dirty,
+            })
+        cur = {}
+    for ln in raw.splitlines():
+        if not ln.strip():
+            flush()
+            continue
+        k, sep, v = ln.partition(" ")
+        cur[k] = v.strip() if sep else True
+    flush()
+    return (entries[0]["path"] if entries else top), entries
+
+def _handle_docker_worktree_tool(name, args):
+    try:
+        cwd = os.getcwd()
+        if name == "worktree_list":
+            main_path, wts = _list_docker_worktrees(cwd)
+            return {"status": "ok", "repository_path": main_path, "worktrees": wts}
+        if name == "worktree_create":
+            branch = str(args.get("branch") or "").strip()
+            if not branch or branch.startswith("-") or ".." in branch or re.search(r"[\\x00-\\x1f\\x7f\\s~^:?*[\\]\\\\]", branch):
+                return {"error": "Invalid branch name."}
+            base = str(args.get("base_branch") or "").strip()
+            if base and (base.startswith("-") or ".." in base or re.search(r"[\\x00-\\x1f\\x7f\\s~^:?*[\\]\\\\]", base)):
+                return {"error": "Invalid base_branch."}
+            create_new = args.get("create_branch", True) is not False
+            main_path, wts = _list_docker_worktrees(cwd)
+            slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(args.get("name") or branch).strip().replace("/", "-")).strip(".-").lower()[:60] or "worktree"
+            h8 = hashlib.sha1(main_path.encode()).hexdigest()[:8]
+            ns = (re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(main_path)).strip(".-").lower()[:40] or "repo") + "-" + h8
+            target = f"/workspace/.worktrees/{ns}/{slug}"
+            existing = {w["path"] for w in wts}
+            if not args.get("name"):
+                i = 2
+                while (target in existing or os.path.exists(target)) and i < 100:
+                    target = f"/workspace/.worktrees/{ns}/{slug}-{i}"
+                    i += 1
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            locals_set = {ln.strip() for ln in _git(main_path, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines() if ln.strip()}
+            remotes_set = {ln.strip() for ln in _git(main_path, "for-each-ref", "--format=%(refname:short)", "refs/remotes").splitlines() if ln.strip()}
+            if branch in locals_set:
+                _git(main_path, "worktree", "add", target, branch)
+            elif not create_new and f"origin/{branch}" in remotes_set:
+                _git(main_path, "worktree", "add", "--track", "-b", branch, target, f"origin/{branch}")
+            elif not create_new:
+                return {"error": "Branch not found. Set create_branch=true to create a new branch."}
+            elif base:
+                _git(main_path, "worktree", "add", "-b", branch, target, base)
+            else:
+                _git(main_path, "worktree", "add", "-b", branch, target)
+            _, after = _list_docker_worktrees(main_path)
+            created = next((w for w in after if w["path"] == target), None)
+            switched = args.get("switch", True) is not False
+            return {
+                "status": "ok",
+                "switched": switched,
+                "worktree_path": target,
+                "worktree_name": (created or {}).get("name") or slug,
+                "branch": (created or {}).get("branch") or branch,
+                "active_worktree_path": target if switched else "",
+                "worktrees": after,
+            }
+        if name == "worktree_switch":
+            wt_path = str(args.get("worktree_path") or "").strip().rstrip("/")
+            main_path, wts = _list_docker_worktrees(cwd)
+            if not wt_path or wt_path == main_path:
+                return {"status": "ok", "worktree_path": "", "worktree_name": "", "branch": (wts[0]["branch"] if wts else ""), "is_main": True, "active_worktree_path": ""}
+            match = next((w for w in wts if w["path"].rstrip("/") == wt_path), None)
+            if not match:
+                return {"error": "Worktree not found for this repository."}
+            return {"status": "ok", "worktree_path": match["path"], "worktree_name": match["name"], "branch": match["branch"], "is_main": match["is_main"], "active_worktree_path": "" if match["is_main"] else match["path"]}
+        if name == "worktree_remove":
+            wt_path = str(args.get("worktree_path") or "").strip().rstrip("/")
+            main_path, wts = _list_docker_worktrees(cwd)
+            match = next((w for w in wts if w["path"].rstrip("/") == wt_path), None)
+            if not match:
+                return {"error": "Worktree not found for this repository."}
+            if match["is_main"]:
+                return {"error": "Cannot remove main checkout."}
+            if args.get("force"):
+                _git(main_path, "worktree", "remove", "--force", match["path"])
+            else:
+                _git(main_path, "worktree", "remove", match["path"])
+            _, after = _list_docker_worktrees(main_path)
+            return {"status": "ok", "removed_worktree_path": match["path"], "active_worktree_path": "", "worktrees": after}
+    except Exception as exc:
+        return {"error": str(exc)}
+    return None
 
 def _load_config():
     url = (os.environ.get("NR_MCP_BRIDGE_URL") or "").strip()
@@ -563,13 +963,18 @@ def _handle(msg):
         return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
     if method == "tools/list":
         data = _bridge_call({"action": "list"})
-        tools = data.get("tools") if isinstance(data, dict) else []
-        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": tools or []}}
+        remote_tools = data.get("tools") if isinstance(data, dict) and isinstance(data.get("tools"), list) else []
+        seen = {t.get("name") for t in remote_tools if isinstance(t, dict)}
+        tools = [*remote_tools, *[t for t in DOCKER_WORKTREE_TOOLS if t["name"] not in seen]]
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": tools}}
     if method == "tools/call":
         name = str(params.get("name") or "").strip()
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-        data = _bridge_call({"action": "call", "name": name, "arguments": arguments})
-        result = data.get("result") if isinstance(data, dict) and "result" in data else data
+        if name in ("worktree_list", "worktree_create", "worktree_switch", "worktree_remove"):
+            result = _handle_docker_worktree_tool(name, arguments)
+        else:
+            data = _bridge_call({"action": "call", "name": name, "arguments": arguments})
+            result = data.get("result") if isinstance(data, dict) and "result" in data else data
         is_error = bool(isinstance(result, dict) and result.get("error"))
         return {
             "jsonrpc": "2.0",
@@ -811,11 +1216,27 @@ export function parseCliStreamLine(line: string, provider: string): ParsedCliLin
   return { contentDelta: `${line}\n` };
 }
 
+const SAFE_CLI_MODEL_ID_RE = /^[A-Za-z0-9._-]+$/;
+
+export function normalizeAntigravityModelId(modelName?: string): string | undefined {
+  let raw = String(modelName || "").trim();
+  if (!raw) return undefined;
+  const byosIdx = raw.toLowerCase().indexOf("-byos-antigravity-");
+  if (byosIdx >= 0) {
+    raw = raw.slice(byosIdx + "-byos-antigravity-".length);
+  }
+  raw = raw.replace(/^antigravity_sub[:/]/i, "").replace(/^google\//i, "").trim();
+  if (!raw || !SAFE_CLI_MODEL_ID_RE.test(raw)) return undefined;
+  return raw;
+}
+
 export function buildProviderCliArgs(
   provider: Exclude<LocalAgentProvider, "auto">,
   prompt: string,
   resumeSessionId?: string,
-  mcpOptions?: PreparedMcpConfig | null
+  mcpOptions?: PreparedMcpConfig | null,
+  modelName?: string,
+  options?: { sandboxed?: boolean }
 ): { command: string; args: string[] } {
   switch (provider) {
     case "claude": {
@@ -853,7 +1274,17 @@ export function buildProviderCliArgs(
       return { command: "opencode", args };
     }
     case "antigravity": {
-      const args = ["-p", prompt];
+      const args = ["-p", prompt, "--output-format", "stream-json"];
+      if (options?.sandboxed) {
+        args.push("--dangerously-skip-permissions");
+      }
+      const agyModel = normalizeAntigravityModelId(modelName);
+      if (agyModel) {
+        args.push("--model", agyModel);
+      }
+      if (resumeSessionId) {
+        args.push("--conversation", resumeSessionId);
+      }
       return { command: "agy", args };
     }
   }
@@ -1010,6 +1441,7 @@ export class LocalAgentManager {
           clearTimeout(timer);
           done(code === 0);
         });
+        proc.stdin.on("error", () => {});
         proc.stdin.write(content, "utf8");
         proc.stdin.end();
       } catch {
@@ -1048,13 +1480,18 @@ export class LocalAgentManager {
     }
   }
 
-  private registerAntigravityMcpHost(runnerCommand: string, scriptPath: string, electronAsNode: boolean): Promise<void> {
+  private registerAntigravityMcpHost(
+    runnerCommand: string,
+    scriptPath: string,
+    tokenConfigPath: string,
+    electronAsNode: boolean
+  ): Promise<void> {
     return new Promise((resolve) => {
       const args = ["mcp", "add"];
       if (electronAsNode) {
         args.push("--env", "ELECTRON_RUN_AS_NODE=1");
       }
-      args.push("neuronrunner", runnerCommand, scriptPath);
+      args.push("neuronrunner", "--", runnerCommand, scriptPath, "--config", tokenConfigPath);
       execFile(
         "agy",
         args,
@@ -1106,7 +1543,7 @@ export class LocalAgentManager {
       } else if (provider === "opencode") {
         this.upsertOpenCodeMcpHost(runnerCommand, scriptPath, electronAsNode);
       } else if (provider === "antigravity") {
-        await this.registerAntigravityMcpHost(runnerCommand, scriptPath, electronAsNode);
+        await this.registerAntigravityMcpHost(runnerCommand, scriptPath, tokenConfigPath, electronAsNode);
       }
 
       return {
@@ -1194,7 +1631,7 @@ export class LocalAgentManager {
     } else if (provider === "antigravity") {
       const agyCmd = [
         'export PATH="$HOME/.gemini/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"',
-        `command -v agy >/dev/null 2>&1 && agy mcp add neuronrunner python3 ${shellSingleQuote(scriptPath)}`,
+        `command -v agy >/dev/null 2>&1 && agy mcp add neuronrunner -- python3 ${shellSingleQuote(scriptPath)} --config ${shellSingleQuote(tokenConfigPath)}`,
       ].join("; ");
       await new Promise<void>((resolve) => {
         execFile(
@@ -1241,10 +1678,40 @@ export class LocalAgentManager {
     }
   }
 
+  private dockerCredSyncInFlight = new Map<string, Promise<void>>();
+
   async getCapabilities(target?: LocalAgentTarget | null): Promise<LocalAgentCapabilities> {
     if (target?.kind === "docker" && target.containerName && isManagedContainerName(target.containerName)) {
       const containerName = target.containerName;
+      // Serialize credential injection per container so overlapping polls cannot race.
+      let inFlight = this.dockerCredSyncInFlight.get(containerName);
+      if (!inFlight) {
+        inFlight = injectHostCredentialsIntoContainer(containerName)
+          .then(() => {})
+          .catch(() => {})
+          .finally(() => {
+            if (this.dockerCredSyncInFlight.get(containerName) === inFlight) {
+              this.dockerCredSyncInFlight.delete(containerName);
+            }
+          });
+        this.dockerCredSyncInFlight.set(containerName, inFlight);
+      }
+      await inFlight;
       const probed = await inspectDockerContainerCapabilities(containerName);
+      // Persist any container-local CLI logins into the local-only cache (~/.neuronrunner/docker-credentials)
+      // so future Docker containers inherit them automatically without re-signing in.
+      const hasAnyAuthed = Array.from(probed.entries()).some(
+        ([id, st]) => id !== "opencode" && Boolean(st?.available && st?.authenticated)
+      );
+      if (hasAnyAuthed && !this.dockerCredSyncInFlight.has(`capture:${containerName}`)) {
+        const capPromise = captureContainerAgentCredentials(containerName)
+          .then(() => {})
+          .catch(() => {})
+          .finally(() => {
+            this.dockerCredSyncInFlight.delete(`capture:${containerName}`);
+          });
+        this.dockerCredSyncInFlight.set(`capture:${containerName}`, capPromise);
+      }
       const providers: LocalAgentProviderStatus[] = PROVIDER_DEFS.map((p) => {
         const st = probed.get(p.id);
         const available = Boolean(st?.available);
@@ -1380,9 +1847,12 @@ export class LocalAgentManager {
     if (input.provider && input.provider !== "auto") {
       chosen = input.provider;
     } else {
-      const firstAuthed = caps.providers.find((p) => p.available && p.authenticated);
-      const firstAvail = caps.providers.find((p) => p.available);
-      chosen = firstAuthed ? firstAuthed.id : firstAvail ? firstAvail.id : "claude";
+      const opencodeReady = caps.providers.find((p) => p.id === "opencode" && p.available && p.authenticated);
+      const firstAuthed = opencodeReady ?? caps.providers.find((p) => p.available && p.authenticated);
+      const firstAvail =
+        caps.providers.find((p) => p.id === "opencode" && p.available) ??
+        caps.providers.find((p) => p.available);
+      chosen = firstAuthed ? firstAuthed.id : firstAvail ? firstAvail.id : "opencode";
     }
     const providerMeta = PROVIDER_DEFS.find((p) => p.id === chosen) ?? PROVIDER_DEFS[0];
     const providerStatus = caps.providers.find((p) => p.id === chosen);
@@ -1390,6 +1860,18 @@ export class LocalAgentManager {
       return {
         ok: false,
         error: `${providerMeta.name} (${providerMeta.command}) is not installed on this computer. Open the Local Agent menu to install and sign in.`,
+      };
+    }
+    if (target.kind === "docker" && providerStatus && !providerStatus.available && caps.providers.some((p) => p.available)) {
+      return {
+        ok: false,
+        error: `${providerMeta.name} (${providerMeta.command}) is not installed inside this Docker container. Open Connect Agent to install it.`,
+      };
+    }
+    if (target.kind === "docker" && providerStatus && providerStatus.available && !providerStatus.authenticated) {
+      return {
+        ok: false,
+        error: `${providerMeta.name} is not signed in inside this Docker container. Open Connect Agent to sign in, or switch to an authenticated agent.`,
       };
     }
 
@@ -1453,13 +1935,25 @@ export class LocalAgentManager {
     if (mcpConfig && !input.resumeSessionId && startRes?.mcpInstructions) {
       promptSections.push(startRes.mcpInstructions);
     }
+    if (target.kind === "docker" && !input.resumeSessionId) {
+      promptSections.push(
+        "Docker sandbox desktop environment (DISPLAY=:1): Google Chrome (`google-chrome`) is pre-installed along with XFCE desktop apps. " +
+          "Whenever the user asks to open Chrome or a GUI app on the desktop, launch it with:\n" +
+          "start-desktop.sh && DISPLAY=:1 google-chrome --no-sandbox --test-type --disable-dev-shm-usage --password-store=basic --no-first-run --no-default-browser-check [URL] >/dev/null 2>&1 &\n" +
+          "Launching Google Chrome on DISPLAY=:1 automatically opens the live Desktop panel on the right side of the user's UI."
+      );
+    }
     if (startRes?.savedContext) {
       promptSections.push(startRes.savedContext);
     }
     promptSections.push(prompt);
     const effectivePrompt = promptSections.join("\n\n");
 
-    const cli = buildProviderCliArgs(chosen, effectivePrompt, input.resumeSessionId, mcpConfig);
+    const isSandboxedTarget =
+      target.kind === "docker" || (target.useBwrap === true && caps.bwrapAvailable && Boolean(target.folderPath));
+    const cli = buildProviderCliArgs(chosen, effectivePrompt, input.resumeSessionId, mcpConfig, input.modelName, {
+      sandboxed: isSandboxedTarget,
+    });
 
     let spawnCmd = cli.command;
     let spawnArgs = cli.args;
@@ -1471,6 +1965,11 @@ export class LocalAgentManager {
         // exposing bearer tokens in /proc/<pid>/cmdline or `ps aux`.
         dockerArgs.push("-e", "NR_MCP_BRIDGE_URL");
         dockerArgs.push("-e", "NR_MCP_BRIDGE_TOKEN");
+      }
+      for (const envVar of PROVIDER_CREDENTIAL_ENV_VARS[chosen] || []) {
+        if (childEnv[envVar]) {
+          dockerArgs.push("-e", envVar);
+        }
       }
       dockerArgs.push(target.containerName!, cli.command, ...cli.args);
       spawnCmd = "docker";
@@ -1615,6 +2114,22 @@ export class LocalAgentManager {
           run.toolCalls.push(parsed.toolCall);
         }
         deltaPayload.tool_calls = [...run.toolCalls];
+        // The renderer's `applyRequestStreamDelta` only merges text/thinking/tool_outputs;
+        // tool call additions & status updates are applied via `snapshot` (`mergeRequestUpdateMessage`).
+        run.dirtyForLiveRelay = true;
+        this.emitLocal(run, "snapshot", {
+          request: {
+            uuid: run.requestId,
+            conversation_uuid: run.conversationId,
+            status: "processing",
+            partial_content: run.content,
+            partial_thinking: run.thinking,
+            tool_calls: [...run.toolCalls],
+            phases: [...run.phases],
+            local: true,
+            runtime_name: run.runtimeName,
+          },
+        });
       }
 
       if (Object.keys(deltaPayload).length > 0) {
@@ -1733,32 +2248,8 @@ export class LocalAgentManager {
         }
       : undefined;
 
-    this.emitLocal(
-      run,
-      "terminal",
-      {
-        status,
-        error_message: errorMessage || null,
-        request: {
-          uuid: run.requestId,
-          conversation_uuid: run.conversationId,
-          status,
-          partial_content: finalContent,
-          partial_thinking: run.thinking || null,
-          tool_calls: run.toolCalls,
-          phases: run.phases,
-          file_diff: fileDiff,
-          error_message: errorMessage || null,
-          duration_seconds: Math.max(0, (Date.now() - run.startedAt) / 1000),
-          local: true,
-          runtime_name: run.runtimeName,
-        },
-        assistant_message_uuid: run.assistantMessageId,
-      },
-      status
-    );
-
-    // Guaranteed durable Cloud Sync via persistent Outbox
+    // Guaranteed durable Cloud Sync via persistent Outbox — enqueue & give flush a bounded head-start
+    // before emitting the local terminal event so post-terminal fetchConversation sees the finished run.
     if (run.cloudStartSynced) {
       this.cloudSync.enqueueRunFinish(run.conversationId, run.requestId, {
         request_uuid: run.requestId,
@@ -1773,6 +2264,10 @@ export class LocalAgentManager {
         title: run.title,
         provider_session: providerSession,
       });
+      await Promise.race([
+        this.cloudSync.flush().catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+      ]);
     } else {
       // Started offline — enqueue full idempotent conversation sync so nothing is lost
       const messages: Array<Record<string, unknown>> = [
@@ -1809,6 +2304,31 @@ export class LocalAgentManager {
         run.requestId
       );
     }
+
+    this.emitLocal(
+      run,
+      "terminal",
+      {
+        status,
+        error_message: errorMessage || null,
+        request: {
+          uuid: run.requestId,
+          conversation_uuid: run.conversationId,
+          status,
+          partial_content: finalContent,
+          partial_thinking: run.thinking || null,
+          tool_calls: run.toolCalls,
+          phases: run.phases,
+          file_diff: fileDiff,
+          error_message: errorMessage || null,
+          duration_seconds: Math.max(0, (Date.now() - run.startedAt) / 1000),
+          local: true,
+          runtime_name: run.runtimeName,
+        },
+        assistant_message_uuid: run.assistantMessageId,
+      },
+      status
+    );
 
     this.onRunFinished?.({
       conversationId: run.conversationId,

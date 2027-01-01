@@ -23,6 +23,7 @@ import { isAllowedExternalUrl, isSameLoopbackOrigin } from "../src/main/window-m
 import {
   LocalDockerRuntime,
   buildDockerGpuArgs,
+  collectHostAgentCredentialFiles,
   isGpuDockerRunError,
   isManagedContainerName,
   sanitizeLocalContainerSlug,
@@ -976,6 +977,39 @@ test("LocalAgentManager streams locally, relays to Cloud ONLY when viewers > 0, 
   assert.equal(isLocalProviderAuthenticated("claude", true, fakeHome, {}), true);
   assert.equal(isLocalProviderAuthenticated("codex", true, fakeHome, {}), true);
 
+  // Ended / expired Claude OAuth credentials must NOT report as authenticated
+  fs.writeFileSync(
+    path.join(fakeHome, ".claude", ".credentials.json"),
+    JSON.stringify({
+      claudeAiOauth: {
+        accessToken: "",
+        refreshToken: "",
+        expiresAt: 0,
+        loginEnded: "time_limit",
+      },
+    }),
+  );
+  assert.equal(isLocalProviderAuthenticated("claude", true, fakeHome, {}), false);
+
+  // Valid Claude OAuth credentials with active token report as authenticated
+  fs.writeFileSync(
+    path.join(fakeHome, ".claude", ".credentials.json"),
+    JSON.stringify({
+      claudeAiOauth: {
+        accessToken: "sk-ant-oat-valid",
+        refreshToken: "sk-ant-ort-valid",
+        expiresAt: Date.now() + 3600_000,
+      },
+    }),
+  );
+  assert.equal(isLocalProviderAuthenticated("claude", true, fakeHome, {}), true);
+
+  // Unified Antigravity OAuth token file is detected
+  fs.mkdirSync(path.join(fakeHome, ".gemini", "antigravity-cli"), { recursive: true });
+  assert.equal(isLocalProviderAuthenticated("antigravity", true, fakeHome, {}), false);
+  fs.writeFileSync(path.join(fakeHome, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"), "tok");
+  assert.equal(isLocalProviderAuthenticated("antigravity", true, fakeHome, {}), true);
+
   // Verify Docker container login command & capabilities parser
   const dockerCmd = buildDockerLoginCommand("nr-local-dev", "codex login --device-auth");
   assert.equal(dockerCmd, "docker exec -it nr-local-dev sh -lc 'codex login --device-auth'");
@@ -1661,4 +1695,91 @@ test("OpenCode preserves the tool patch and Antigravity completion does not eras
     step_type: "tool", tool_name: "edit_file", state: "DONE", tool_id: "e", tool_info: { output: "ok" },
   } }), "antigravity");
   assert.equal(done?.toolCall?.arguments, undefined);
+});
+
+test("LocalAgentManager auto provider selection prefers OpenCode over Claude when both are ready", async () => {
+  const tmpDir = makeTmpDir();
+  const projectDir = path.join(tmpDir, "proj");
+  fs.mkdirSync(projectDir, { recursive: true });
+  const spawned: Array<{ cmd: string; args: string[] }> = [];
+  const sync = new CloudSyncManager({
+    userDataDir: tmpDir,
+    getCredentials: () => null,
+  });
+  const emitter = new EventEmitter();
+  const manager = new LocalAgentManager({
+    userDataDir: tmpDir,
+    cloudSync: sync,
+    getSyncCredentials: () => null,
+    onStreamEvent: () => {},
+    whichImpl: async (cmd) => cmd === "claude" || cmd === "opencode",
+    spawnImpl: (cmd, args) => {
+      spawned.push({ cmd, args });
+      return {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: () => true,
+        on: (ev: string, fn: (...a: any[]) => void) => emitter.on(ev, fn),
+      };
+    },
+  });
+  try {
+    const res = await manager.startRun({
+      prompt: "Hello",
+      provider: "auto",
+      target: { kind: "folder", folderPath: projectDir },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.provider, "opencode");
+    assert.equal(spawned[0]?.cmd, "opencode");
+    emitter.emit("close", 0);
+  } finally {
+    sync.dispose();
+  }
+});
+
+test("collectHostAgentCredentialFiles mirrors Antigravity unified/legacy OAuth tokens and includes credential-user-scope", () => {
+  const fakeHome = makeTmpDir();
+  const unifiedPath = path.join(fakeHome, ".neuronrunner", "docker-credentials", ".gemini", "antigravity-cli", "antigravity-oauth-token-unified");
+  const scopePath = path.join(fakeHome, ".config", "antigravity", "credential-user-scope");
+  fs.mkdirSync(path.dirname(unifiedPath), { recursive: true });
+  fs.mkdirSync(path.dirname(scopePath), { recursive: true });
+  fs.writeFileSync(unifiedPath, JSON.stringify({ auth_method: "consumer", unified: true }));
+  fs.writeFileSync(scopePath, "user-scope\n");
+
+  const entries = collectHostAgentCredentialFiles(fakeHome);
+  const byRel = new Map(entries.map((e) => [e.relPath, e]));
+  assert.equal(byRel.get(".config/antigravity/credential-user-scope")?.hostPath, scopePath);
+  assert.equal(byRel.get(".gemini/antigravity-cli/antigravity-oauth-token-unified")?.hostPath, unifiedPath);
+  assert.equal(byRel.get(".gemini/antigravity-cli/antigravity-oauth-token")?.hostPath, unifiedPath);
+});
+
+test("buildProviderCliArgs configures Antigravity stream-json, sandbox-scoped auto-permissions, model, and conversation resume", () => {
+  const agySandboxed = buildProviderCliArgs(
+    "antigravity",
+    "Build simulation",
+    "conv-123",
+    null,
+    "kaankutan-byos-antigravity-gemini-4-neon-high",
+    { sandboxed: true }
+  );
+  assert.equal(agySandboxed.command, "agy");
+  assert.ok(agySandboxed.args.includes("--output-format"));
+  assert.ok(agySandboxed.args.includes("stream-json"));
+  assert.ok(agySandboxed.args.includes("--dangerously-skip-permissions"));
+  const modelIdx = agySandboxed.args.indexOf("--model");
+  assert.ok(modelIdx >= 0);
+  assert.equal(agySandboxed.args[modelIdx + 1], "gemini-4-neon-high");
+  const convIdx = agySandboxed.args.indexOf("--conversation");
+  assert.ok(convIdx >= 0);
+  assert.equal(agySandboxed.args[convIdx + 1], "conv-123");
+
+  const agyHost = buildProviderCliArgs(
+    "antigravity",
+    "Build simulation",
+    undefined,
+    null,
+    "gemini-4-neon-high"
+  );
+  assert.ok(!agyHost.args.includes("--dangerously-skip-permissions"));
 });
