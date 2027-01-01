@@ -215,7 +215,7 @@ function LandingPage() {
           aria-hidden="true"
           className="landing-grid pointer-events-none absolute inset-x-0 top-0 -z-10 h-[630px] opacity-60"
         />
-        <section className="nr-hero relative px-4 pt-24 sm:px-8 lg:pt-28">
+        <section className="nr-hero relative px-4 pt-28 sm:px-8 sm:pt-32 lg:pt-36">
           <div className="mx-auto max-w-5xl text-center">
             <h1 className="text-balance text-[clamp(1.85rem,8.1vw,2.25rem)] font-semibold leading-[1.05] tracking-[-0.045em] sm:text-5xl lg:text-[clamp(3.25rem,4.6vw,4rem)]">
               {t("hero.titleLine1")}

@@ -108,6 +108,11 @@ const desktopBridge: DesktopBridgeAPI = {
   localAgent: {
     getCapabilities: (target?: LocalAgentTarget | null) =>
       ipcRenderer.invoke("nr:localAgent:getCapabilities", target),
+    getQuota: (
+      provider: string,
+      target?: LocalAgentTarget | null,
+      options?: { forceRefresh?: boolean }
+    ) => ipcRenderer.invoke("nr:localAgent:getQuota", provider, target, options),
     startRun: (input: StartLocalAgentRunInput) => ipcRenderer.invoke("nr:localAgent:startRun", input),
     cancelRun: (requestId: string) => ipcRenderer.invoke("nr:localAgent:cancelRun", requestId),
     listActiveRuns: () => ipcRenderer.invoke("nr:localAgent:listActiveRuns"),

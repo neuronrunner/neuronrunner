@@ -102,3 +102,35 @@ export function GitHubStarLink({ className, badgeClassName }: { className?: stri
     </a>
   );
 }
+
+/** Compact, borderless GitHub repo link with subtle live star count for the top navbar. */
+export function GitHubNavLink({
+  className,
+  showLabel = false,
+}: {
+  className?: string;
+  showLabel?: boolean;
+}) {
+  const { t } = useTranslation("landing");
+  const stars = useGitHubStars();
+  const label = t("hero.starOnGithub", { defaultValue: "Star on GitHub" });
+  return (
+    <a
+      href={GITHUB_REPO_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={stars !== null ? `${label} (${formatStars(stars)})` : label}
+      title={label}
+      className={cn(
+        "inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground",
+        className,
+      )}
+    >
+      <IoLogoGithub className="h-4 w-4 shrink-0" />
+      {showLabel && <span>GitHub</span>}
+      {stars !== null && (
+        <span className="font-mono text-[11px] tabular-nums">{formatStars(stars)}</span>
+      )}
+    </a>
+  );
+}

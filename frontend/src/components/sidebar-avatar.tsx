@@ -29,6 +29,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { SUPPORTED_LANGUAGES, DEFAULT_LANGUAGE } from "@/i18n/languages";
+import { changeLanguageAnimated } from "@/i18n/transition";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
 
@@ -254,8 +255,8 @@ const SidebarAvatar = ({ user }: SidebarAvatarProps) => {
                   key={lang.code}
                   type="button"
                   onClick={() => {
-                    void i18n.changeLanguage(lang.code);
                     setLanguageDialogOpen(false);
+                    void changeLanguageAnimated(lang.code);
                   }}
                   className={cn(
                     "flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left text-sm transition-colors cursor-pointer",

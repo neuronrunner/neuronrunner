@@ -1000,3 +1000,71 @@ html.nr-desktop-app .workspace-scroll > div {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(300%); }
 }
+
+/* Smooth compositor-only transition when switching UI languages */
+@keyframes nr-lang-label-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+html[data-lang-phase="out"] .app-shell__viewport {
+  opacity: 0;
+  transform: translateY(-5px);
+  transition:
+    opacity 130ms cubic-bezier(0.4, 0, 1, 1),
+    transform 130ms cubic-bezier(0.4, 0, 1, 1),
+    padding-left 250ms ease-in-out;
+  will-change: opacity, transform;
+}
+
+html[data-lang-phase="prepare"] .app-shell__viewport {
+  opacity: 0;
+  transform: translateY(6px);
+  transition: none;
+  will-change: opacity, transform;
+}
+
+html[data-lang-phase="in"] .app-shell__viewport {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding-left 250ms ease-in-out;
+  will-change: opacity, transform;
+}
+
+html[data-lang-phase="out"] .nr-lang-fade,
+html[data-lang-phase="prepare"] .nr-lang-fade {
+  opacity: 0;
+  transition: opacity 120ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+html[data-lang-phase="in"] .nr-lang-fade {
+  opacity: 1;
+  transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nr-lang-label-animate {
+  display: inline-block;
+  animation: nr-lang-label-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-lang-phase] .app-shell__viewport,
+  html[data-lang-phase] .nr-lang-fade {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+
+  .nr-lang-label-animate {
+    animation: none !important;
+  }
+}
