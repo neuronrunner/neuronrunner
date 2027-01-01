@@ -103,8 +103,8 @@
   },
   "seo": {
     "landing": {
-      "title": "Neuron Runner — Agents IA cloud avec VM Linux isolée et VNC en direct",
-      "description": "Chaque projet dispose d'une VM Linux isolée, d'un bureau VNC en direct, d'un navigateur et d'un terminal. Déléguez une tâche — votre agent écrit, exécute et livre le code dans le cloud sans toucher à votre machine."
+      "title": "Neuron Runner — Offrez un ordinateur à votre agent IA. En local ou dans le cloud.",
+      "description": "Exécutez votre agent dans un conteneur Docker local ou sur une VM distante dans le cloud. Suivez son travail en direct, où que vous soyez."
     },
     "pricing": {
       "title": "Tarifs et offres de calcul",
@@ -112,11 +112,48 @@
       "description": "Calcul de sandbox cloud à la seconde et forfaits pour agents IA autonomes : Free (10 $ de crédit de départ), Pro (20 $), Max (50 $) et Team (200 $), avec VM Linux dédiées, BYOS et BYOK sans majoration."
     }
   },
+  "changelog": "Nouveautés",
+  "tour": {
+    "prompt": "Consigne",
+    "play": "Lire la démo",
+    "pause": "Mettre en pause",
+    "cloudAction": "Lancer dans le cloud",
+    "localAction": "Télécharger Desktop",
+    "subscriptions": "Utilisez votre abonnement actuel",
+    "sleepHint": "Que se passe-t-il quand votre ordinateur se met en veille ?",
+    "awake": "Ordinateur actif",
+    "asleep": "En veille",
+    "localRun": "En cours en local",
+    "localSleep": "En pause pendant la veille",
+    "localBody": "Utilisez le processeur et la mémoire de votre ordinateur dans un conteneur local, sans frais de calcul cloud.",
+    "cloudRun": "En cours dans le cloud",
+    "cloudSleep": "Toujours actif dans le cloud",
+    "cloudBody": "Lancez vos builds et tests sur une VM dédiée. Votre agent continue pendant la veille de votre ordinateur.",
+    "sshLink": "Votre propre serveur ? Connectez-le en SSH",
+    "close": "Fermez votre ordinateur.",
+    "continue": "Avancez quand même.",
+    "mobile": "Suivez votre agent cloud sur votre téléphone. Consultez les résultats des tests et la pull request dès qu’elle est prête.",
+    "stack": "Compatible avec vos outils.",
+    "integrations": "Voir les intégrations",
+    "open": "Un code ouvert à tous.",
+    "inspect": "Examinez le fonctionnement des agents et hébergez Neuron Runner sur votre infrastructure.",
+    "costQ": "Combien coûte une exécution locale ?",
+    "costA": "Votre matériel fournit la puissance de calcul. Seuls l’abonnement au modèle ou les appels API peuvent être facturés par le fournisseur.",
+    "keysQ": "Puis-je utiliser mes clés API ?",
+    "keysA": "Oui. Associez un abonnement compatible ou utilisez la clé API de votre fournisseur de modèle.",
+    "folderQ": "Puis-je travailler sans Docker ?",
+    "folderA": "Oui. Ouvrez un dossier de projet local dans Desktop. Sous Linux, bubblewrap assure son isolation.",
+    "sshQ": "Puis-je utiliser mon serveur ?",
+    "sshA": "Oui. Ajoutez-le via SSH dans Desktop et sélectionnez-le comme espace de travail.",
+    "hostQ": "Puis-je héberger Neuron Runner ?",
+    "hostA": "Oui. Suivez les instructions du dépôt GitHub pour déployer le serveur et l’application web.",
+    "final": "Confiez une première tâche à votre agent."
+  },
   "hero": {
     "badge": "Agents cloud open source · VM Linux dédiée & VNC en direct",
-    "titleLine1": "Votre agent travaille dans le cloud.",
-    "titleLine2": "Avec son propre ordinateur.",
-    "subtitle": "Chaque projet dispose d'une VM Linux isolée, d'un bureau VNC en direct, d'un navigateur et d'un terminal. Déléguez une tâche — votre agent écrit, exécute et livre le code dans le cloud sans toucher à votre machine.",
+    "titleLine1": "Offrez un ordinateur à votre agent IA.",
+    "titleLine2": "En local ou dans le cloud.",
+    "subtitle": "Exécutez votre agent dans un conteneur Docker local ou sur une VM distante dans le cloud. Suivez son travail en direct, où que vous soyez.",
     "launchCta": "Lancer un agent",
     "signInCta": "Se connecter",
     "chipsAriaLabel": "Workflows pris en charge",
@@ -343,8 +380,8 @@
     }
   },
   "cta": {
-    "title": "Démarrez votre agent cloud en quelques secondes.",
-    "description": "Connectez un dépôt, choisissez un modèle de pointe et laissez votre agent compiler, tester et livrer depuis sa propre machine cloud.",
+    "title": "Où voulez-vous lancer votre agent ?",
+    "description": "Avec Docker en local, évitez les frais de calcul cloud. Sur une VM cloud, votre agent continue même quand votre ordinateur est éteint.",
     "launchButton": "Lancer votre agent cloud",
     "pricingButton": "Voir les tarifs détaillés",
     "discordButton": "Des questions ? Discutez directement avec le fondateur sur Discord"

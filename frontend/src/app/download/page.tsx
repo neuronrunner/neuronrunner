@@ -7,23 +7,17 @@ import {
   LuArrowRight,
   LuBox,
   LuCheck,
-  LuCloud,
   LuCopy,
   LuDownload,
   LuEye,
-  LuFolderOpen,
-  LuKeyRound,
-  LuLaptop,
-  LuMonitor,
   LuNetwork,
   LuRefreshCw,
-  LuServer,
-  LuShieldCheck,
   LuSparkles,
   LuTerminal,
 } from "react-icons/lu";
 import { FaApple, FaLinux, FaWindows } from "react-icons/fa6";
 import { IoLogoGithub } from "react-icons/io5";
+import Landing3DShowcase from "@/components/landing/landing-3d-showcase";
 import NeuronLogo from "@/components/neuron-logo";
 import { SEO } from "@/components/seo";
 import { cn } from "@/lib/utils";
@@ -178,7 +172,8 @@ export default function DownloadPage() {
     releaseUrl: REPO_RELEASES_URL,
     assets: {},
   });
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [shell, setShell] = useState<"bash" | "powershell" | null>(null);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "manual">("idle");
 
   useEffect(() => {
     setDetectedOS(detectVisitorOS());
@@ -283,15 +278,22 @@ export default function DownloadPage() {
     }
   }, [detectedOS, release, isTr]);
 
-  const linuxInstallSnippet = `sudo apt install ./neuronrunner-desktop_${release.version}_amd64.deb`;
+  const windows = (shell ?? (detectedOS === "win" ? "powershell" : "bash")) === "powershell";
+  const scriptUrl = windows ? "https://neuronrunner.com/install.ps1" : "https://neuronrunner.com/install.sh";
+  const command = windows ? `irm ${scriptUrl} | iex` : `curl -fsSL ${scriptUrl} | bash`;
 
-  const handleCopySnippet = async () => {
+  useEffect(() => {
+    if (copyState === "idle") return;
+    const timer = window.setTimeout(() => setCopyState("idle"), 2400);
+    return () => window.clearTimeout(timer);
+  }, [copyState]);
+
+  const copyCommand = async () => {
     try {
-      await navigator.clipboard.writeText(linuxInstallSnippet);
-      setCopiedCmd(true);
-      setTimeout(() => setCopiedCmd(false), 1800);
+      await navigator.clipboard.writeText(command);
+      setCopyState("copied");
     } catch {
-      // Ignore clipboard failures in restricted contexts
+      setCopyState("manual");
     }
   };
 
@@ -316,178 +318,92 @@ export default function DownloadPage() {
           className="landing-grid pointer-events-none absolute inset-x-0 top-0 -z-10 h-[560px] opacity-65 dark:opacity-90"
         />
 
-        {/* Hero Section */}
-        <section className="relative px-5 pb-14 pt-24 sm:px-8 sm:pt-28 lg:pb-20">
-          <div className="mx-auto max-w-6xl">
-            <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-12">
-              <div className="flex flex-col items-start text-left lg:col-span-7">
-                <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-indigo-500/25 bg-indigo-500/[0.08] px-3.5 py-1 font-mono text-[11px] font-medium tracking-wide text-indigo-600 backdrop-blur-md dark:text-indigo-300">
-                  <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                  <span>
-                    v{release.version} · {isTr ? "Otomatik Güncelleme + Ücretsiz Lokal Mod" : "Auto-Updates + Free Local Mode"}
-                  </span>
-                </div>
+        <section className="relative mx-auto grid w-full max-w-[1280px] items-center gap-6 px-5 pt-24 sm:px-8 lg:grid-cols-2 lg:gap-14 lg:pt-32">
+          <div className="mx-auto flex w-full min-w-0 max-w-xl flex-col items-center text-center lg:items-start lg:text-left">
+            <div className="inline-flex items-center gap-2 font-mono text-xs text-muted-foreground">
+              <span className="size-2 rounded-full bg-emerald-500" />
+              Desktop v{release.version} · {isTr ? "Ücretsiz yerel mod" : "Free local mode"}
+            </div>
+            <h1 className="mt-3 text-balance text-4xl font-semibold leading-tight tracking-[-0.05em] sm:text-5xl xl:text-6xl">
+              Neuron Runner{" "}
+              <span className="bg-gradient-to-r from-indigo-500 via-violet-500 to-cyan-500 bg-clip-text text-transparent">
+                Desktop
+              </span>
+            </h1>
+            <p className="mt-3 max-w-2xl text-pretty text-sm leading-relaxed text-muted-foreground sm:text-base">
+              {isTr
+                ? "Claude Code, Codex, OpenCode ve Antigravity’yi bilgisayarında çalıştır. Kod değişikliklerini incele, sonucu her yerden canlı izle."
+                : "Run Claude Code, Codex, OpenCode and Antigravity on your computer. Review code changes and watch your agent work from anywhere."}
+            </p>
+            {/* Primary OS-aware CTA */}
+            <div className="mt-5 flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:flex-wrap sm:justify-center lg:justify-start">
+              <a
+                href={primaryDownload.primaryUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="download-primary-cta"
+                className="group inline-flex min-h-12 items-center justify-center gap-2.5 rounded-xl bg-foreground px-6 text-sm font-semibold text-background shadow-lg shadow-indigo-500/20 transition-all duration-200 hover:-translate-y-0.5 hover:opacity-95"
+              >
+                <PrimaryIcon className="h-4 w-4 shrink-0" />
+                <span>{primaryDownload.primaryLabel}</span>
+                <LuDownload className="h-4 w-4 shrink-0 transition-transform group-hover:translate-y-0.5" />
+              </a>
 
-                <h1 className="text-balance text-4xl font-semibold leading-[1.05] tracking-[-0.04em] text-foreground sm:text-5xl lg:text-[3.4rem]">
-                  {isTr ? (
-                    <>
-                      Ajanlarını bilgisayarında çalıştır,{" "}
-                      <span className="bg-gradient-to-r from-indigo-500 via-violet-500 to-cyan-400 bg-clip-text text-transparent dark:from-indigo-400 dark:via-violet-400 dark:to-cyan-300">
-                        her yerden canlı izle.
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      Run agents locally,{" "}
-                      <span className="bg-gradient-to-r from-indigo-500 via-violet-500 to-cyan-400 bg-clip-text text-transparent dark:from-indigo-400 dark:via-violet-400 dark:to-cyan-300">
-                        watch live anywhere.
-                      </span>
-                    </>
-                  )}
-                </h1>
+              <a
+                href={primaryDownload.secondaryUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-border/80 bg-background/80 px-5 text-sm font-medium text-foreground backdrop-blur-md transition-colors hover:bg-muted/70"
+              >
+                <span>{primaryDownload.secondaryLabel}</span>
+                <LuArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
+              </a>
+            </div>
 
-                <p className="mt-4 max-w-xl text-sm leading-relaxed text-muted-foreground sm:text-[15px] sm:leading-7">
-                  {isTr
-                    ? "Neuron Runner Desktop ile kendi Claude, Codex, OpenCode ve Antigravity aboneliklerini yerel Docker container'larında, yerel klasörlerde, kendi SSH sunucularında veya Bulut VM'lerde tek arayüzden yönet."
-                    : "Use your existing Claude, Codex, OpenCode, and Antigravity subscriptions across local Docker containers, sandboxed local folders, your own SSH servers, and Cloud VMs — all in one fast native app."}
-                </p>
-
-                {/* Primary OS-aware CTA */}
-                <div className="mt-7 flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
-                  <a
-                    href={primaryDownload.primaryUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid="download-primary-cta"
-                    className="group inline-flex min-h-12 items-center justify-center gap-2.5 rounded-xl bg-foreground px-6 text-sm font-semibold text-background shadow-lg shadow-indigo-500/20 transition-all duration-200 hover:-translate-y-0.5 hover:opacity-95"
-                  >
-                    <PrimaryIcon className="h-4 w-4 shrink-0" />
-                    <span>{primaryDownload.primaryLabel}</span>
-                    <LuDownload className="h-4 w-4 shrink-0 transition-transform group-hover:translate-y-0.5" />
-                  </a>
-
-                  <a
-                    href={primaryDownload.secondaryUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-border/80 bg-background/80 px-5 text-sm font-medium text-foreground backdrop-blur-md transition-colors hover:bg-muted/70"
-                  >
-                    <span>{primaryDownload.secondaryLabel}</span>
-                    <LuArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
-                  </a>
-                </div>
-
-                {/* Trust & quick switcher strip */}
-                <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
-                  <span className="inline-flex items-center gap-1.5">
-                    <LuShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-                    {isTr ? "Açık kaynak kabuk (MIT)" : "Open-source shell"}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <LuKeyRound className="h-3.5 w-3.5 text-indigo-400" />
-                    {isTr ? "OS Keychain şifreleme" : "OS Keychain encrypted"}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <LuRefreshCw className="h-3.5 w-3.5 text-cyan-400" />
-                    {isTr ? "Otomatik arka plan güncelleme" : "Automatic background updates"}
-                  </span>
+            <div className="mt-5 w-full max-w-xl rounded-2xl border bg-card/90 p-2 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2 text-xs">
+                <span className="inline-flex items-center gap-2 font-medium">
+                  <LuTerminal /> {isTr ? "Tek komutla kur" : "One-line install"}
+                </span>
+                <div className="flex gap-1">
+                  {(["bash", "powershell"] as const).map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      aria-pressed={windows === (option === "powershell")}
+                      className="rounded-md px-2 py-1 text-muted-foreground hover:text-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
+                      onClick={() => { setShell(option); setCopyState("idle"); }}
+                    >
+                      {option === "bash" ? "macOS / Linux" : "Windows"}
+                    </button>
+                  ))}
                 </div>
               </div>
-
-              {/* Right Side: Interactive Native App Preview Card */}
-              <div className="lg:col-span-5">
-                <div className="relative overflow-hidden rounded-2xl border border-border/70 bg-card/85 shadow-2xl shadow-indigo-500/10 backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#0c0d14]/90">
-                  {/* Frameless custom titlebar mockup */}
-                  <div className="flex items-center justify-between border-b border-border/60 bg-muted/30 px-4 py-2.5 dark:border-white/[0.06]">
-                    <div className="flex items-center gap-2">
-                      <span className="h-2.5 w-2.5 rounded-full bg-rose-500/80" />
-                      <span className="h-2.5 w-2.5 rounded-full bg-amber-400/80" />
-                      <span className="h-2.5 w-2.5 rounded-full bg-emerald-500/80" />
-                      <span className="ml-2 font-mono text-[11px] font-medium text-muted-foreground">
-                        neuron_runner desktop
-                      </span>
-                    </div>
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-500">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                      Sync: Live
-                    </span>
-                  </div>
-
-                  {/* Runtime Targets Showcase */}
-                  <div className="space-y-3 p-4">
-                    <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] px-3.5 py-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-500">
-                          <LuFolderOpen className="h-4 w-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-foreground">Local Folder · bwrap</div>
-                          <div className="truncate font-mono text-[10.5px] text-muted-foreground">
-                            ~/projects/api · Claude Code ready
-                          </div>
-                        </div>
-                      </div>
-                      <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-500">
-                        $0/hr
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between rounded-xl border border-border/60 bg-background/60 px-3.5 py-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
-                          <LuBox className="h-4 w-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-foreground">Local Docker Sandbox</div>
-                          <div className="truncate font-mono text-[10.5px] text-muted-foreground">
-                            nr-local-dev · 127.0.0.1:3000
-                          </div>
-                        </div>
-                      </div>
-                      <span className="shrink-0 font-mono text-[10px] text-sky-400">Isolated</span>
-                    </div>
-
-                    <div className="flex items-center justify-between rounded-xl border border-border/60 bg-background/60 px-3.5 py-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-violet-500/15 text-violet-400">
-                          <LuTerminal className="h-4 w-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-foreground">SSH BYO-Server</div>
-                          <div className="truncate font-mono text-[10.5px] text-muted-foreground">
-                            hetzner-gpu-01 · Ed25519 · Cursor SSH
-                          </div>
-                        </div>
-                      </div>
-                      <span className="shrink-0 font-mono text-[10px] text-violet-400">22 ms</span>
-                    </div>
-
-                    <div className="flex items-center justify-between rounded-xl border border-border/60 bg-background/60 px-3.5 py-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-400">
-                          <LuCloud className="h-4 w-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-foreground">Neuron Runner Cloud VM</div>
-                          <div className="truncate font-mono text-[10.5px] text-muted-foreground">
-                            24/7 background · noVNC Desktop
-                          </div>
-                        </div>
-                      </div>
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 font-mono text-[10px] text-indigo-400">
-                        <LuEye className="h-2.5 w-2.5" /> Live
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Mockup Status Bar */}
-                  <div className="flex items-center justify-between border-t border-border/60 bg-muted/40 px-3.5 py-1.5 font-mono text-[10px] text-muted-foreground dark:border-white/[0.06]">
-                    <span>Local: Ready · SSH (1) · Ports (2)</span>
-                    <span>Desktop v{release.version}</span>
-                  </div>
-                </div>
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-zinc-950 py-2 pl-4 pr-2 text-left text-white">
+                <code className="min-w-0 select-all break-words text-xs sm:text-sm">{command}</code>
+                <button
+                  type="button"
+                  onClick={copyCommand}
+                  aria-label={isTr ? "Komutu kopyala" : "Copy command"}
+                  className="rounded-lg p-2 hover:bg-white/15"
+                >
+                  {copyState === "copied" ? <LuCheck className="text-emerald-400" /> : <LuCopy />}
+                </button>
+              </div>
+              <div className="flex flex-wrap justify-between gap-1 px-2 pt-2 text-[11px] text-muted-foreground">
+                <span role="status">
+                  {copyState === "manual" ? (isTr ? "Komutu seçip kopyala" : "Select and copy the command")
+                    : copyState === "copied" ? (isTr ? "Kopyalandı" : "Copied")
+                    : windows ? "PowerShell" : "Bash · Python 3 / Node.js"}
+                </span>
+                <a href={scriptUrl} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
+                  {isTr ? "Kurulum betiğini incele" : "Inspect installer"}
+                </a>
               </div>
             </div>
+          </div>
+          <div className="mx-auto w-full min-w-0 max-w-xl sm:[zoom:0.5] sm:max-w-6xl lg:[zoom:0.42] xl:[zoom:0.5]">
+            <Landing3DShowcase startOnDesktop />
           </div>
         </section>
 
@@ -664,19 +580,6 @@ export default function DownloadPage() {
                     <span>Universal Portable (.AppImage)</span>
                     <LuDownload className="h-3.5 w-3.5 text-muted-foreground" />
                   </a>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopySnippet()}
-                    className="flex w-full items-center justify-between gap-2 rounded-xl border border-border/60 bg-muted/40 px-3 py-2 text-left font-mono text-[10.5px] text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
-                    title="Copy install command"
-                  >
-                    <span className="truncate">{linuxInstallSnippet}</span>
-                    {copiedCmd ? (
-                      <LuCheck className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                    ) : (
-                      <LuCopy className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                  </button>
                 </div>
               </div>
             </div>

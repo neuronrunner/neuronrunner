@@ -238,3 +238,11 @@ test("Navbar Go to Chat link points to /new when logged in on marketing pages", 
 
   assert.match(html, /href="\/new"/);
 });
+
+test("public navigation links to the changelog instead of the blog", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(MemoryRouter, { initialEntries: ["/"] }, React.createElement(Navbar))
+  );
+  assert.match(html, /href="\/changelog"/);
+  assert.doesNotMatch(html, /href="\/blog"/);
+});

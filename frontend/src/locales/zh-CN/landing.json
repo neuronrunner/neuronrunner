@@ -103,8 +103,8 @@
   },
   "seo": {
     "landing": {
-      "title": "Neuron Runner — 配备隔离 Linux 虚拟机与实时 VNC 的云端 AI 智能体",
-      "description": "每个项目都配备隔离的 Linux 虚拟机、实时 VNC 桌面、浏览器和终端。只需委派任务，智能体即可在云端编写、运行并交付代码，全程不触碰您的本地环境。"
+      "title": "Neuron Runner — 给你的 AI 智能体一台电脑。 在本地，也可以在云端。",
+      "description": "在本地 Docker 容器或远程云虚拟机中运行智能体，随时随地实时查看工作进度。"
     },
     "pricing": {
       "title": "定价与算力方案",
@@ -112,11 +112,48 @@
       "description": "面向自主 AI 智能体的按秒计费云沙箱算力与订阅套餐：Free（$10 起步额度）、Pro（$20）、Max（$50）和 Team（$200），提供独享 Linux 虚拟机，BYOS 与 BYOK 零加价。"
     }
   },
+  "changelog": "更新日志",
+  "tour": {
+    "prompt": "指令",
+    "play": "播放演示",
+    "pause": "暂停演示",
+    "cloudAction": "在云端启动",
+    "localAction": "下载桌面版",
+    "subscriptions": "使用现有订阅",
+    "sleepHint": "看看笔记本电脑进入睡眠后会发生什么。",
+    "awake": "电脑运行中",
+    "asleep": "电脑睡眠中",
+    "localRun": "正在本地运行",
+    "localSleep": "睡眠期间已暂停",
+    "localBody": "在本地容器中使用自己电脑的处理器和内存，无需支付云计算费用。",
+    "cloudRun": "正在云端运行",
+    "cloudSleep": "仍在云端运行",
+    "cloudBody": "在专属远程主机上构建和测试。即便电脑进入睡眠，智能体也会继续工作。",
+    "sshLink": "已有服务器？通过 SSH 连接",
+    "close": "合上电脑，",
+    "continue": "工作仍在继续。",
+    "mobile": "在手机上跟踪云端智能体的进度，查看测试结果并审阅提交的拉取请求。",
+    "stack": "兼容你常用的工具。",
+    "integrations": "探索集成",
+    "open": "开源，随时查阅。",
+    "inspect": "查看代码，了解智能体的运行方式，或在自己的基础设施上部署 Neuron Runner。",
+    "costQ": "本地运行需要付费吗？",
+    "costA": "本地运行使用你自己的硬件，不收取云计算费用。模型订阅或 API 调用可能产生费用。",
+    "keysQ": "能使用自己的 API 密钥吗？",
+    "keysA": "可以。关联支持的订阅或使用模型提供商的 API 密钥。",
+    "folderQ": "不用 Docker 也能运行吗？",
+    "folderA": "可以。在桌面版打开本地项目文件夹。Linux 下通过 bubblewrap 隔离。",
+    "sshQ": "能使用自己的服务器吗？",
+    "sshA": "可以。在桌面版通过 SSH 添加服务器并将其选为工作区。",
+    "hostQ": "能自行托管 Neuron Runner 吗？",
+    "hostA": "可以。按照 GitHub 仓库中的说明部署后端和网页应用。",
+    "final": "给智能体分配第一个任务。"
+  },
   "hero": {
     "badge": "开源云端智能体 · 专属 Linux 虚拟机与实时 VNC",
-    "titleLine1": "您的智能体在云端工作。",
-    "titleLine2": "还拥有专属电脑。",
-    "subtitle": "每个项目都配备隔离的 Linux 虚拟机、实时 VNC 桌面、浏览器和终端。只需委派任务，智能体即可在云端编写、运行并交付代码，全程不触碰您的本地环境。",
+    "titleLine1": "给你的 AI 智能体一台电脑。",
+    "titleLine2": "在本地，也可以在云端。",
+    "subtitle": "在本地 Docker 容器或远程云虚拟机中运行智能体，随时随地实时查看工作进度。",
     "launchCta": "启动智能体",
     "signInCta": "登录",
     "chipsAriaLabel": "支持的工作流",
@@ -343,8 +380,8 @@
     }
   },
   "cta": {
-    "title": "数秒内启动您的云端智能体。",
-    "description": "连接代码仓库，选择前沿模型，让智能体在自己的云端机器中完成构建、测试和交付。",
+    "title": "你希望智能体在哪里运行？",
+    "description": "选择本地 Docker 可省去云计算费用。选择云虚拟机，即使电脑关机，智能体也能继续工作。",
     "launchButton": "启动您的云端智能体",
     "pricingButton": "查看详细定价",
     "discordButton": "有问题？在 Discord 上直接与创始人沟通"
