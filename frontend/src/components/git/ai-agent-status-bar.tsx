@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  LuArrowRight,
   LuChevronDown,
   LuCircleAlert,
   LuCircleCheck,
@@ -11,8 +12,7 @@ import {
   LuSquare,
   LuX,
 } from "react-icons/lu";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { PrMarkdown } from "@/components/git/pr-markdown";
 import useGitAISessionsStore, {
   cancelGitAISession,
   isGitAIReviewMode,
@@ -36,11 +36,17 @@ export function AIAgentStatusBar({
   sessionKey,
   repoKey,
   onFinished,
+  onViewThread,
+  hideWhen,
 }: {
   sessionKey: string;
   repoKey?: string;
   /** Called once when the run completes, e.g. to reload comments the agent posted. */
   onFinished?: () => void;
+  /** Jump directly to the inline AI thread (e.g. from PR Files Changed / Checks tabs). */
+  onViewThread?: () => void;
+  /** Suppresses the floating bar when the inline AI thread is already visible. */
+  hideWhen?: boolean;
 }) {
   const { t } = useTranslation("git");
   const session = useGitAISessionsStore((s) => s.sessions[sessionKey]);
@@ -57,18 +63,25 @@ export function AIAgentStatusBar({
     return () => window.clearInterval(id);
   }, [active]);
 
-  const prevStatus = useRef(session?.status);
+  const prevStatus = useRef({ key: sessionKey, status: session?.status });
   const onFinishedRef = useRef(onFinished);
   onFinishedRef.current = onFinished;
   useEffect(() => {
     const prev = prevStatus.current;
-    prevStatus.current = session?.status;
-    if (isGitAISessionActiveStatus(prev) && session?.status === "completed") onFinishedRef.current?.();
-  }, [session?.status]);
+    prevStatus.current = { key: sessionKey, status: session?.status };
+    if (
+      !hideWhen &&
+      prev.key === sessionKey &&
+      isGitAISessionActiveStatus(prev.status) &&
+      session?.status === "completed"
+    ) {
+      onFinishedRef.current?.();
+    }
+  }, [hideWhen, sessionKey, session?.status]);
 
   useEffect(() => setExpanded(false), [session?.startedAt]);
 
-  if (!session || !session.barVisible) return null;
+  if (!session || !session.barVisible || hideWhen) return null;
 
   const target =
     session.kind === "issue"
@@ -163,7 +176,18 @@ export function AIAgentStatusBar({
             </span>
           )}
 
-          {canExpand && (
+          {onViewThread && (
+            <button
+              type="button"
+              onClick={onViewThread}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2.5 text-[11px] font-medium text-indigo-600 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
+            >
+              <span>View AI Thread</span>
+              <LuArrowRight className="h-3 w-3" />
+            </button>
+          )}
+
+          {canExpand && !onViewThread && (
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}
@@ -198,9 +222,7 @@ export function AIAgentStatusBar({
 
         {canExpand && expanded && (
           <div className="max-h-[min(320px,45vh)] overflow-y-auto border-t border-border/70 bg-muted/10 px-5 py-4">
-            <div className="markdown-body prose prose-sm dark:prose-invert max-w-none text-sm leading-relaxed">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{session.summary || ""}</ReactMarkdown>
-            </div>
+            <PrMarkdown>{session.summary || ""}</PrMarkdown>
           </div>
         )}
       </div>

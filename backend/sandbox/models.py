@@ -555,3 +555,90 @@ class WorkspaceVMSecret(models.Model):
     def __str__(self) -> str:
         scope = f"{self.workspace_id}/{self.sandbox_id}" if self.sandbox_id else str(self.workspace_id)
         return f"{scope}:{self.key}"
+
+
+def default_webhook_secret() -> str:
+    import secrets
+    return secrets.token_hex(32)
+
+
+class GitHubPRAutoReviewConfig(models.Model):
+    """Per-repository automated GitHub Pull Request AI Review (Bugbot) configuration."""
+
+    uuid = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    workspace = models.ForeignKey(
+        Workspace,
+        on_delete=models.CASCADE,
+        related_name="pr_auto_review_configs",
+    )
+    repo_full_name = models.CharField(
+        max_length=200,
+        db_index=True,
+        help_text="Normalized lowercase GitHub repository slug in owner/repo format.",
+    )
+    enabled = models.BooleanField(default=False)
+    post_to_github = models.BooleanField(
+        default=True,
+        help_text="Post or update a single living summary comment and inline findings on GitHub PRs.",
+    )
+    review_on_push = models.BooleanField(
+        default=True,
+        help_text="Automatically re-review when new commits are pushed to an open PR.",
+    )
+    skip_drafts = models.BooleanField(
+        default=True,
+        help_text="Skip automated reviews while a pull request is marked as draft.",
+    )
+    allow_comment_commands = models.BooleanField(
+        default=True,
+        help_text="Trigger an automated re-review when a PR comment mentions @neuronrunner review.",
+    )
+    webhook_id = models.BigIntegerField(null=True, blank=True)
+    webhook_secret = models.TextField(editable=False, default="")
+    last_reviewed_pr = models.IntegerField(null=True, blank=True)
+    last_reviewed_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True, default="")
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace", "repo_full_name"],
+                name="unique_workspace_repo_pr_auto_review",
+            ),
+        ]
+
+    def get_webhook_secret(self) -> str:
+        raw = (self.webhook_secret or "").strip()
+        if not raw:
+            return ""
+        if raw.startswith("enc:"):
+            from sandbox.services.provider_keys import cipher
+            return cipher().decrypt(raw[4:].encode("utf-8")).decode("utf-8")
+        return raw
+
+    def set_webhook_secret(self, plaintext: str) -> None:
+        from sandbox.services.provider_keys import cipher
+        token = cipher().encrypt(plaintext.encode("utf-8")).decode("utf-8")
+        self.webhook_secret = f"enc:{token}"
+
+    def save(self, *args, **kwargs):
+        if self.repo_full_name:
+            self.repo_full_name = self.repo_full_name.strip().lower()
+        if not self.webhook_secret:
+            self.set_webhook_secret(default_webhook_secret())
+        elif not self.webhook_secret.startswith("enc:"):
+            self.set_webhook_secret(self.webhook_secret)
+        super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"{self.workspace_id}:{self.repo_full_name} ({'on' if self.enabled else 'off'})"

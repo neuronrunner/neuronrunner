@@ -25,7 +25,8 @@ import RemoveProjectDialog from "./remove-project-dialog";
 import useSandboxProjectsStore, { type IProject } from "@/stores/sandbox-projects";
 import useWorkspacesStore from "@/stores/workspaces";
 import useChatStore from "@/stores/chat";
-import { useChatBranchStore } from "@/stores/chat-branch";
+import { getWorktreeProjectKey, useChatBranchStore } from "@/stores/chat-branch";
+import { LOCAL_REPOSITORY_UUID } from "@/lib/repository-api";
 import {
   LOCAL_AGENT_TARGET_CHANGED_EVENT,
   LOCAL_PROJECTS_CHANGED_EVENT,
@@ -34,6 +35,7 @@ import {
   removeLocalComputerProject,
   setActiveLocalAgentTarget,
 } from "@/lib/request-stream";
+import { getDesktopBridge } from "@/lib/desktop-bridge";
 import type { LocalAgentTarget, LocalComputerProject } from "@/lib/desktop-bridge-types";
 
 export default function ChatProjectSelector() {
@@ -56,7 +58,52 @@ export default function ChatProjectSelector() {
   const [localFallbackFolders, setLocalFallbackFolders] = useState<LocalComputerProject[]>(() =>
     getLocalComputerProjects(),
   );
+  const [dockerFolders, setDockerFolders] = useState<Array<{ name: string; path: string }>>([]);
+  const [dockerFoldersLoading, setDockerFoldersLoading] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+
+  const isLocalDocker = activeLocalTarget?.kind === "docker";
+  const dockerContainerName = isLocalDocker ? activeLocalTarget?.containerName || "" : "";
+
+  useEffect(() => {
+    if (!isLocalDocker || !dockerContainerName || !open) return;
+    const bridge = getDesktopBridge();
+    if (!bridge?.localFs?.list) return;
+    let cancelled = false;
+    setDockerFoldersLoading(true);
+    void bridge.localFs
+      .list(`docker://${dockerContainerName}/workspace`)
+      .then(res => {
+        if (cancelled) return;
+        const prefix = `docker://${dockerContainerName}/workspace/`;
+        const seen = new Set<string>();
+        const dirs: Array<{ name: string; path: string }> = [];
+        for (const entry of res?.files || []) {
+          if (!entry.is_directory) continue;
+          const raw = (entry.path || "").replace(/\\/g, "/");
+          const rel = raw.startsWith(prefix)
+            ? raw.slice(prefix.length)
+            : raw.startsWith("/workspace/")
+              ? raw.slice("/workspace/".length)
+              : raw.replace(/^\/+/, "");
+          const top = rel.split("/")[0]?.trim() || "";
+          if (!top || top.startsWith(".") || seen.has(top)) continue;
+          seen.add(top);
+          dirs.push({ name: top, path: `/workspace/${top}` });
+        }
+        dirs.sort((a, b) => a.name.localeCompare(b.name));
+        setDockerFolders(dirs);
+      })
+      .catch(() => {
+        if (!cancelled) setDockerFolders([]);
+      })
+      .finally(() => {
+        if (!cancelled) setDockerFoldersLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isLocalDocker, dockerContainerName, open, createOpen]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -70,24 +117,167 @@ export default function ChatProjectSelector() {
     };
   }, []);
 
-  const isLocalDocker = activeLocalTarget?.kind === "docker";
   const isLocalComputer =
     activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder";
 
   if (isLocalDocker && activeLocalTarget?.kind === "docker") {
     const containerLabel = activeLocalTarget.label || activeLocalTarget.containerName;
     const workdir = activeLocalTarget.workdir || "/workspace";
+    const activeProjectLeaf =
+      workdir !== "/workspace" && workdir.startsWith("/workspace/")
+        ? workdir.slice("/workspace/".length)
+        : null;
+    const dockerTriggerName = activeProjectLeaf || t("projects.selector.noProject");
+    const dockerQuery = search.trim().toLocaleLowerCase();
+    const visibleDockerFolders = dockerFolders.filter(folder =>
+      `${folder.name} ${folder.path}`.toLocaleLowerCase().includes(dockerQuery),
+    );
+    const selectDockerWorkdir = (nextWorkdir: string) => {
+      useSandboxProjectsStore.setState({ currentSandbox: null });
+      setActiveLocalAgentTarget({
+        ...activeLocalTarget,
+        workdir: nextWorkdir,
+      });
+      useChatStore.getState().setChatMode(nextWorkdir === "/workspace" ? "chat" : "code");
+      setOpen(false);
+    };
+    const openDockerCreate = (mode: "new" | "repo") => {
+      setCreateMode(mode);
+      setOpen(false);
+      setCreateOpen(true);
+    };
+
     return (
-      <div
-        className="flex min-w-0 items-center gap-2 px-2.5 py-1.5 text-left text-sm font-medium text-foreground"
-        title={`${containerLabel} (${workdir})`}
-      >
-        <LuBox className="h-4 w-4 shrink-0 text-sky-500" />
-        <span className="max-w-44 truncate">{containerLabel}</span>
-        <span className="truncate font-mono text-xs font-normal text-muted-foreground">
-          {workdir}
-        </span>
-      </div>
+      <>
+        <div className="flex min-w-0 flex-wrap items-center gap-1 px-1 py-1 text-left">
+          <Popover
+            open={open}
+            onOpenChange={next => {
+              setOpen(next);
+              if (!next) setSearch("");
+            }}
+          >
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-label={t("projects.selector.chooseProjectAria", {
+                  name: dockerTriggerName,
+                })}
+                title={activeProjectLeaf ? `${containerLabel} (${workdir})` : undefined}
+                className="flex h-9 max-w-64 items-center gap-2 rounded-lg bg-transparent px-2.5 text-sm font-medium outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {activeProjectLeaf ? (
+                  <LuFolderCode className="h-4 w-4 shrink-0 text-sky-500" />
+                ) : (
+                  <LuMessageSquare className="h-4 w-4 shrink-0 text-muted-foreground" />
+                )}
+                <span className="truncate">{dockerTriggerName}</span>
+                <LuChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              sideOffset={8}
+              className="w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl p-0 shadow-xl"
+              onOpenAutoFocus={event => {
+                event.preventDefault();
+                searchRef.current?.focus();
+              }}
+            >
+              <div className="flex items-center gap-2 border-b px-3 py-2.5">
+                <LuSearch className="h-4 w-4 shrink-0 text-muted-foreground" />
+                <input
+                  ref={searchRef}
+                  aria-label={t("projects.selector.searchAria")}
+                  placeholder={t("projects.selector.searchPlaceholder")}
+                  value={search}
+                  onChange={event => setSearch(event.target.value)}
+                  className="h-8 min-w-0 flex-1 bg-transparent text-sm outline-none"
+                />
+              </div>
+              <div className="p-1">
+                <button
+                  type="button"
+                  aria-pressed={!activeProjectLeaf}
+                  onClick={() => selectDockerWorkdir("/workspace")}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
+                >
+                  <LuMessageSquare className="h-4 w-4 text-muted-foreground" />
+                  <span className="flex-1">{t("projects.selector.noProject")}</span>
+                  {!activeProjectLeaf && <LuCheck className="h-4 w-4" />}
+                </button>
+              </div>
+              <div className="max-h-60 overflow-y-auto overscroll-contain px-1 pb-1">
+                {visibleDockerFolders.map(folder => {
+                  const isSelected = workdir === folder.path;
+                  return (
+                    <button
+                      key={folder.path}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => selectDockerWorkdir(folder.path)}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left hover:bg-muted"
+                    >
+                      <LuFolderCode
+                        className={cn(
+                          "h-4 w-4 shrink-0",
+                          isSelected ? "text-sky-500" : "text-muted-foreground",
+                        )}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{folder.name}</span>
+                        <span className="block truncate font-mono text-xs text-muted-foreground">
+                          {folder.path}
+                        </span>
+                      </span>
+                      {isSelected && <LuCheck className="h-4 w-4 shrink-0 text-sky-500" />}
+                    </button>
+                  );
+                })}
+                {!visibleDockerFolders.length && (
+                  <p role="status" className="px-3 py-4 text-center text-sm text-muted-foreground">
+                    {dockerFoldersLoading
+                      ? t("projects.selector.loadingProjects")
+                      : dockerQuery
+                        ? t("projects.selector.noMatchingProjects")
+                        : t("projects.selector.noProjectsYet")}
+                  </p>
+                )}
+              </div>
+              <div className="border-t bg-muted/15 p-1">
+                <button
+                  type="button"
+                  onClick={() => openDockerCreate("repo")}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
+                >
+                  <LuGithub className="h-4 w-4 text-muted-foreground" />
+                  {t("projects.selector.cloneFromGithub")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openDockerCreate("new")}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm hover:bg-muted"
+                >
+                  <LuFolderPlus className="h-4 w-4 text-muted-foreground" />
+                  {t("projects.selector.newProject")}
+                </button>
+              </div>
+            </PopoverContent>
+          </Popover>
+          {activeProjectLeaf && activeLocalTarget.containerName && (
+            <>
+              <span className="h-4 w-px bg-border/60" />
+              <ProjectBranchPicker
+                key={`docker:${activeLocalTarget.containerName}:${workdir}`}
+                uuid={LOCAL_REPOSITORY_UUID}
+                path={`docker://${activeLocalTarget.containerName}${workdir}`}
+                projectKey={getWorktreeProjectKey({ localTarget: activeLocalTarget }) || undefined}
+              />
+            </>
+          )}
+        </div>
+        <CreateProjectDialog open={createOpen} onOpenChange={setCreateOpen} initialMode={createMode} />
+      </>
     );
   }
 
@@ -396,17 +586,14 @@ export default function ChatProjectSelector() {
         </Popover>
         {selected && (
           <>
-            {selected.runtime_kind !== "local" && (
-              <>
-                <span className="h-4 w-px bg-border/60" />
-                <ProjectBranchPicker
-                  key={selected.uuid}
-                  uuid={filesystemUuid || selected.uuid}
-                  path={selected.filesystem_path}
-                  project={selected}
-                />
-              </>
-            )}
+            <span className="h-4 w-px bg-border/60" />
+            <ProjectBranchPicker
+              key={selected.uuid}
+              uuid={selected.runtime_kind === "local" ? LOCAL_REPOSITORY_UUID : (filesystemUuid || selected.uuid)}
+              path={selected.filesystem_path}
+              project={selected}
+              projectKey={selected.uuid}
+            />
             <button
               type="button"
               aria-label={t("projects.edit.title")}
@@ -416,6 +603,17 @@ export default function ChatProjectSelector() {
             >
               <LuSettings2 className="h-4 w-4" />
             </button>
+          </>
+        )}
+        {!selected && activeFallbackFolder && (
+          <>
+            <span className="h-4 w-px bg-border/60" />
+            <ProjectBranchPicker
+              key={`local:${activeFallbackFolder.path}`}
+              uuid={LOCAL_REPOSITORY_UUID}
+              path={activeFallbackFolder.path}
+              projectKey={getWorktreeProjectKey({ localTarget: activeLocalTarget }) || undefined}
+            />
           </>
         )}
       </div>

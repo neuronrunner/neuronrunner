@@ -25,7 +25,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { toaster } from "@/components/ui/toaster";
 import { AIAgentLaunchDialog, type AIAgentLaunchChoice } from "@/components/git/ai-agent-launch-dialog";
-import { AIAgentStatusBar } from "@/components/git/ai-agent-status-bar";
+import { PrAiThread } from "@/components/git/pr-ai-thread";
 import { RepositoryLoading, RepositoryTimestamp } from "@/components/git/repository-ui";
 import {
   EnvironmentChip,
@@ -124,10 +124,26 @@ export function IssueDetail({
   const [saving, setSaving] = useState(false);
   const [labelDraft, setLabelDraft] = useState("");
   const [launchMode, setLaunchMode] = useState<AIStudioMode | null>(null);
+  const [pendingPlanMarkdown, setPendingPlanMarkdown] = useState<string | null>(null);
   const [syncingExternal, setSyncingExternal] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [members, setMembers] = useState<IssueMember[]>([]);
   const mounted = useRef(true);
+
+  useEffect(() => {
+    setEditing(false);
+    setEditPreview(false);
+    setDraftTitle("");
+    setDraftBody("");
+    setCommentBody("");
+    setCommentPreview(false);
+    setEditingCommentId(null);
+    setEditingCommentDraft("");
+    setConfirmDelete(false);
+    setLaunchMode(null);
+    setLabelDraft("");
+    setPendingPlanMarkdown(null);
+  }, [environmentId, number]);
 
   const sessionKey = buildGitAISessionKey("issue", repoKey, number);
   const aiSession = useGitAISessionsStore((state) => state.sessions[sessionKey]);
@@ -328,18 +344,21 @@ export function IssueDetail({
         commentsContext +
         `\n\n## Instructions\n` +
         `- Inspect the relevant code. Do not modify any files, commit or push.\n` +
-        `- Write an analysis with: 1) root cause / architectural analysis, 2) files and functions involved, ` +
-        `3) a recommended implementation plan.\n` +
-        `- When done, post that analysis as a comment on issue #${issue.number} with the issue_comment tool, ` +
-        `and give the same analysis as your final answer.` +
+        `- Write a clear, actionable analysis with: 1) root cause / architectural analysis, 2) files and functions involved, ` +
+        `3) a recommended step-by-step implementation plan.\n` +
+        `- Present your full analysis directly in your final Markdown response (do not auto-post comments) so the user can iterate with you in this private thread and choose when to post or implement it.` +
         extraBlock
       );
     }
+    const planBlock = pendingPlanMarkdown?.trim()
+      ? `\n\n## Approved Implementation Plan\nFollow this reviewed implementation plan closely:\n${pendingPlanMarkdown.trim()}`
+      : "";
     return (
       buildIssueAgentPrompt(issue, comments, {
         branch: repoBacked ? workBranch : null,
         environmentName: environment.display_name || environment.slug,
       }) +
+      planBlock +
       (repoBacked
         ? `\n- After pushing, open a pull request from \`${workBranch}\` into \`${environment.default_branch || "main"}\` ` +
           `(e.g. with \`gh pr create\`) whose description contains "Closes ${closesRef}", unless one already exists.`
@@ -352,9 +371,14 @@ export function IssueDetail({
   const startIssueAgent = async (mode: AIStudioMode, choice: AIAgentLaunchChoice) => {
     if (!issue) return;
     const solving = mode === "issue-solve";
+    const prompt = buildIssuePrompt(mode, choice.instructions);
+    setPendingPlanMarkdown(null);
     if (solving && issue.status === "todo") {
       void applyUpdate({ status: "in_progress", ...(repoBacked ? { branch: workBranch } : {}) });
     }
+    const displayPrompt = solving
+      ? `Solve Issue #${issue.number}${choice.instructions ? `\n${choice.instructions}` : ""}`
+      : `Analyze Issue #${issue.number} and propose an implementation plan${choice.instructions ? `\n${choice.instructions}` : ""}`;
     void launchGitAISession({
       kind: "issue",
       repoKey,
@@ -362,7 +386,8 @@ export function IssueDetail({
       title: issue.title,
       mode,
       projectUuid: environmentId,
-      prompt: buildIssuePrompt(mode, choice.instructions),
+      prompt,
+      displayPrompt,
       model: choice.model,
       agentLabel: choice.agentLabel,
       modelLabel: choice.modelLabel,
@@ -383,6 +408,9 @@ export function IssueDetail({
           }
         : undefined,
     });
+    window.setTimeout(() => {
+      document.getElementById("pr-ai-thread")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 80);
   };
 
   const openAgentChat = (conversationId: string) => {
@@ -520,7 +548,12 @@ export function IssueDetail({
 
       <AIAgentLaunchDialog
         open={launchMode !== null}
-        onOpenChange={(open) => !open && setLaunchMode(null)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setLaunchMode(null);
+            setPendingPlanMarkdown(null);
+          }
+        }}
         mode={launchMode || "issue-solve"}
         targetLabel={t("aiLaunch.issueTarget", { number: issue.number })}
         targetTitle={issue.title}
@@ -781,6 +814,32 @@ export function IssueDetail({
                   ))}
                 </div>
               )}
+
+              {/* Live Continuable Inline Issue AI Thread */}
+              <PrAiThread
+                key={sessionKey}
+                kind="issue"
+                sessionKey={sessionKey}
+                repoKey={repoKey}
+                projectUuid={environmentId}
+                pullNumber={issue.number}
+                pullTitle={issue.title}
+                onPostIssueComment={async (body) => {
+                  const created = await addIssueComment(environmentId, issue.number, body);
+                  setComments((prev) => [...prev, created]);
+                  setIssue((prev) => (prev ? { ...prev, comments: prev.comments + 1 } : prev));
+                  onChanged();
+                }}
+                onImplementPlan={(planMarkdown) => {
+                  setPendingPlanMarkdown(planMarkdown);
+                  setLaunchMode("issue-solve");
+                }}
+                onRunCompleted={() => {
+                  void loadIssue();
+                  void loadComments(undefined, true);
+                  onChanged();
+                }}
+              />
 
               <form onSubmit={submitComment} className="space-y-2">
                 <div className="flex items-center justify-between">
@@ -1103,16 +1162,6 @@ export function IssueDetail({
           </div>
         </div>
       </div>
-
-      <AIAgentStatusBar
-        sessionKey={sessionKey}
-        repoKey={repoKey}
-        onFinished={() => {
-          void loadIssue();
-          void loadComments(undefined, true);
-          onChanged();
-        }}
-      />
     </div>
   );
 }

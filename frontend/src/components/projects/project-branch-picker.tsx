@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { toaster } from "@/components/ui/toaster";
 import { useRepositoryChanges } from "@/hooks/use-repository-status";
 import {
+  LOCAL_REPOSITORY_UUID,
   chatCheckoutRequest,
   chatCheckoutSwitch,
   createProjectWorktree,
@@ -41,6 +42,7 @@ type Props = {
   uuid?: string;
   path?: string;
   project?: IProject;
+  projectKey?: string;
   onSelected?: () => void;
   inline?: boolean;
 };
@@ -56,6 +58,7 @@ export default function ProjectBranchPicker({
   uuid,
   path,
   project,
+  projectKey,
   onSelected,
   inline,
 }: Props) {
@@ -63,7 +66,8 @@ export default function ProjectBranchPicker({
   const currentSandbox = useSandboxProjectsStore((state) => state.currentSandbox);
   const activeProject =
     project || (currentSandbox?.filesystem_path === path ? currentSandbox : undefined);
-  const projectUuid = activeProject?.uuid;
+  const isLocalMode = uuid === LOCAL_REPOSITORY_UUID;
+  const projectUuid = projectKey || activeProject?.uuid;
   const repoPath = (path || activeProject?.filesystem_path || "").replace(/\/+$/, "");
 
   const conversationId = useChatStore((state) => state.conversationId);
@@ -172,9 +176,9 @@ export default function ProjectBranchPicker({
     return () => controller.abort();
   }, [open, uuid, repoPath]);
 
-  // Sync with existing conversation's bound worktree when opening a chat
+  // Sync with existing conversation's bound worktree when opening a chat (Cloud VMs only)
   useEffect(() => {
-    if (inline || !conversationId || !uuid || !repoPath || !projectUuid) return;
+    if (isLocalMode || inline || !conversationId || !uuid || !repoPath || !projectUuid) return;
     const controller = new AbortController();
     chatCheckoutRequest(uuid, conversationId, repoPath, controller.signal)
       .then((checkout) => {
@@ -240,7 +244,7 @@ export default function ProjectBranchPicker({
     setError(null);
     setForceRemovePath(null);
 
-    if (!inline && conversationId && uuid && repoPath) {
+    if (!isLocalMode && !inline && conversationId && uuid && repoPath) {
       setBusy(true);
       try {
         await selectChatWorktree(

@@ -305,9 +305,12 @@ class WorkspaceProviderKeySyncFromVMView(APIView):
                           '/home/user/.claude/.credentials.json'],
         'openai_sub': ['/home/workspace/.codex/auth.json', '/root/.codex/auth.json', '/home/user/.codex/auth.json'],
         'antigravity_sub': [
+            '/home/workspace/.gemini/antigravity-cli/antigravity-oauth-token-unified',
             '/home/workspace/.gemini/antigravity-cli/antigravity-oauth-token',
             '/home/workspace/.gemini/oauth_creds.json',
+            '/root/.gemini/antigravity-cli/antigravity-oauth-token-unified',
             '/root/.gemini/antigravity-cli/antigravity-oauth-token',
+            '/home/user/.gemini/antigravity-cli/antigravity-oauth-token-unified',
             '/home/user/.gemini/antigravity-cli/antigravity-oauth-token',
             '/root/.gemini/oauth_creds.json',
             '/home/user/.gemini/oauth_creds.json',
@@ -437,7 +440,9 @@ class WorkspaceProviderVMLoginPrepareView(APIView):
         'antigravity_sub': (
             'export PATH="/root/.gemini/bin:$HOME/.gemini/bin:/root/.local/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/root/.npm-global/bin:$PATH"; '
             'unset GOOGLE_API_KEY GEMINI_API_KEY AGY_ADC_AUTH; '
-            'rm -f ~/.gemini/antigravity-cli/antigravity-oauth-token /root/.gemini/antigravity-cli/antigravity-oauth-token /home/user/.gemini/antigravity-cli/antigravity-oauth-token '
+            'rm -f ~/.gemini/antigravity-cli/antigravity-oauth-token ~/.gemini/antigravity-cli/antigravity-oauth-token-unified* '
+            '/root/.gemini/antigravity-cli/antigravity-oauth-token /root/.gemini/antigravity-cli/antigravity-oauth-token-unified* '
+            '/home/user/.gemini/antigravity-cli/antigravity-oauth-token /home/user/.gemini/antigravity-cli/antigravity-oauth-token-unified* '
             '~/.gemini/oauth_creds.json /root/.gemini/oauth_creds.json /home/user/.gemini/oauth_creds.json 2>/dev/null; '
             '(command -v agy >/dev/null 2>&1 || curl -fsSL https://antigravity.google/cli/install.sh | bash) && '
             'agy -p "Say OK" --output-format text'

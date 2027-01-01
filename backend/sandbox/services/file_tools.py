@@ -696,17 +696,25 @@ def _run_xdotool(env: dict[str, str], *args: str) -> None:
         raise FileToolError(f"xdotool failed: {res.stderr.strip() or res.stdout.strip()}")
 
 
-# Chrome-family names the agent may ask for; the guest image ships Chromium, which is what Chrome is built on.
-_BROWSER_COMMANDS = {"chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome"}
-_BROWSER_FALLBACKS = ("chromium", "chromium-browser", "google-chrome-stable", "google-chrome")
+# Chrome-family names the agent may ask for; the guest image ships Google Chrome (with Chromium fallback on non-amd64).
+_BROWSER_COMMANDS = {"google-chrome", "google-chrome-stable", "chrome", "chromium", "chromium-browser"}
+_BROWSER_FALLBACKS = ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser")
+_BROWSER_DEFAULT_FLAGS = (
+    "--no-sandbox",
+    "--test-type",
+    "--disable-dev-shm-usage",
+    "--password-store=basic",
+    "--no-first-run",
+    "--no-default-browser-check",
+)
 
 
 def _resolve_launch_executable(name: str, env: dict[str, str]) -> tuple[str | None, str]:
     """Find the program to run for a desktop launch.
 
-    Returns (executable, note). A browser that is not installed under the requested name (typically
-    ``google-chrome`` on the Chromium-only guest image) maps to an installed Chrome-family browser instead of
-    failing; None means nothing suitable is installed.
+    Returns (executable, note). A browser that is not installed under the requested name maps to an
+    installed Chrome-family browser (preferring Google Chrome) instead of failing; None means nothing
+    suitable is installed.
     """
     import shutil
 
@@ -840,7 +848,7 @@ def desktop_control(
 
     elif action == "launch":
         if not command:
-            return {"error": "launch requires a command string or argv list (e.g. 'chromium https://example.com')."}
+            return {"error": "launch requires a command string or argv list (e.g. 'google-chrome https://example.com')."}
         argv = shlex.split(command) if isinstance(command, str) else [str(part) for part in command]
         if not argv:
             return {"error": "launch requires a non-empty command."}
@@ -848,11 +856,13 @@ def desktop_control(
         if resolved is None:
             return {
                 "error": f"'{argv[0]}' is not installed in this environment, so it cannot be launched on the desktop. "
-                "Use an installed application (for a web browser: chromium), or install it first with shell_exec.",
+                "Use an installed application (for a web browser: google-chrome), or install it first with shell_exec.",
             }
         argv = [resolved, *argv[1:]]
-        if os.path.basename(argv[0]) in _BROWSER_COMMANDS and "--no-sandbox" not in argv:
-            argv = [argv[0], "--no-sandbox", "--test-type", "--disable-dev-shm-usage", "--password-store=basic", *argv[1:]]
+        if os.path.basename(argv[0]) in _BROWSER_COMMANDS:
+            missing_flags = [flag for flag in _BROWSER_DEFAULT_FLAGS if flag not in argv]
+            if missing_flags:
+                argv = [argv[0], *missing_flags, *argv[1:]]
         cwd = str(_get_workspace_root())
         try:
             proc = subprocess.Popen(

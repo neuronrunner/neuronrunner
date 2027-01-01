@@ -10,7 +10,7 @@ import { LuTerminal, LuRefreshCw, LuEraser, LuPlus, LuX, LuChevronDown, LuEllips
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import useWorkspaceTabsStore, { IWorkspaceTab } from "@/stores/workspace-tabs";
 import useSandboxProjectsStore from "@/stores/sandbox-projects";
-import { useChatBranchStore } from "@/stores/chat-branch";
+import { getWorktreeProjectKey, useChatBranchStore } from "@/stores/chat-branch";
 import useAuthStore from "@/stores/auth";
 import { cn } from "@/lib/utils";
 import { authedAxios } from "@/lib/axios";
@@ -116,8 +116,27 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
   const token = useAuthStore((state) => state.token);
   const currentSandboxUuid = useSandboxProjectsStore((state) => state.currentSandbox?.uuid);
   const sandboxUuid = useSandboxProjectsStore((state) => state.currentSandbox?.uuid || state.workspaceSandbox?.uuid);
+  const [localTarget, setLocalTarget] = useState<{ kind: string; folderPath?: string; containerName?: string; workdir?: string } | null>(readLocalTerminalTarget());
+  const isLocalComputer = Boolean(
+    typeof window !== "undefined" &&
+      (window as any).nrDesktop?.localTerminal &&
+      (localTarget?.kind === "local" || localTarget?.kind === "folder" || (localTarget?.kind === "docker" && Boolean(localTarget?.containerName))),
+  );
+  const currentSandboxObj = useSandboxProjectsStore((state) => state.currentSandbox);
+  const terminalEffectiveProjectUuid =
+    localTarget?.kind === "docker"
+      ? null
+      : isLocalComputer
+        ? currentSandboxObj?.runtime_kind === "local"
+          ? currentSandboxObj.uuid
+          : null
+        : currentSandboxUuid;
+  const terminalWorktreeKey = getWorktreeProjectKey({
+    localTarget: isLocalComputer ? localTarget : null,
+    projectUuid: terminalEffectiveProjectUuid,
+  });
   const activeWorktreePath = useChatBranchStore((state) =>
-    currentSandboxUuid ? state.activeByProject[currentSandboxUuid]?.path || null : null,
+    terminalWorktreeKey ? state.activeByProject[terminalWorktreeKey]?.path || null : null,
   );
   const terminalTabs = useWorkspaceTabsStore((state) => isActive ? (pane === "right" ? state.splitTabs : state.tabs) : EMPTY_TABS).filter((t) => t.type === "terminal");
   const setActiveSplitTab = useWorkspaceTabsStore((state) => state.setActiveSplitTab);
@@ -134,15 +153,9 @@ export const TerminalTabView = React.memo<Props>(function TerminalTabView({ tab,
   const activeWorktreePathRef = useRef<string | null>(activeWorktreePath);
   activeWorktreePathRef.current = activeWorktreePath;
   const localSessionRef = useRef<{ sessionId: string; off: () => void } | null>(null);
-  const [localTarget, setLocalTarget] = useState<{ kind: string; folderPath?: string; containerName?: string; workdir?: string } | null>(readLocalTerminalTarget());
-  const isLocalComputer = Boolean(
-    typeof window !== "undefined" &&
-      (window as any).nrDesktop?.localTerminal &&
-      (localTarget?.kind === "local" || localTarget?.kind === "folder" || (localTarget?.kind === "docker" && Boolean(localTarget?.containerName))),
-  );
-  const localFolderPath = isLocalComputer && localTarget?.kind !== "docker" ? localTarget?.folderPath || "" : "";
+  const localFolderPath = isLocalComputer && localTarget?.kind !== "docker" ? (activeWorktreePath || localTarget?.folderPath || "") : "";
   const localDockerContainer = isLocalComputer && localTarget?.kind === "docker" ? localTarget?.containerName || "" : "";
-  const localDockerWorkdir = isLocalComputer && localTarget?.kind === "docker" ? localTarget?.workdir || "/workspace" : "";
+  const localDockerWorkdir = isLocalComputer && localTarget?.kind === "docker" ? (activeWorktreePath || localTarget?.workdir || "/workspace") : "";
   const termInstanceRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);

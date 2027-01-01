@@ -19,6 +19,7 @@ from chat.tools.display_image import handle_display_image
 from chat.tools.view_image import handle_view_image, VIEW_IMAGE_TOOL
 from chat.tools.web_search import WEB_SEARCH_TOOL
 from chat.tools.image_search import IMAGE_SEARCH_TOOL
+import chat.tools.worktrees  # noqa: F401 - registers worktree_* tool handlers
 
 logger = logging.getLogger(__name__)
 
@@ -347,6 +348,10 @@ def execute_builtin_tool_stream(user, tool_name: str, arguments: dict, conversat
                     arguments["_vm_uuid"] = str(sandbox.vm_id)
                 # A chat that picked its own branch works in a private worktree, never the shared project folder.
                 from sandbox.services.conversation_worktree import active_worktree_path
+                try:
+                    conversation.refresh_from_db(fields=["worktree_path"])
+                except Exception:  # noqa: BLE001
+                    pass
                 worktree = active_worktree_path(conversation, sandbox)
                 if worktree:
                     arguments["_workspace_root"] = worktree
@@ -784,7 +789,7 @@ BUILTIN_TOOLS = [
                     "keys": {"type": "array", "items": {"type": "string"}, "description": "Sequence of X11 key names to press in order."},
                     "text": {"type": "string", "description": "Literal UTF-8 text to paste/type into the focused field (for action='write')."},
                     "press_enter": {"type": "boolean", "default": False, "description": "Whether to press Return after writing text."},
-                    "command": {"type": "string", "description": "GUI application command to launch on DISPLAY :1 (e.g. 'chromium https://example.com' or 'xfce4-terminal'; 'google-chrome' is served by the installed Chromium)."},
+                    "command": {"type": "string", "description": "GUI application command to launch on DISPLAY :1 (e.g. 'google-chrome https://example.com' or 'xfce4-terminal'). Google Chrome is pre-installed and sandbox flags are added automatically."},
                     "path": {"type": "string", "description": "Optional workspace file path to save a screenshot (.png) or screen recording (.mp4)."},
                     "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30, "description": "Frame rate for start_recording (1-60)."},
                     "wait_ms": {"type": "integer", "minimum": 50, "maximum": 15000, "description": "Milliseconds to wait after the action before capturing the screenshot (or duration for action='wait')."},

@@ -30,7 +30,7 @@ import { repositoryRequest, type RepositoryChange, type RepositoryStatus } from 
 import { useRepositoryChanges } from "@/hooks/use-repository-status";
 import FileOperationProgress, { FileOperation } from "./file-operation-progress";
 import useSandboxProjectsStore from "@/stores/sandbox-projects";
-import { useChatBranchStore } from "@/stores/chat-branch";
+import { getWorktreeProjectKey, useChatBranchStore } from "@/stores/chat-branch";
 import useChatStore from "@/stores/chat";
 import useWorkspaceTabsStore from "@/stores/workspace-tabs";
 import useWorkspacesStore from "@/stores/workspaces";
@@ -157,11 +157,6 @@ export const FileSystemExplorer: React.FC = () => {
     desktopBridge?.localFs &&
       (activeLocalTarget?.kind === "local" || activeLocalTarget?.kind === "folder" || isLocalDocker),
   );
-  const localFolderTarget = isLocalDocker
-    ? `docker://${activeLocalTarget!.containerName}${(activeLocalTarget!.workdir || "/workspace").replace(/\/+$/, "") || "/workspace"}`
-    : isLocalComputer
-      ? activeLocalTarget?.folderPath?.replace(/\\/g, "/").replace(/\/+$/, "") || ""
-      : "";
   const [localFiles, setLocalFiles] = useState<IProjectFile[]>([]);
   const [localRoot, setLocalRoot] = useState<string>("");
   const [localError, setLocalError] = useState<string | null>(null);
@@ -171,9 +166,25 @@ export const FileSystemExplorer: React.FC = () => {
   const activeSandbox = currentSandbox?.workspace_uuid === workspaceUuid ? currentSandbox : filesystem;
   const cloudSandboxId = activeSandbox?.workspace_uuid === workspaceUuid ? activeSandbox?.uuid : undefined;
   const sandboxId = isLocalComputer ? LOCAL_REPOSITORY_UUID : cloudSandboxId;
+  const effectiveProjectUuid = isLocalDocker
+    ? null
+    : isLocalComputer
+      ? activeSandbox?.runtime_kind === "local"
+        ? activeSandbox.uuid
+        : null
+      : activeSandbox?.uuid;
+  const worktreeProjectKey = getWorktreeProjectKey({
+    localTarget: isLocalComputer ? activeLocalTarget : null,
+    projectUuid: effectiveProjectUuid,
+  });
   const activeWorktree = useChatBranchStore((state) =>
-    !isLocalComputer && activeSandbox?.uuid ? state.activeByProject[activeSandbox.uuid] || null : null,
+    worktreeProjectKey ? state.activeByProject[worktreeProjectKey] || null : null,
   );
+  const localFolderTarget = isLocalDocker
+    ? `docker://${activeLocalTarget!.containerName}${(activeWorktree && !activeWorktree.isMain ? activeWorktree.path : activeLocalTarget!.workdir || "/workspace").replace(/\/+$/, "") || "/workspace"}`
+    : isLocalComputer
+      ? (activeWorktree && !activeWorktree.isMain ? activeWorktree.path : activeLocalTarget?.folderPath || "").replace(/\\/g, "/").replace(/\/+$/, "")
+      : "";
   const activeRoot = useMemo(() => {
     if (isLocalComputer) {
       return (localRoot || localFolderTarget || "/").replace(/\/+$/, "") || "/";
