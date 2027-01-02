@@ -88,3 +88,30 @@ class BuiltinBrowserToolTests(TestCase):
         service.tools = None
         service._get_mcp_tools = lambda: []
         self.assertNotIn("browser", [tool["function"]["name"] for tool in service._merge_mcp_tools()])
+
+    def test_scroll_and_move_mouse_actions_dispatch_with_defaults_and_validation(self):
+        with patch("mcp.services.execute_tool", return_value=('{"status":"ok"}', 8)) as execute:
+            res = handle(self.user, self.arguments(action="scroll"))
+            self.assertEqual(res["result"], '{"status":"ok"}')
+            self.assertEqual(execute.call_args.kwargs["tool_name"], "browser_scroll")
+            self.assertEqual(execute.call_args.kwargs["arguments"], {"direction": "down", "amount": 5})
+
+            handle(self.user, self.arguments(action="move_mouse", x=320, y=240))
+            self.assertEqual(execute.call_args.kwargs["tool_name"], "browser_move_mouse")
+            self.assertEqual(execute.call_args.kwargs["arguments"], {"x": 320, "y": 240})
+
+            bad = handle(self.user, self.arguments(action="move_mouse"))
+            self.assertIn("error", bad)
+
+    def test_screenshot_attaches_structured_image_to_visual_context(self):
+        from chat.tools.view_image import image_context_from_tools
+
+        structured = {"status": "ok", "text": "Captured", "image_url": "data:image/png;base64,AAAA", "mime": "image/png"}
+        with patch("mcp.services.execute_tool", return_value=(structured, 14)) as execute:
+            res = handle(self.user, self.arguments(action="screenshot"))
+        self.assertTrue(execute.call_args.kwargs.get("structured_images"))
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["image_url"], "data:image/png;base64,AAAA")
+        ctx = image_context_from_tools([{"name": "browser", "result": res}])
+        self.assertIsNotNone(ctx)
+        self.assertEqual(ctx["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA")

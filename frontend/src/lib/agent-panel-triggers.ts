@@ -284,6 +284,26 @@ export function isDesktopTriggerToolCall(tc: ToolCallTriggerCandidate | null | u
   return false;
 }
 
+export function isLiveBrowserTriggerToolCall(tc: ToolCallTriggerCandidate | null | undefined): boolean {
+  const normalized = normalizeWorkspaceToolName(getRawToolName(tc)).toLowerCase();
+  if (!normalized) return false;
+  if (normalized === "browser") return true;
+  if (
+    normalized.startsWith("browser_") ||
+    normalized.includes("__browser_")
+  ) {
+    return true;
+  }
+  if (normalized === "call_mcp_tool" || normalized === "use_mcp_tool") {
+    const args = parseToolArgs(tc);
+    const wrappedTool = normalizeWorkspaceToolName(String(args.tool_name ?? args.tool ?? "")).toLowerCase();
+    if (wrappedTool === "browser" || wrappedTool.startsWith("browser_")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Returns a validated navigable URL/address when an agent calls the built-in
  * `browser` tool (action="navigate") or Playwright/MCP `browser_navigate` / `browser_open`.

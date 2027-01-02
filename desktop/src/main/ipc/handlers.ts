@@ -12,6 +12,7 @@ import type {
   SSHServerProfile,
   ServerProfile,
   LocalAgentTarget,
+  LocalBrowserBounds,
   StartLocalAgentRunInput,
 } from "../../shared/bridge-types";
 import type { ProfileStore } from "../profiles/profile-store";
@@ -25,6 +26,7 @@ import { getFileHost, type LocalWorkspaceFs } from "../local-workspace/local-fs"
 import type { LocalWorkspaceGit } from "../local-workspace/local-git";
 import { lintLocalFile } from "../local-workspace/local-linter";
 import type { LocalTerminalManager } from "../local-workspace/local-terminal";
+import type { LocalBrowserManager } from "../local-browser/local-browser-manager";
 import type { CloudSyncManager } from "../sync/sync-outbox";
 import type { NotificationManager } from "../integrations/notifications";
 import type { AppUpdaterManager } from "../integrations/updater";
@@ -42,6 +44,7 @@ export interface IPCServices {
   localFs: LocalWorkspaceFs;
   localGit: LocalWorkspaceGit;
   localTerminal: LocalTerminalManager;
+  localBrowser?: LocalBrowserManager;
   cloudSync: CloudSyncManager;
   notifications: NotificationManager;
   updater: AppUpdaterManager;
@@ -704,6 +707,29 @@ export function registerIpcHandlers(services: IPCServices): void {
   ipcMain.handle("nr:localTerm:close", (_event, sessionId: string) =>
     services.localTerminal.close(sessionId),
   );
+
+  // ─── Local Embedded Browser (WebContentsView + CDP) ────────────────────
+  ipcMain.handle("nr:localBrowser:getState", () =>
+    services.localBrowser?.getState() ?? {
+      url: "", title: "", loading: false, canGoBack: false, canGoForward: false,
+      attached: false, visible: false, interactive: false, agentActive: false, agentAction: "", agentLabel: "",
+    },
+  );
+  ipcMain.handle("nr:localBrowser:setBounds", (_event, bounds: LocalBrowserBounds) =>
+    services.localBrowser?.setBounds(bounds) ?? { ok: false },
+  );
+  ipcMain.handle("nr:localBrowser:setVisible", (_event, visible: boolean) =>
+    services.localBrowser?.setVisible(visible) ?? { ok: false },
+  );
+  ipcMain.handle("nr:localBrowser:setInteractive", (_event, interactive: boolean) =>
+    services.localBrowser?.setInteractive(interactive) ?? { ok: false },
+  );
+  ipcMain.handle("nr:localBrowser:navigate", (_event, url: string) =>
+    services.localBrowser ? services.localBrowser.navigateUser(url) : { ok: false, error: "Local browser unavailable." },
+  );
+  ipcMain.handle("nr:localBrowser:goBack", () => services.localBrowser?.goBack() ?? { ok: false });
+  ipcMain.handle("nr:localBrowser:goForward", () => services.localBrowser?.goForward() ?? { ok: false });
+  ipcMain.handle("nr:localBrowser:reload", () => services.localBrowser?.reload() ?? { ok: false });
 
   // ─── Auto-Updater (electron-updater) ───────────────────────────────────
   ipcMain.handle("nr:updater:getStatus", () => services.updater.getStatus());

@@ -10,6 +10,8 @@ import type {
   DockerInstallProgress,
   LocalAgentStreamEvent,
   LocalAgentTarget,
+  LocalBrowserBounds,
+  LocalBrowserState,
   LocalTerminalEvent,
   SSHServerProfile,
   ServerProfile,
@@ -159,6 +161,17 @@ const desktopBridge: DesktopBridgeAPI = {
     close: (sessionId: string) => ipcRenderer.invoke("nr:localTerm:close", sessionId),
   },
 
+  localBrowser: {
+    getState: () => ipcRenderer.invoke("nr:localBrowser:getState"),
+    setBounds: (bounds: LocalBrowserBounds) => ipcRenderer.invoke("nr:localBrowser:setBounds", bounds),
+    setVisible: (visible: boolean) => ipcRenderer.invoke("nr:localBrowser:setVisible", visible),
+    setInteractive: (interactive: boolean) => ipcRenderer.invoke("nr:localBrowser:setInteractive", interactive),
+    navigate: (url: string) => ipcRenderer.invoke("nr:localBrowser:navigate", url),
+    goBack: () => ipcRenderer.invoke("nr:localBrowser:goBack"),
+    goForward: () => ipcRenderer.invoke("nr:localBrowser:goForward"),
+    reload: () => ipcRenderer.invoke("nr:localBrowser:reload"),
+  },
+
   updater: {
     getStatus: () => ipcRenderer.invoke("nr:updater:getStatus"),
     checkForUpdates: () => ipcRenderer.invoke("nr:updater:checkForUpdates"),
@@ -206,6 +219,11 @@ const desktopBridge: DesktopBridgeAPI = {
       const listener = (_event: Electron.IpcRendererEvent, ev: LocalTerminalEvent) => cb(ev);
       ipcRenderer.on("nr:event:localTerminalEvent", listener);
       return () => ipcRenderer.removeListener("nr:event:localTerminalEvent", listener);
+    },
+    onLocalBrowserStateChanged: (cb: (state: LocalBrowserState) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, state: LocalBrowserState) => cb(state);
+      ipcRenderer.on("nr:event:localBrowserStateChanged", listener);
+      return () => ipcRenderer.removeListener("nr:event:localBrowserStateChanged", listener);
     },
     onCloudSyncStatusChanged: (cb: (status: CloudSyncStatus) => void) => {
       const listener = (_event: Electron.IpcRendererEvent, status: CloudSyncStatus) => cb(status);

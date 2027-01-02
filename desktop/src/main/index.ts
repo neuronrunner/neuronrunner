@@ -12,6 +12,7 @@ import { LocalAgentManager } from "./local-agent/local-agent-manager";
 import { LocalWorkspaceFs } from "./local-workspace/local-fs";
 import { LocalWorkspaceGit } from "./local-workspace/local-git";
 import { LocalTerminalManager } from "./local-workspace/local-terminal";
+import { LocalBrowserManager } from "./local-browser/local-browser-manager";
 import { CloudSyncManager } from "./sync/sync-outbox";
 import { NotificationManager } from "./integrations/notifications";
 import { AppUpdaterManager } from "./integrations/updater";
@@ -50,6 +51,7 @@ let oauthManager: OAuthFlowManager | null = null;
 let cloudSyncManager: CloudSyncManager | null = null;
 let localAgentManager: LocalAgentManager | null = null;
 let localTerminalManager: LocalTerminalManager | null = null;
+let localBrowserManager: LocalBrowserManager | null = null;
 let localRuntimeManager: LocalDockerRuntime | null = null;
 let appUpdaterManager: AppUpdaterManager | null = null;
 
@@ -202,10 +204,18 @@ app.whenReady().then(async () => {
     },
   });
 
+  localBrowserManager = new LocalBrowserManager({
+    getMainWindow: () => windowManager?.getMainWindow() ?? null,
+    onStateChange: (state) => {
+      windowManager?.sendToAll("nr:event:localBrowserStateChanged", state);
+    },
+  });
+
   localAgentManager = new LocalAgentManager({
     userDataDir,
     cloudSync: cloudSyncManager,
     getSyncCredentials,
+    getLocalBrowserEndpoint: () => localBrowserManager!.ensureControlServer(),
     onStreamEvent: (ev) => {
       windowManager?.sendToAll("nr:event:localAgentStream", ev);
     },
@@ -265,6 +275,7 @@ app.whenReady().then(async () => {
     localFs,
     localGit,
     localTerminal: localTerminalManager,
+    localBrowser: localBrowserManager,
     cloudSync: cloudSyncManager,
     notifications,
     updater: appUpdaterManager,
@@ -295,6 +306,7 @@ app.on("before-quit", (event) => {
   cloudSyncManager?.dispose();
   appUpdaterManager?.dispose();
   localTerminalManager?.closeAll();
+  localBrowserManager?.dispose();
   localRuntimeManager?.dispose();
   void Promise.allSettled([
     localAgentManager ? localAgentManager.stopAll() : Promise.resolve(),

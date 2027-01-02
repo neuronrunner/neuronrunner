@@ -5,6 +5,7 @@ No backend environment or credentials are copied into the guest.
 """
 import json
 import os
+import pwd
 import shlex
 import signal
 import subprocess
@@ -14,21 +15,40 @@ import threading
 MAX_MESSAGE = 4 * 1024 * 1024
 
 
+def _guest_home():
+    try:
+        pw_dir = pwd.getpwuid(os.getuid()).pw_dir
+        if pw_dir:
+            return pw_dir
+    except Exception:
+        pass
+    return '/root' if os.geteuid() == 0 else '/tmp'
+
+
 def run(request):
     command = shlex.split(request['command'])
     if not command:
         raise ValueError('An MCP server command is required.')
     # Only workspace defaults and this connector's explicit secrets reach MCP.
+    home = _guest_home()
+    path_entries = [
+        '/home/linuxbrew/.linuxbrew/bin',
+        os.path.join(home, '.local', 'bin'),
+        os.path.join(home, '.npm-global', 'bin'),
+        '/usr/local/bin',
+        '/usr/bin',
+        '/bin',
+    ]
     env = {
-        'PATH': '/usr/local/bin:/usr/bin:/bin:/root/.local/bin',
-        'HOME': '/root', 'LANG': 'C.UTF-8', 'TMPDIR': '/tmp',
+        'PATH': ':'.join(dict.fromkeys(path_entries)),
+        'HOME': home, 'LANG': 'C.UTF-8', 'TMPDIR': '/tmp',
         'WORKSPACE_ROOT': '/workspace',
         **{key: str(value) for key, value in request.get('env', {}).items()},
     }
     if os.path.basename(command[0]) in ('npx', 'npm'):
         # npm otherwise suppresses failing postinstall output for npx packages.
         env.setdefault('npm_config_foreground_scripts', 'true')
-        npx_cache = os.path.join(env.get('HOME', '/root'), '.npm', '_npx')
+        npx_cache = os.path.join(env.get('HOME', home), '.npm', '_npx')
         if os.path.isdir(npx_cache):
             for entry in os.listdir(npx_cache):
                 full = os.path.join(npx_cache, entry)
@@ -52,6 +72,10 @@ def run(request):
         if request.get('tool_name') is not None and 'prepare_playwright' in globals():
             phase = 'browser setup'
             prepare_playwright(command, env)
+            if 'execute_direct_browser_action' in globals():
+                direct = execute_direct_browser_action(request['tool_name'], request.get('arguments', {}), env)
+                if direct is not None:
+                    return direct
             phase = 'startup and initialization'
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -145,11 +169,26 @@ def run(request):
                     return tools
                 params = {'cursor': cursor}
             raise RuntimeError('MCP server returned too many tool catalog pages.')
+        if 'visual_browser_pre_action' in globals():
+            visual_browser_pre_action(request['tool_name'], request.get('arguments', {}), env)
         result = rpc('tools/call', {'name': request['tool_name'], 'arguments': request.get('arguments', {})})
-        texts = [str(item.get('text', item.get('data', item))) for item in result.get('content', [])]
-        text = '\n'.join(texts) if texts else json.dumps(result)
+        content_items = result.get('content', []) if isinstance(result, dict) else []
+        image_block = None
+        texts = []
+        for item in content_items:
+            if not isinstance(item, dict):
+                texts.append(str(item))
+                continue
+            if request.get('structured_images') and item.get('type') == 'image' and item.get('data') and image_block is None:
+                mime = str(item.get('mimeType') or 'image/png')
+                image_block = {'image_url': f"data:{mime};base64,{item['data']}", 'mime': mime}
+                continue
+            texts.append(str(item.get('text', item.get('data', item))))
+        text = '\n'.join(texts) if texts else ('' if image_block else json.dumps(result))
         if result.get('isError'):
             raise RuntimeError('MCP tool execution failed: ' + text)
+        if image_block is not None:
+            return {'status': 'ok', 'text': text, **image_block}
         return text
     except Exception as exc:
         failure = exc

@@ -20,7 +20,8 @@ def authorized_workspace(user_uuid, workspace_uuid):
     return workspace
 
 
-def run_stdio(command, env_json, *, user_uuid, workspace_uuid, timeout, tool_name=None, arguments=None):
+def run_stdio(command, env_json, *, user_uuid, workspace_uuid, timeout, tool_name=None, arguments=None,
+              structured_images=False):
     # Check membership on every operation, including discovery and existing chats.
     # Never use a local subprocess as a fallback when provisioning/exec fails.
     workspace = authorized_workspace(user_uuid, workspace_uuid)
@@ -32,17 +33,25 @@ def run_stdio(command, env_json, *, user_uuid, workspace_uuid, timeout, tool_nam
     if tool_name is not None and managed_playwright(command, env_json or {}):
         startup_timeout = max(startup_timeout, 360)
     execution_timeout = startup_timeout + timeout + 5
-    request = json.dumps({
+    payload = {
         'command': command, 'env': env_json or {}, 'timeout': timeout,
         'startup_timeout': startup_timeout,
         'tool_name': tool_name, 'arguments': arguments or {},
-    })
+    }
+    if structured_images:
+        payload['structured_images'] = True
+    request = json.dumps(payload)
     if len(request.encode()) > 65536:
         raise ValidationError('MCP request exceeds the sandbox transport limit (64 KiB).')
     project = SandboxBootstrapService.ensure_workspace_sandbox(workspace)
     runtime = get_sandbox_manager().get_or_create(project)
-    code = Path(__file__).with_name('stdio_guest.py').read_text(encoding='utf-8')
-    code = Path(__file__).with_name('playwright_guest.py').read_text(encoding='utf-8') + '\n' + code
+    base_dir = Path(__file__).parent
+    parts = [
+        (base_dir / 'cdp_cursor_bridge.py').read_text(encoding='utf-8'),
+        (base_dir / 'playwright_guest.py').read_text(encoding='utf-8'),
+        (base_dir / 'stdio_guest.py').read_text(encoding='utf-8'),
+    ]
+    code = '\n'.join(parts)
     process = runtime.exec('python3', '-I', '-u', '-c', code, request, timeout=execution_timeout)
     # Read before waiting: Docker/remote pipes can fill while producing output.
     output = process.stdout.read()

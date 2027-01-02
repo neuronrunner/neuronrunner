@@ -23,6 +23,7 @@ function loadTsModule(relPath) {
 const {
   normalizeWorkspaceToolName,
   isDesktopTriggerToolCall,
+  isLiveBrowserTriggerToolCall,
   extractBrowserTriggerUrl,
   extractWorktreeSyncEvent,
   getToolCallTriggerKey,
@@ -52,6 +53,10 @@ test("isDesktopTriggerToolCall detects desktop across Neuron Agent and all BYOS 
     true,
   );
   assert.equal(isDesktopTriggerToolCall({ name: "browser" }), false);
+  assert.equal(isLiveBrowserTriggerToolCall({ name: "browser" }), true);
+  assert.equal(isLiveBrowserTriggerToolCall({ name: "mcp__neuronrunner__browser" }), true);
+  assert.equal(isLiveBrowserTriggerToolCall({ name: "browser_scroll" }), true);
+  assert.equal(isLiveBrowserTriggerToolCall({ name: "file_read" }), false);
 });
 
 test("isDesktopTriggerToolCall detects GUI browser/desktop shell launches without false positives", () => {

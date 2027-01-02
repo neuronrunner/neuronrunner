@@ -18,8 +18,9 @@ DESKTOP_TOOL_SCHEMA: dict[str, Any] = {
         "Control the live Linux desktop (DISPLAY :1, with virtual audio sink nr_speaker). "
         "Starts the desktop automatically if not running. "
         "Supports screenshot, click, double_click, right_click, move_mouse, drag, scroll, press, write, "
-        "launch, wait, screen_size, start_recording (captures video + audio to MP4), and stop_recording. "
-        "By default, visual actions automatically capture an updated screenshot and attach it to your visual context."
+        "launch, wait, screen_size, resize, start_recording (captures video + audio to MP4), and stop_recording. "
+        "Mouse actions glide visibly and smoothly on screen by default, and visual actions automatically capture "
+        "an updated screenshot and attach it to your visual context."
     ),
     "inputSchema": {
         "type": "object",
@@ -39,6 +40,7 @@ DESKTOP_TOOL_SCHEMA: dict[str, Any] = {
                     "launch",
                     "wait",
                     "screen_size",
+                    "resize",
                     "start_recording",
                     "stop_recording",
                 ],
@@ -48,6 +50,8 @@ DESKTOP_TOOL_SCHEMA: dict[str, Any] = {
             "y": {"type": "integer", "description": "Vertical pixel coordinate on the guest display."},
             "to_x": {"type": "integer", "description": "Destination X coordinate for drag."},
             "to_y": {"type": "integer", "description": "Destination Y coordinate for drag."},
+            "width": {"type": "integer", "description": "Target display width for action='resize' (320-4096)."},
+            "height": {"type": "integer", "description": "Target display height for action='resize' (200-2160)."},
             "button": {"type": "string", "enum": ["left", "middle", "right"], "default": "left"},
             "count": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1, "description": "Click count (1-3)."},
             "direction": {"type": "string", "enum": ["up", "down", "left", "right"], "default": "down"},
@@ -61,6 +65,7 @@ DESKTOP_TOOL_SCHEMA: dict[str, Any] = {
             "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30, "description": "Frame rate for start_recording (1-60)."},
             "wait_ms": {"type": "integer", "minimum": 50, "maximum": 15000, "description": "Milliseconds to wait after the action before capturing the screenshot (or duration for action='wait')."},
             "include_screenshot": {"type": "boolean", "default": True, "description": "Automatically capture and attach a screenshot after the action."},
+            "animate": {"type": "boolean", "default": True, "description": "Glide the visible cursor smoothly along a curve instead of teleporting."},
         },
         "required": ["action"],
     },

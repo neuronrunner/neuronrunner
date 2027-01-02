@@ -25,8 +25,11 @@ WEB_PORT = 6080
 NOVNC_INTERNAL_PORT = 6081
 AUDIO_SINK = 'nr_speaker'
 AUDIO_PATH = '/_neuronrunner_audio'
+CURSOR_PATH = '/_neuronrunner_cursor'
+PROXY_VERSION = 2
 WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 RUNTIME_DIR = Path('/tmp/neuronrunner-desktop-runtime')
+CURSOR_EVENTS_PATH = RUNTIME_DIR / 'cursor-events.jsonl'
 LOCK_PATH = Path('/tmp/neuronrunner-desktop.lock')
 STATE_PATH = Path('/tmp/neuronrunner-desktop-state.json')
 LOG_PATH = Path('/tmp/neuronrunner-desktop.log')
@@ -570,6 +573,63 @@ NOVNC_AUDIO_SCRIPT = (
 )
 
 
+NOVNC_CURSOR_SCRIPT = (
+    '<style id="nr-novnc-cursor-style">'
+    '#nr-cursor-layer{position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}'
+    '#nr-cursor-drag-svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;}'
+    '#nr-cursor-node{position:absolute;left:0;top:0;opacity:0;transform:translate3d(-100px,-100px,0);transition:opacity .22s ease;will-change:transform,opacity;}'
+    '#nr-cursor-node.visible{opacity:1;}'
+    '#nr-cursor-arrow{display:block;width:24px;height:24px;filter:drop-shadow(0 2px 5px rgba(0,0,0,.55));transition:transform 90ms ease;}'
+    '#nr-cursor-node.pressing #nr-cursor-arrow{transform:scale(.84);}'
+    '#nr-cursor-badge{position:absolute;left:18px;top:18px;display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;background:rgba(10,10,18,.88);border:1px solid rgba(129,140,248,.48);color:#f4f4f5;font-size:11px;font-weight:500;line-height:1.2;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.38);backdrop-filter:blur(6px);}'
+    '#nr-cursor-badge:empty{display:none;}'
+    '#nr-cursor-dot{width:6px;height:6px;border-radius:999px;background:#818cf8;box-shadow:0 0 8px #818cf8;flex-shrink:0;}'
+    '#nr-cursor-scroll{position:absolute;left:22px;top:-4px;width:20px;height:20px;border-radius:999px;background:rgba(99,102,241,.92);color:#fff;font-size:12px;font-weight:700;display:none;align-items:center;justify-content:center;box-shadow:0 2px 10px rgba(99,102,241,.5);animation:nr-scroll-pulse .45s ease-in-out infinite alternate;}'
+    '#nr-cursor-scroll.show{display:flex;}'
+    '.nr-ripple{position:absolute;width:14px;height:14px;margin-left:-7px;margin-top:-7px;border-radius:999px;border:2.5px solid #818cf8;background:rgba(99,102,241,.22);pointer-events:none;animation:nr-ripple-out .52s cubic-bezier(.16,1,.3,1) forwards;}'
+    '.nr-ripple.right{border-color:#f59e0b;background:rgba(245,158,11,.22);}'
+    '@keyframes nr-ripple-out{0%{transform:scale(.45);opacity:.95;}100%{transform:scale(3.1);opacity:0;}}'
+    '@keyframes nr-scroll-pulse{0%{transform:translateY(-2px);}100%{transform:translateY(2px);}}'
+    '</style>'
+    '<script id="nr-novnc-cursor">(function(){'
+    'var ws=null,retry=null,backoff=1000,layer=null,node=null,badge=null,badgeText=null,scrollEl=null,dragSvg=null,dragLine=null,dragDot=null;'
+    'var curX=0,curY=0,screenW=1600,screenH=900,hasPos=false,animId=0,idleTimer=0,scrollTimer=0,pressTimer=0,interacting=false,dragging=false,dragStartX=0,dragStartY=0,activeState=false;'
+    'function emitState(active,action,label,source){activeState=active;try{window.parent.postMessage({type:"nr-desktop-agent-state",active:Boolean(active),action:action||"",label:label||"",source:source||"desktop"},"*");}catch(e){}}'
+    'function ensureDom(){if(layer)return;layer=document.createElement("div");layer.id="nr-cursor-layer";'
+    'layer.innerHTML=\'<svg id="nr-cursor-drag-svg"><line id="nr-drag-line" x1="0" y1="0" x2="0" y2="0" stroke="#818cf8" stroke-width="2" stroke-dasharray="5 4" stroke-linecap="round" opacity="0"/><circle id="nr-drag-dot" cx="0" cy="0" r="4.5" fill="#6366f1" stroke="#fff" stroke-width="1.5" opacity="0"/></svg>\''
+    '+\'<div id="nr-cursor-node"><svg id="nr-cursor-arrow" viewBox="0 0 24 24" fill="none"><path d="M3.5 2.5L19.5 11.2L12.4 13.1L9.6 20.2L3.5 2.5Z" fill="#6366f1" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/></svg><div id="nr-cursor-scroll"></div><div id="nr-cursor-badge"><span id="nr-cursor-dot"></span><span id="nr-cursor-text"></span></div></div>\';'
+    'document.body.appendChild(layer);node=document.getElementById("nr-cursor-node");badge=document.getElementById("nr-cursor-badge");badgeText=document.getElementById("nr-cursor-text");scrollEl=document.getElementById("nr-cursor-scroll");dragSvg=document.getElementById("nr-cursor-drag-svg");dragLine=document.getElementById("nr-drag-line");dragDot=document.getElementById("nr-drag-dot");}'
+    'function getCanvasRect(){var c=document.querySelector("#noVNC_screen canvas")||document.querySelector("canvas");if(c){var r=c.getBoundingClientRect();if(r.width>10&&r.height>10)return r;}return {left:0,top:0,width:window.innerWidth||1,height:window.innerHeight||1};}'
+    'function mapPt(gx,gy){var r=getCanvasRect();var sw=Math.max(1,screenW),sh=Math.max(1,screenH);return [r.left+(gx/sw)*r.width,r.top+(gy/sh)*r.height];}'
+    'function renderPos(gx,gy){curX=gx;curY=gy;hasPos=true;if(!node)return;var p=mapPt(gx,gy);node.style.transform="translate3d("+p[0].toFixed(1)+"px,"+p[1].toFixed(1)+"px,0)";if(dragging&&dragLine&&dragDot){var s=mapPt(dragStartX,dragStartY);dragLine.setAttribute("x1",s[0].toFixed(1));dragLine.setAttribute("y1",s[1].toFixed(1));dragLine.setAttribute("x2",p[0].toFixed(1));dragLine.setAttribute("y2",p[1].toFixed(1));dragLine.setAttribute("opacity","0.9");dragDot.setAttribute("cx",s[0].toFixed(1));dragDot.setAttribute("cy",s[1].toFixed(1));dragDot.setAttribute("opacity","0.95");}}'
+    'function clearDrag(){dragging=false;if(dragLine)dragLine.setAttribute("opacity","0");if(dragDot)dragDot.setAttribute("opacity","0");}'
+    'function setLabel(lbl){if(!badge||!badgeText)return;if(lbl){badgeText.textContent=lbl;badge.style.display="inline-flex";}else{badgeText.textContent="";badge.style.display="none";}}'
+    'function spawnRipple(gx,gy,isRight,delay){setTimeout(function(){if(!layer||interacting)return;var p=mapPt(gx,gy);var el=document.createElement("div");el.className="nr-ripple"+(isRight?" right":"");el.style.left=p[0].toFixed(1)+"px";el.style.top=p[1].toFixed(1)+"px";layer.appendChild(el);setTimeout(function(){el.remove();},560);},delay||0);}'
+    'function bumpIdle(action,label,source){if(idleTimer)clearTimeout(idleTimer);if(node)node.classList.add("visible");emitState(true,action,label,source);idleTimer=setTimeout(function(){if(node)node.classList.remove("visible");clearDrag();emitState(false,"","",source);},3200);}'
+    'function animateAlong(pts,dur){if(animId){cancelAnimationFrame(animId);animId=0;}if(!pts||!pts.length)return;if(!dur||dur<=16||pts.length===1){renderPos(pts[pts.length-1][0],pts[pts.length-1][1]);return;}var start=performance.now();function step(now){var p=Math.min(1,(now-start)/dur);var idx=Math.min(pts.length-1,Math.floor(p*(pts.length-1)));var next=Math.min(pts.length-1,idx+1);var local=(p*(pts.length-1))-idx;var gx=pts[idx][0]+(pts[next][0]-pts[idx][0])*local;var gy=pts[idx][1]+(pts[next][1]-pts[idx][1])*local;renderPos(gx,gy);if(p<1){animId=requestAnimationFrame(step);}else{animId=0;renderPos(pts[pts.length-1][0],pts[pts.length-1][1]);}}animId=requestAnimationFrame(step);}'
+    'function handleEvent(ev){if(!ev||ev.type==="ping")return;ensureDom();if(typeof ev.screen_w==="number"&&ev.screen_w>0)screenW=ev.screen_w;if(typeof ev.screen_h==="number"&&ev.screen_h>0)screenH=ev.screen_h;var t=ev.type||"";var lbl=ev.label||"";var src=ev.source||"desktop";'
+    'if(t==="idle"){if(node)node.classList.remove("visible");clearDrag();emitState(false,"","",src);return;}'
+    'setLabel(lbl);bumpIdle(t,lbl,src);'
+    'if((t==="move"||t==="drag_move")&&Array.isArray(ev.points)&&ev.points.length){var pts=ev.points.slice();if(typeof ev.x==="number"&&typeof ev.y==="number")pts.unshift([ev.x,ev.y]);if(t==="drag_move")dragging=true;animateAlong(pts,Number(ev.duration_ms)||180);return;}'
+    'if(typeof ev.to_x==="number"&&typeof ev.to_y==="number"&&(t==="move"||t==="drag_move")){if(t==="drag_move")dragging=true;animateAlong([[typeof ev.x==="number"?ev.x:curX,typeof ev.y==="number"?ev.y:curY],[ev.to_x,ev.to_y]],Number(ev.duration_ms)||180);return;}'
+    'if(typeof ev.x==="number"&&typeof ev.y==="number"){renderPos(ev.x,ev.y);}'
+    'if(t==="click"||t==="double_click"||t==="right_click"){if(node){node.classList.add("pressing");if(pressTimer)clearTimeout(pressTimer);pressTimer=setTimeout(function(){node&&node.classList.remove("pressing");},130);}var isR=t==="right_click"||ev.button==="right";spawnRipple(curX,curY,isR,0);if(t==="double_click"||ev.count===2)spawnRipple(curX,curY,false,140);}'
+    'else if(t==="drag_start"){dragging=true;dragStartX=curX;dragStartY=curY;renderPos(curX,curY);}'
+    'else if(t==="drag_end"){clearDrag();}'
+    'else if(t==="scroll"&&scrollEl){var arrows={up:"\u2191",down:"\u2193",left:"\u2190",right:"\u2192"};scrollEl.textContent=arrows[ev.direction]||"\u2195";scrollEl.classList.add("show");if(scrollTimer)clearTimeout(scrollTimer);scrollTimer=setTimeout(function(){scrollEl&&scrollEl.classList.remove("show");},Math.max(500,(Number(ev.duration_ms)||240)+260));}}'
+    'function connect(){if(ws)return;var proto=location.protocol==="https:"?"wss:":"ws:";try{ws=new WebSocket(proto+"//"+location.host+"/_neuronrunner_cursor");}catch(e){ws=null;schedule();return;}'
+    'ws.onopen=function(){backoff=1000;};'
+    'ws.onmessage=function(m){if(typeof m.data!=="string")return;try{handleEvent(JSON.parse(m.data));}catch(e){}};'
+    'ws.onclose=function(){ws=null;schedule();};'
+    'ws.onerror=function(){try{ws.close();}catch(e){}};};'
+    'function schedule(){if(retry)return;var wait=backoff;backoff=Math.min(5000,backoff*1.6);retry=setTimeout(function(){retry=null;connect();},wait);}'
+    'window.addEventListener("resize",function(){if(hasPos)renderPos(curX,curY);});'
+    'window.addEventListener("message",function(m){var d=m&&m.data;if(!d||d.type!=="nr-desktop-user-interacting")return;interacting=Boolean(d.interacting);if(layer)layer.style.display=interacting?"none":"block";});'
+    'if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",connect);}else{setTimeout(connect,120);}'
+    '})();</script>'
+)
+
+
 def configure_novnc_files():
     novnc_dir = find_novnc_dir()
     if not novnc_dir:
@@ -597,15 +657,22 @@ def configure_novnc_files():
                 '#noVNC_control_bar_anchor { display: none !important; }</style>'
             )
             if 'nr-novnc-no-scroll' in updated:
-                updated = re.sub(r'<style id="nr-novnc-no-scroll">.*?</style>', style_tag, updated, flags=re.DOTALL)
+                updated = re.sub(r'<style id="nr-novnc-no-scroll">.*?</style>', lambda _: style_tag, updated, flags=re.DOTALL)
             elif '</head>' in updated:
                 updated = updated.replace('</head>', f'{style_tag}</head>')
             if 'nr-novnc-audio' in updated:
-                updated = re.sub(r'<script id="nr-novnc-audio">.*?</script>', NOVNC_AUDIO_SCRIPT, updated, flags=re.DOTALL)
+                updated = re.sub(r'<script id="nr-novnc-audio">.*?</script>', lambda _: NOVNC_AUDIO_SCRIPT, updated, flags=re.DOTALL)
             elif '</body>' in updated:
                 updated = updated.replace('</body>', f'{NOVNC_AUDIO_SCRIPT}</body>')
             elif '</head>' in updated:
                 updated = updated.replace('</head>', f'{NOVNC_AUDIO_SCRIPT}</head>')
+            updated = re.sub(r'<style id="nr-novnc-cursor-style">.*?</style>', '', updated, flags=re.DOTALL)
+            if 'nr-novnc-cursor' in updated:
+                updated = re.sub(r'<script id="nr-novnc-cursor">.*?</script>', lambda _: NOVNC_CURSOR_SCRIPT, updated, flags=re.DOTALL)
+            elif '</body>' in updated:
+                updated = updated.replace('</body>', f'{NOVNC_CURSOR_SCRIPT}</body>')
+            elif '</head>' in updated:
+                updated = updated.replace('</head>', f'{NOVNC_CURSOR_SCRIPT}</head>')
             if updated != html:
                 vnc_html.write_text(updated)
     except OSError:
@@ -651,9 +718,9 @@ def ensure_audio(env: dict | None = None) -> bool:
         return False
 
 
-def _audio_ws_handshake(header: bytes) -> bytes | None:
+def _ws_handshake_for(header: bytes, expected_path: str) -> bytes | None:
     request_line = header.split(b'\r\n', 1)[0].decode('latin-1', errors='ignore').split()
-    if len(request_line) != 3 or urlsplit(request_line[1]).path != AUDIO_PATH:
+    if len(request_line) != 3 or urlsplit(request_line[1]).path != expected_path:
         return None
     ws_key = None
     has_upgrade = False
@@ -678,6 +745,14 @@ def _audio_ws_handshake(header: bytes) -> bytes | None:
     ).encode('ascii')
 
 
+def _audio_ws_handshake(header: bytes) -> bytes | None:
+    return _ws_handshake_for(header, AUDIO_PATH)
+
+
+def _cursor_ws_handshake(header: bytes) -> bytes | None:
+    return _ws_handshake_for(header, CURSOR_PATH)
+
+
 def _ws_binary_frame(payload: bytes) -> bytes:
     length = len(payload)
     if length < 126:
@@ -685,6 +760,103 @@ def _ws_binary_frame(payload: bytes) -> bytes:
     if length < 65536:
         return b'\x82\x7e' + length.to_bytes(2, 'big') + payload
     return b'\x82\x7f' + length.to_bytes(8, 'big') + payload
+
+
+def _ws_text_frame(payload: bytes | str) -> bytes:
+    data = payload.encode('utf-8') if isinstance(payload, str) else payload
+    length = len(data)
+    if length < 126:
+        return bytes([0x81, length]) + data
+    if length < 65536:
+        return b'\x81\x7e' + length.to_bytes(2, 'big') + data
+    return b'\x81\x7f' + length.to_bytes(8, 'big') + data
+
+
+async def _stream_cursor_ws(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, handshake: bytes):
+    writer.write(handshake)
+    await writer.drain()
+
+    async def pump_cursor():
+        inode = None
+        offset = 0
+        initialized = False
+        last_ts = 0.0
+        last_ping = time.monotonic()
+        path = str(CURSOR_EVENTS_PATH)
+        while True:
+            try:
+                st = os.stat(path)
+                if not initialized:
+                    initialized = True
+                    inode = st.st_ino
+                    offset = st.st_size
+                    if st.st_size > 0:
+                        with open(path, 'rb') as fh:
+                            fh.seek(max(0, st.st_size - 4096))
+                            lines = fh.read().splitlines()
+                            if lines:
+                                last = lines[-1].decode('utf-8', 'ignore').strip()
+                                try:
+                                    ev = json.loads(last)
+                                    ev_ts = float(ev.get('ts', 0)) if isinstance(ev, dict) else 0.0
+                                    if isinstance(ev, dict) and time.time() - ev_ts < 2.0:
+                                        last_ts = max(last_ts, ev_ts)
+                                        writer.write(_ws_text_frame(last))
+                                        await writer.drain()
+                                except Exception:
+                                    pass
+                else:
+                    rotated = False
+                    if st.st_ino != inode or st.st_size < offset:
+                        inode = st.st_ino
+                        offset = 0
+                        rotated = True
+                    if st.st_size > offset:
+                        with open(path, 'rb') as fh:
+                            fh.seek(offset)
+                            chunk = fh.read(65536)
+                            offset += len(chunk)
+                        now_wall = time.time()
+                        for raw in chunk.splitlines():
+                            line = raw.decode('utf-8', 'ignore').strip()
+                            if line.startswith('{') and line.endswith('}'):
+                                try:
+                                    ev = json.loads(line)
+                                    ev_ts = float(ev.get('ts', 0)) if isinstance(ev, dict) else 0.0
+                                except Exception:
+                                    ev_ts = 0.0
+                                if rotated and ev_ts and (ev_ts <= last_ts or now_wall - ev_ts > 3.0):
+                                    continue
+                                if ev_ts > last_ts:
+                                    last_ts = ev_ts
+                                writer.write(_ws_text_frame(line))
+                                await writer.drain()
+            except FileNotFoundError:
+                initialized = True
+                inode = None
+                offset = 0
+            except OSError:
+                pass
+            now = time.monotonic()
+            if now - last_ping >= 15.0:
+                last_ping = now
+                writer.write(_ws_text_frame('{"type":"ping"}'))
+                await writer.drain()
+            await asyncio.sleep(0.02)
+
+    async def watch_client():
+        while True:
+            data = await reader.read(256)
+            if not data or (data[0] & 0x0F) == 0x08:
+                break
+
+    tasks = [asyncio.create_task(pump_cursor()), asyncio.create_task(watch_client())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _stream_audio_ws(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, handshake: bytes):
@@ -768,6 +940,11 @@ async def _handle_proxy_client(client_reader: asyncio.StreamReader, client_write
         handshake = _audio_ws_handshake(header)
         if handshake is not None:
             await _stream_audio_ws(client_reader, client_writer, handshake)
+            return
+
+        cursor_handshake = _cursor_ws_handshake(header)
+        if cursor_handshake is not None:
+            await _stream_cursor_ws(client_reader, client_writer, cursor_handshake)
             return
 
         upstream_reader, upstream_writer = await asyncio.open_connection('127.0.0.1', NOVNC_INTERNAL_PORT)
@@ -1140,6 +1317,13 @@ def _session_healthy() -> bool:
         return False
     if is_proc_running('fluxbox'):
         return False
+    if STATE_PATH.is_file():
+        try:
+            cur = json.loads(STATE_PATH.read_text())
+            if int(cur.get('proxy_version') or 0) < PROXY_VERSION:
+                return False
+        except (OSError, ValueError, TypeError):
+            pass
     return is_proc_running('xfce4-session') or is_proc_running('xfwm4')
 
 
@@ -1153,7 +1337,7 @@ def _write_state(status: str, pid: int | None = None, *, only_if_pid: int | None
             except (OSError, ValueError, TypeError):
                 pass
         tmp = STATE_PATH.with_suffix('.tmp')
-        tmp.write_text(json.dumps({'status': status, 'pid': pid or os.getpid()}))
+        tmp.write_text(json.dumps({'status': status, 'pid': pid or os.getpid(), 'proxy_version': PROXY_VERSION}))
         tmp.replace(STATE_PATH)
     except OSError:
         pass

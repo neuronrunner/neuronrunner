@@ -84,7 +84,8 @@ def execute_tool(transport: str, command: str | None, url: str | None,
                  arguments: dict, timeout: float = 15.0,
                  server_uuid: str | None = None, user_uuid: str | None = None,
                  http_transport: str = 'sse', headers_json: dict | None = None,
-                 workspace_uuid: str | None = None) -> tuple[str, int]:
+                 workspace_uuid: str | None = None,
+                 structured_images: bool = False) -> tuple[str, int]:
     """Execute a tool call and return (result, duration_ms)."""
     import time
     start = time.perf_counter()
@@ -92,9 +93,10 @@ def execute_tool(transport: str, command: str | None, url: str | None,
     try:
         if transport == 'stdio' and command:
             from .sandbox_transport import run_stdio
+            extra = {'structured_images': True} if structured_images else {}
             result = run_stdio(command, env_json, user_uuid=user_uuid,
                                workspace_uuid=workspace_uuid, timeout=timeout,
-                               tool_name=tool_name, arguments=arguments)
+                               tool_name=tool_name, arguments=arguments, **extra)
         elif transport == 'http' and url:
             result = _oauth_http_call(server_uuid, url, headers_json,
                 lambda headers: _run_async(_execute_http(url, tool_name, arguments, http_transport, headers), timeout))
