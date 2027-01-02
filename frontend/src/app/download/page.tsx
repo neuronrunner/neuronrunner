@@ -20,16 +20,20 @@ import { IoLogoGithub } from "react-icons/io5";
 import Landing3DShowcase from "@/components/landing/landing-3d-showcase";
 import NeuronLogo from "@/components/neuron-logo";
 import { SEO } from "@/components/seo";
+import bundledReleases from "@/data/changelog-releases.json";
+import {
+  fetchLiveReleases,
+  findLatestDesktopRelease,
+  readCachedReleases,
+  writeCachedReleases,
+  type RawRelease,
+  type ReleaseAsset,
+} from "@/lib/changelog";
+import { env } from "@/lib/env";
 import { cn } from "@/lib/utils";
 import useSignupStore from "@/stores/signup";
 
 type DetectedOS = "mac-arm64" | "mac-x64" | "win" | "linux-deb" | "linux-appimage";
-
-interface ReleaseAsset {
-  name: string;
-  browser_download_url: string;
-  size?: number;
-}
 
 interface DesktopReleaseInfo {
   version: string;
@@ -48,7 +52,25 @@ interface DesktopReleaseInfo {
 }
 
 const REPO_RELEASES_URL = "https://github.com/neuronrunner/neuronrunner/releases";
-const REPO_RELEASES_API = "https://api.github.com/repos/neuronrunner/neuronrunner/releases?per_page=15";
+
+function toDesktopReleaseInfo(raw: RawRelease | null): DesktopReleaseInfo {
+  if (!raw) {
+    return {
+      version: "0.2.7",
+      tag: "desktop-v0.2.7",
+      releaseUrl: REPO_RELEASES_URL,
+      assets: {},
+    };
+  }
+  const cleanVersion = raw.tag.replace(/^desktop-v/i, "").replace(/^v/i, "") || "0.2.7";
+  return {
+    version: cleanVersion,
+    tag: raw.tag,
+    publishedAt: raw.published_at,
+    releaseUrl: raw.html_url || REPO_RELEASES_URL,
+    assets: matchDesktopAssets(Array.isArray(raw.assets) ? raw.assets : []),
+  };
+}
 
 function detectVisitorOS(): DetectedOS {
   if (typeof navigator === "undefined") return "mac-arm64";
@@ -166,11 +188,10 @@ export default function DownloadPage() {
   const openSignup = useSignupStore((s) => s.setOpen);
 
   const [detectedOS, setDetectedOS] = useState<DetectedOS>("mac-arm64");
-  const [release, setRelease] = useState<DesktopReleaseInfo>({
-    version: "0.1.0",
-    tag: "desktop-v0.1.0",
-    releaseUrl: REPO_RELEASES_URL,
-    assets: {},
+  const [release, setRelease] = useState<DesktopReleaseInfo>(() => {
+    const cached = readCachedReleases();
+    const initial = cached && cached.length > 0 ? cached : (bundledReleases as RawRelease[]);
+    return toDesktopReleaseInfo(findLatestDesktopRelease(initial));
   });
   const [shell, setShell] = useState<"bash" | "powershell" | null>(null);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "manual">("idle");
@@ -182,34 +203,15 @@ export default function DownloadPage() {
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
-    fetch(REPO_RELEASES_API, {
-      headers: { Accept: "application/vnd.github+json" },
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((list) => {
-        if (!active || !Array.isArray(list)) return;
-        const desktopRelease =
-          list.find(
-            (r: any) =>
-              !r?.draft &&
-              (String(r?.tag_name || "").startsWith("desktop-v") ||
-                (Array.isArray(r?.assets) &&
-                  r.assets.some((a: any) => /\.(dmg|pkg|exe|deb|AppImage)$/i.test(String(a?.name || "")))))
-          ) || null;
-        if (!desktopRelease) return;
-        const rawTag = String(desktopRelease.tag_name || "desktop-v0.1.0");
-        const cleanVersion = rawTag.replace(/^desktop-v/i, "").replace(/^v/i, "") || "0.1.0";
-        setRelease({
-          version: cleanVersion,
-          tag: rawTag,
-          publishedAt: desktopRelease.published_at,
-          releaseUrl: desktopRelease.html_url || REPO_RELEASES_URL,
-          assets: matchDesktopAssets(Array.isArray(desktopRelease.assets) ? desktopRelease.assets : []),
-        });
+    fetchLiveReleases(env.API_URL, controller.signal)
+      .then((live) => {
+        if (!active || !live || live.length === 0) return;
+        writeCachedReleases(live);
+        const latest = findLatestDesktopRelease(live);
+        if (latest) setRelease(toDesktopReleaseInfo(latest));
       })
       .catch(() => {
-        // Keep graceful GitHub Releases fallback
+        // Keep bundled release snapshot fallback
       });
     return () => {
       active = false;
@@ -311,32 +313,32 @@ export default function DownloadPage() {
         {/* Ambient backdrop matching LandingPage */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[720px] bg-[radial-gradient(ellipse_55%_44%_at_50%_-4%,rgba(99,102,241,0.18),transparent_68%),radial-gradient(ellipse_40%_32%_at_82%_14%,rgba(34,211,238,0.12),transparent_65%),radial-gradient(ellipse_35%_28%_at_16%_18%,rgba(16,185,129,0.09),transparent_65%)]"
+          className="nr-enter-backdrop pointer-events-none absolute inset-x-0 top-0 -z-10 h-[720px] bg-[radial-gradient(ellipse_55%_44%_at_50%_-4%,rgba(99,102,241,0.18),transparent_68%),radial-gradient(ellipse_40%_32%_at_82%_14%,rgba(34,211,238,0.12),transparent_65%),radial-gradient(ellipse_35%_28%_at_16%_18%,rgba(16,185,129,0.09),transparent_65%)]"
         />
         <div
           aria-hidden="true"
-          className="landing-grid pointer-events-none absolute inset-x-0 top-0 -z-10 h-[560px] opacity-65 dark:opacity-90"
+          className="landing-grid nr-enter-backdrop pointer-events-none absolute inset-x-0 top-0 -z-10 h-[560px] opacity-65 dark:opacity-90"
         />
 
         <section className="relative mx-auto grid w-full max-w-[1280px] items-center gap-6 px-5 pt-24 sm:px-8 lg:grid-cols-2 lg:gap-14 lg:pt-32">
           <div className="mx-auto flex w-full min-w-0 max-w-xl flex-col items-center text-center lg:items-start lg:text-left">
-            <div className="inline-flex items-center gap-2 font-mono text-xs text-muted-foreground">
+            <div className="nr-enter inline-flex items-center gap-2 font-mono text-xs text-muted-foreground">
               <span className="size-2 rounded-full bg-emerald-500" />
               Desktop v{release.version} · {isTr ? "Ücretsiz yerel mod" : "Free local mode"}
             </div>
-            <h1 className="mt-3 text-balance text-4xl font-semibold leading-tight tracking-[-0.05em] sm:text-5xl xl:text-6xl">
+            <h1 className="nr-enter nr-d1 mt-3 text-balance text-4xl font-semibold leading-tight tracking-[-0.05em] sm:text-5xl xl:text-6xl">
               Neuron Runner{" "}
               <span className="bg-gradient-to-r from-indigo-500 via-violet-500 to-cyan-500 bg-clip-text text-transparent">
                 Desktop
               </span>
             </h1>
-            <p className="mt-3 max-w-2xl text-pretty text-sm leading-relaxed text-muted-foreground sm:text-base">
+            <p className="nr-enter nr-d2 mt-3 max-w-2xl text-pretty text-sm leading-relaxed text-muted-foreground sm:text-base">
               {isTr
                 ? "Claude Code, Codex, OpenCode ve Antigravity’yi bilgisayarında çalıştır. Kod değişikliklerini incele, sonucu her yerden canlı izle."
                 : "Run Claude Code, Codex, OpenCode and Antigravity on your computer. Review code changes and watch your agent work from anywhere."}
             </p>
             {/* Primary OS-aware CTA */}
-            <div className="mt-5 flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:flex-wrap sm:justify-center lg:justify-start">
+            <div className="nr-enter nr-d3 mt-5 flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:flex-wrap sm:justify-center lg:justify-start">
               <a
                 href={primaryDownload.primaryUrl}
                 target="_blank"
@@ -360,7 +362,7 @@ export default function DownloadPage() {
               </a>
             </div>
 
-            <div className="mt-5 w-full max-w-xl rounded-2xl border bg-card/90 p-2 shadow-sm">
+            <div className="nr-enter nr-d4 mt-5 w-full max-w-xl rounded-2xl border bg-card/90 p-2 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2 text-xs">
                 <span className="inline-flex items-center gap-2 font-medium">
                   <LuTerminal /> {isTr ? "Tek komutla kur" : "One-line install"}
@@ -402,7 +404,7 @@ export default function DownloadPage() {
               </div>
             </div>
           </div>
-          <div className="mx-auto w-full min-w-0 max-w-xl sm:[zoom:0.5] sm:max-w-6xl lg:[zoom:0.42] xl:[zoom:0.5]">
+          <div className="nr-enter-stage nr-d3 mx-auto w-full min-w-0 max-w-xl sm:[zoom:0.5] sm:max-w-6xl lg:[zoom:0.42] xl:[zoom:0.5]">
             <Landing3DShowcase startOnDesktop />
           </div>
         </section>
@@ -410,7 +412,7 @@ export default function DownloadPage() {
         {/* All Platforms Grid */}
         <section className="px-5 py-14 sm:px-8" id="platforms">
           <div className="mx-auto max-w-6xl">
-            <div className="mb-10 flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
+            <div className="nr-enter nr-d4 mb-10 flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
               <div>
                 <p className="mb-2 font-mono text-xs uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400">
                   {isTr ? "Tüm Platformlar" : "All Platforms"}
@@ -434,8 +436,9 @@ export default function DownloadPage() {
               {/* macOS Card */}
               <div
                 data-testid="download-card-macos"
+                style={{ animationDelay: "280ms" }}
                 className={cn(
-                  "flex flex-col justify-between rounded-2xl border bg-card/70 p-6 backdrop-blur-sm transition-colors",
+                  "nr-enter flex flex-col justify-between rounded-2xl border bg-card/70 p-6 backdrop-blur-sm transition-colors",
                   detectedOS.startsWith("mac")
                     ? "border-indigo-500/45 shadow-lg shadow-indigo-500/10"
                     : "border-border/70 hover:border-border"
@@ -492,8 +495,9 @@ export default function DownloadPage() {
               {/* Windows Card */}
               <div
                 data-testid="download-card-windows"
+                style={{ animationDelay: "350ms" }}
                 className={cn(
-                  "flex flex-col justify-between rounded-2xl border bg-card/70 p-6 backdrop-blur-sm transition-colors",
+                  "nr-enter flex flex-col justify-between rounded-2xl border bg-card/70 p-6 backdrop-blur-sm transition-colors",
                   detectedOS === "win"
                     ? "border-indigo-500/45 shadow-lg shadow-indigo-500/10"
                     : "border-border/70 hover:border-border"
@@ -537,8 +541,9 @@ export default function DownloadPage() {
               {/* Linux Card */}
               <div
                 data-testid="download-card-linux"
+                style={{ animationDelay: "420ms" }}
                 className={cn(
-                  "flex flex-col justify-between rounded-2xl border bg-card/70 p-6 backdrop-blur-sm transition-colors",
+                  "nr-enter flex flex-col justify-between rounded-2xl border bg-card/70 p-6 backdrop-blur-sm transition-colors",
                   detectedOS.startsWith("linux")
                     ? "border-indigo-500/45 shadow-lg shadow-indigo-500/10"
                     : "border-border/70 hover:border-border"

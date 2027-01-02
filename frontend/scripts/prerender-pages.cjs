@@ -17,6 +17,8 @@ const cache = new Map();
 // from the repository's docs/ folder, keyed the way the glob keys them.
 const docsDir = path.resolve(rootDir, "..", "docs");
 const docsSourceModule = path.join(srcDir, "app/docs/docs-source");
+const changelogSnapshotFile = path.join(srcDir, "data/changelog-releases.json");
+const changelogCacheFile = path.join(rootDir, "node_modules/.cache/neuronrunner-changelog.json");
 const cloudFrontendDir = process.env.CLOUD_FRONTEND_DIR
   ? path.resolve(process.env.CLOUD_FRONTEND_DIR)
   : null;
@@ -84,7 +86,11 @@ function loadTsModule(filename) {
     return cache.get(resolved).exports;
   }
   if (resolved.endsWith(".json")) {
-    const json = JSON.parse(fs.readFileSync(resolved, "utf8"));
+    const jsonSource =
+      resolved === changelogSnapshotFile && fs.existsSync(changelogCacheFile)
+        ? changelogCacheFile
+        : resolved;
+    const json = JSON.parse(fs.readFileSync(jsonSource, "utf8"));
     cache.set(resolved, { exports: json });
     return json;
   }

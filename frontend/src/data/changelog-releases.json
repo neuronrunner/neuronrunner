@@ -1,0 +1,452 @@
+[
+  {
+    "tag": "desktop-v0.2.7",
+    "name": "Neuron Runner Desktop v0.2.7",
+    "published_at": "2027-01-01T13:02:11Z",
+    "html_url": "https://github.com/neuronrunner/neuronrunner/releases/tag/desktop-v0.2.7",
+    "body": "## Desktop v0.2.7\n\n- See remaining subscription limits and reset times in chat for supported Codex, Claude and Antigravity sessions.\n- Review pull requests, inspect commit history, manage stashes and use linked Git worktrees from the app.\n- Get more reliable Antigravity sign-in and live tool updates in local Docker workspaces.\n- Search the expanded English and Turkish guides and switch languages from the redesigned navigation.",
+    "assets": [
+      {
+        "name": "Neuron-Runner-0.2.7-arm64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.7/Neuron-Runner-0.2.7-arm64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.7-arm64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.7/Neuron-Runner-0.2.7-arm64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.7-arm64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.7/Neuron-Runner-0.2.7-arm64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.7-x64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.7/Neuron-Runner-0.2.7-x64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.7-x64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.7/Neuron-Runner-0.2.7-x64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.7-x64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.7/Neuron-Runner-0.2.7-x64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.7.AppImage",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.7/Neuron-Runner-0.2.7.AppImage"
+      },
+      {
+        "name": "Neuron-Runner-Setup-0.2.7.exe",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.7/Neuron-Runner-Setup-0.2.7.exe"
+      },
+      {
+        "name": "neuronrunner-desktop_0.2.7_amd64.deb",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.7/neuronrunner-desktop_0.2.7_amd64.deb"
+      }
+    ]
+  },
+  {
+    "tag": "desktop-v0.2.6",
+    "name": "Neuron Runner Desktop v0.2.6",
+    "published_at": "2026-12-28T11:04:30Z",
+    "html_url": "https://github.com/neuronrunner/neuronrunner/releases/tag/desktop-v0.2.6",
+    "body": "## Desktop v0.2.6\n\n- Create a local project, clone a repository or open an existing folder from the same project dialog. Selecting a stopped Docker container starts it automatically.\n- Enable GPU passthrough when creating a supported local container. If the GPU runtime is unavailable, the container can fall back to CPU.\n- Review Git changes alongside your code, jump to diagnostics from the Problems panel and read code in the bundled JetBrains Mono font.\n- Open browser and desktop previews from agent activity. The desktop uses a 1280×960 side panel and 1600×900 fullscreen on supported machines. Cloud desktops now fit windows and correct misplaced docks after resizing.\n- Keep inline edit previews when agents send partial completion events. Desktop MCP OAuth uses the system browser.\n\nProject diagnostics use tools installed in the project environment. Private repository cloning with a linked account requires a server with the updated clone endpoint.\n",
+    "assets": [
+      {
+        "name": "Neuron-Runner-0.2.6-arm64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.6/Neuron-Runner-0.2.6-arm64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.6-arm64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.6/Neuron-Runner-0.2.6-arm64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.6-arm64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.6/Neuron-Runner-0.2.6-arm64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.6-x64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.6/Neuron-Runner-0.2.6-x64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.6-x64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.6/Neuron-Runner-0.2.6-x64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.6-x64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.6/Neuron-Runner-0.2.6-x64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.6.AppImage",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.6/Neuron-Runner-0.2.6.AppImage"
+      },
+      {
+        "name": "Neuron-Runner-Setup-0.2.6.exe",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.6/Neuron-Runner-Setup-0.2.6.exe"
+      },
+      {
+        "name": "neuronrunner-desktop_0.2.6_amd64.deb",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.6/neuronrunner-desktop_0.2.6_amd64.deb"
+      }
+    ]
+  },
+  {
+    "tag": "desktop-v0.2.5",
+    "name": "Neuron Runner Desktop v0.2.5",
+    "published_at": "2026-12-26T00:18:16Z",
+    "html_url": "https://github.com/neuronrunner/neuronrunner/releases/tag/desktop-v0.2.5",
+    "body": "## Desktop v0.2.5\n\n- Restored the Cloud interface in the official desktop installers, including the Cloud machine switcher and workspace settings.\n- Kept parallel Codex conversations independent, including streaming responses and cancellation.\n- Showed each pull request summary card once per conversation while keeping inline links clickable.\n\nThis version updates v0.2.4 installations through the existing desktop update channel.\n",
+    "assets": [
+      {
+        "name": "Neuron-Runner-0.2.5-arm64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.5/Neuron-Runner-0.2.5-arm64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.5-arm64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.5/Neuron-Runner-0.2.5-arm64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.5-arm64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.5/Neuron-Runner-0.2.5-arm64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.5-x64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.5/Neuron-Runner-0.2.5-x64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.5-x64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.5/Neuron-Runner-0.2.5-x64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.5-x64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.5/Neuron-Runner-0.2.5-x64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.5.AppImage",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.5/Neuron-Runner-0.2.5.AppImage"
+      },
+      {
+        "name": "Neuron-Runner-Setup-0.2.5.exe",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.5/Neuron-Runner-Setup-0.2.5.exe"
+      },
+      {
+        "name": "neuronrunner-desktop_0.2.5_amd64.deb",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.5/neuronrunner-desktop_0.2.5_amd64.deb"
+      }
+    ]
+  },
+  {
+    "tag": "desktop-v0.2.4",
+    "name": "Neuron Runner Desktop v0.2.4",
+    "published_at": "2026-12-25T23:23:01Z",
+    "html_url": "https://github.com/neuronrunner/neuronrunner/releases/tag/desktop-v0.2.4",
+    "body": "## Desktop v0.2.4\n\n- Isolated Docker projects per container and automatically reset active chat state when switching machines.\n- Kept parallel Codex conversations independent, preventing streaming responses and cancellation state from mixing across chats.\n- Displayed each pull request summary card once per conversation while keeping inline pull request links clickable.",
+    "assets": [
+      {
+        "name": "Neuron-Runner-0.2.4-arm64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.4/Neuron-Runner-0.2.4-arm64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.4-arm64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.4/Neuron-Runner-0.2.4-arm64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.4-arm64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.4/Neuron-Runner-0.2.4-arm64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.4-x64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.4/Neuron-Runner-0.2.4-x64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.4-x64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.4/Neuron-Runner-0.2.4-x64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.4-x64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.4/Neuron-Runner-0.2.4-x64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.4.AppImage",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.4/Neuron-Runner-0.2.4.AppImage"
+      },
+      {
+        "name": "Neuron-Runner-Setup-0.2.4.exe",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.4/Neuron-Runner-Setup-0.2.4.exe"
+      },
+      {
+        "name": "neuronrunner-desktop_0.2.4_amd64.deb",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.4/neuronrunner-desktop_0.2.4_amd64.deb"
+      }
+    ]
+  },
+  {
+    "tag": "desktop-v0.2.3",
+    "name": "Neuron Runner Desktop v0.2.3",
+    "published_at": "2026-12-24T10:38:28Z",
+    "html_url": "https://github.com/neuronrunner/neuronrunner/releases/tag/desktop-v0.2.3",
+    "body": "## Desktop v0.2.3\n\n- Linked workspace pull requests directly in chat with live PR summary and CI/CD status cards.\n- Added Local Docker container renaming, integrated terminal, file browser, desktop view, and live CPU/RAM/Disk telemetry.\n- Integrated agent memory, recall, and a signed MCP bridge across BYOS and local agents.\n- Scoped turn diffs to the conversation baseline with inline edit diffs and clickable file read events.",
+    "assets": [
+      {
+        "name": "Neuron-Runner-0.2.3-arm64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.3/Neuron-Runner-0.2.3-arm64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.3-arm64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.3/Neuron-Runner-0.2.3-arm64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.3-arm64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.3/Neuron-Runner-0.2.3-arm64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.3-x64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.3/Neuron-Runner-0.2.3-x64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.3-x64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.3/Neuron-Runner-0.2.3-x64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.3-x64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.3/Neuron-Runner-0.2.3-x64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.3.AppImage",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.3/Neuron-Runner-0.2.3.AppImage"
+      },
+      {
+        "name": "Neuron-Runner-Setup-0.2.3.exe",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.3/Neuron-Runner-Setup-0.2.3.exe"
+      },
+      {
+        "name": "neuronrunner-desktop_0.2.3_amd64.deb",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.3/neuronrunner-desktop_0.2.3_amd64.deb"
+      }
+    ]
+  },
+  {
+    "tag": "desktop-v0.2.2",
+    "name": "Neuron Runner Desktop v0.2.2",
+    "published_at": "2026-12-23T17:11:07Z",
+    "html_url": "https://github.com/neuronrunner/neuronrunner/releases/tag/desktop-v0.2.2",
+    "body": "## What's Fixed in v0.2.2\n\n- **OpenCode & Antigravity Local Streaming:** Added full JSON event parsing for `opencode run --format json` (`text`, `reasoning`, `tool_use`, `error` parts) and `agy --output-format stream-json` (`step_update`, `result`) so local prompts stream responses and tool calls reliably.\n- **Antigravity Desktop Sign-In Detection:** Recognized `~/.config/antigravity/credential-user-scope` (used by desktop keyring/secret service) so the sign-in modal completes immediately once `agy` authenticates.\n- **Linux Docker Start (`pkexec` / AppImage):** Tries user-level Docker services (`systemctl --user`) and passwordless `sudo` before `pkexec`; when Linux AppImage/sandbox blocks `pkexec`, displays a clear one-click copyable terminal command instead of `pkexec must be setuid root`.\n- **Cleaner Local Runtime Panel:** Removed duplicate Docker warnings and internal status clutter; grouped into clean **This Computer · Local Agents**, **Docker Engine**, and a collapsed **Self-Hosted Local Backend (Advanced)** section.",
+    "assets": [
+      {
+        "name": "Neuron-Runner-0.2.2-arm64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.2/Neuron-Runner-0.2.2-arm64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.2-arm64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.2/Neuron-Runner-0.2.2-arm64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.2-arm64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.2/Neuron-Runner-0.2.2-arm64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.2-x64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.2/Neuron-Runner-0.2.2-x64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.2-x64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.2/Neuron-Runner-0.2.2-x64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.2-x64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.2/Neuron-Runner-0.2.2-x64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.2.AppImage",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.2/Neuron-Runner-0.2.2.AppImage"
+      },
+      {
+        "name": "Neuron-Runner-Setup-0.2.2.exe",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.2/Neuron-Runner-Setup-0.2.2.exe"
+      },
+      {
+        "name": "neuronrunner-desktop_0.2.2_amd64.deb",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.2/neuronrunner-desktop_0.2.2_amd64.deb"
+      }
+    ]
+  },
+  {
+    "tag": "desktop-v0.2.1",
+    "name": "Neuron Runner Desktop v0.2.1",
+    "published_at": "2026-12-23T16:36:50Z",
+    "html_url": "https://github.com/neuronrunner/neuronrunner/releases/tag/desktop-v0.2.1",
+    "body": "## What's Fixed in v0.2.1\n\n- **Top-right window controls & workspace toolbar buttons:** Fixed an Electron `-webkit-app-region: drag` overlap where `<main>`'s draggable header could intercept clicks over the top-right Settings / Minimize / Maximize / Close buttons and toolbar icons across macOS, Windows, and Linux.\n  - Moved `AppShell` overlays after `<main>` in DOM paint order.\n  - Scoped `.desktop-drag-backdrop` so draggable header areas stop before the top-right window controls inset.\n  - Applied explicit `no-drag` rules to `.desktop-no-drag` and all nested icon/button descendants.",
+    "assets": [
+      {
+        "name": "Neuron-Runner-0.2.1-arm64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.1/Neuron-Runner-0.2.1-arm64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.1-arm64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.1/Neuron-Runner-0.2.1-arm64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.1-arm64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.1/Neuron-Runner-0.2.1-arm64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.1-x64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.1/Neuron-Runner-0.2.1-x64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.1-x64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.1/Neuron-Runner-0.2.1-x64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.1-x64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.1/Neuron-Runner-0.2.1-x64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.1.AppImage",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.1/Neuron-Runner-0.2.1.AppImage"
+      },
+      {
+        "name": "Neuron-Runner-Setup-0.2.1.exe",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.1/Neuron-Runner-Setup-0.2.1.exe"
+      },
+      {
+        "name": "neuronrunner-desktop_0.2.1_amd64.deb",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.1/neuronrunner-desktop_0.2.1_amd64.deb"
+      }
+    ]
+  },
+  {
+    "tag": "desktop-v0.2.0",
+    "name": "Neuron Runner Desktop v0.2.0",
+    "published_at": "2026-12-23T15:46:17Z",
+    "html_url": "https://github.com/neuronrunner/neuronrunner/releases/tag/desktop-v0.2.0",
+    "body": "## What's New in v0.2.0\n\n### Unified Machines & Projects + Live Telemetry\n- **Unified Sidebar Machine Switcher:** Switch seamlessly between **Cloud VMs**, **This Computer**, **Local Docker**, and **SSH Servers** right in the sidebar, with projects filtered per machine.\n- **Live CPU & RAM Telemetry:** Compact top-right indicator showing a live CPU sparkline, RAM usage in GB (`used/total GB` with amber/red warnings), disk usage, and quick VM actions.\n- **Unified 44px Desktop Top Bar:** Merged the legacy double titlebar into a single native draggable bar with compact window controls and removed the cluttered bottom status bar.\n- **Unified Terminology:** Standardized UI & routes on **Machine → Project → Worktree → Chat** (`/projects/:slug`).\n\n### First-Class Git Worktrees\n- Create, list, share across multiple chats, and delete isolated project Git worktrees directly from the chat header picker.\n- Switching worktrees synchronizes **Chat**, **Files**, **Git**, and **Terminal** (`cwd`) automatically.\n\n### Full Local Workspace (`This Computer`) & Local/Docker Agent Auth\n- **Real Local Projects:** Adding folders under `This Computer` creates persistent local projects linked to Cloud Sync without waking Cloud VMs.\n- **Local Files, Git & Terminal:** Native Electron IPC for browsing, editing, binary previews (Image/PDF/DOCX/XLSX), drag-and-drop copy, `Reveal in File Manager`, full Git staging/diff/commit/branch switching, and interactive local PTY terminals.\n- **Local & Docker Agent Sign-in:** Automatic CLI & credential detection for Claude Code, Codex, OpenCode, and Antigravity on your machine or inside Local Docker containers, with built-in PTY login terminals.\n\n### Cloud File & Folder Downloads + Fixes\n- Download individual files or full folders as `.zip` directly from the Cloud VM Files explorer.\n- Fixed full turn diff rendering (`--no-ext-diff --no-textconv`), cold-start `Reserving machine...` status polling, and Chromium/Electron scrollbar gutter styling.",
+    "assets": [
+      {
+        "name": "Neuron-Runner-0.2.0-arm64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.0/Neuron-Runner-0.2.0-arm64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.0-arm64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.0/Neuron-Runner-0.2.0-arm64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.0-arm64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.0/Neuron-Runner-0.2.0-arm64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.0-x64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.0/Neuron-Runner-0.2.0-x64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.0-x64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.0/Neuron-Runner-0.2.0-x64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.2.0-x64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.0/Neuron-Runner-0.2.0-x64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.2.0.AppImage",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.0/Neuron-Runner-0.2.0.AppImage"
+      },
+      {
+        "name": "Neuron-Runner-Setup-0.2.0.exe",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.0/Neuron-Runner-Setup-0.2.0.exe"
+      },
+      {
+        "name": "neuronrunner-desktop_0.2.0_amd64.deb",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.2.0/neuronrunner-desktop_0.2.0_amd64.deb"
+      }
+    ]
+  },
+  {
+    "tag": "desktop-v0.1.1",
+    "name": "Neuron Runner Desktop v0.1.1",
+    "published_at": "2026-12-22T19:36:27Z",
+    "html_url": "https://github.com/neuronrunner/neuronrunner/releases/tag/desktop-v0.1.1",
+    "body": "## Desktop v0.1.1\n\n- Updated the Intel macOS desktop build pipeline to use a dedicated Intel runner (`macos-15-intel`).\n- Fixed Ubuntu 24.04+ startup crashes (`SIGTRAP`) by preserving `chrome-sandbox` permissions and adding an AppArmor user-namespace profile.\n- Added a top-bar local machine selector, immediate Docker socket ACL setup, and a standalone GHCR Docker Compose stack.",
+    "assets": [
+      {
+        "name": "Neuron-Runner-0.1.1-arm64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.1/Neuron-Runner-0.1.1-arm64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.1.1-arm64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.1/Neuron-Runner-0.1.1-arm64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.1.1-arm64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.1/Neuron-Runner-0.1.1-arm64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.1.1-x64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.1/Neuron-Runner-0.1.1-x64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.1.1-x64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.1/Neuron-Runner-0.1.1-x64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.1.1-x64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.1/Neuron-Runner-0.1.1-x64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.1.1.AppImage",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.1/Neuron-Runner-0.1.1.AppImage"
+      },
+      {
+        "name": "Neuron-Runner-Setup-0.1.1.exe",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.1/Neuron-Runner-Setup-0.1.1.exe"
+      },
+      {
+        "name": "neuronrunner-desktop_0.1.1_amd64.deb",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.1/neuronrunner-desktop_0.1.1_amd64.deb"
+      }
+    ]
+  },
+  {
+    "tag": "desktop-v0.1.0",
+    "name": "Neuron Runner Desktop v0.1.0",
+    "published_at": "2026-12-22T13:10:27Z",
+    "html_url": "https://github.com/neuronrunner/neuronrunner/releases/tag/desktop-v0.1.0",
+    "body": "## Neuron Runner Desktop v0.1.0\n\nNative desktop app for macOS (Apple Silicon & Intel), Windows, and Linux — run Claude Code, Codex, OpenCode, and Antigravity locally in Docker containers or `bwrap`-sandboxed folders, connect SSH servers, forward remote ports to `127.0.0.1`, and watch/cancel local runs live across devices.\n\n### One-Command Install\n\n**macOS & Linux:**\n```bash\ncurl -fsSL https://raw.githubusercontent.com/neuronrunner/neuronrunner/main/desktop/install.sh | bash\n```\n\n**Windows (PowerShell):**\n```powershell\nirm https://raw.githubusercontent.com/neuronrunner/neuronrunner/main/desktop/install.ps1 | iex\n```\n\n---\n\n## What's Changed\n* feat(frontend): redesign /hello onboarding page and restore neuron_runner wordmark by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/1\n* feat(frontend): simplify /hello navbar to language switcher and sign out by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/2\n* feat(i18n): update pricing copy to VM-only across all locales by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/3\n* feat: conversation worktrees, open-source landing polish, and volume-based pricing i18n by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/5\n* feat(environments): project environments, scoped secrets, bootstrap, and UI by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/7\n* fix(chat): stop header jump, phantom scrollbar and right gap on first message by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/8\n* fix(issues): clear \"Agent is working\" once the agent run ends by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/9\n* feat: native environment issues assignable to agents, unified GitHub/GitLab repo picker by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/11\n* fix(chat): restore pulsing dots as the reply placeholder, show cold-start status by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/12\n* fix(gitlab): request read_api scope and prompt reconnect on 403 by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/10\n* fix(desktop): launch Chrome-family names via the installed browser, report missing programs clearly by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/13\n* fix(byos): pin Claude Code and Codex CLI versions and skip runtime `@latest` upgrades by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/14\n* Merge feat/native-issues into main (GitLab read_api scope & pinned BYOS CLI versions) by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/15\n* feat(frontend): add blog nav/footer links, route matching, and SEO prerender by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/16\n* copy(locales): show physical cores instead of vCPU in en pricing by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/17\n* copy: use 'sandbox' instead of 'VM' in user-facing strings by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/18\n* Run agents as an unprivileged workspace user with Homebrew by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/22\n* feat(deploy): one-command VPS installer (HTTPS, sandbox isolation, backups) by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/19\n* fix(chat): stop horizontal jitter when the scrollbar toggles by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/23\n* fix(byos): fix missing version argument in ensure_cli for gemini CLI by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/24\n* feat(byos): merge OpenCode BYOS, sidebar fix, and Antigravity BYOS fixes into main by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/26\n* fix(byos): pass prompts via stdin to avoid Argument list too long (E2BIG) by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/27\n* fix(chat): keep each conversation under a single project by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/28\n* fix(byos): preselect OpenCode web search provider for non-interactive runs by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/29\n* feat(mcp): support mobile OAuth handoff in backend and web callback by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/30\n* fix(landing): match terminal preview colors to light theme by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/31\n* fix(security): remediate security audit findings by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/32\n* fix(chat): keep a running agent alive and report when it dies by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/33\n* ci: auto-sync core submodule to neuronrunner-cloud on push to main by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/34\n* feat(git,issues): full in-app Pull Request & Issues lifecycle with two-way sync by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/35\n* feat(chat): unify realtime streaming over sequenced WebSocket event bus by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/36\n* feat(ui): show top bar and workspace controls on main screen by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/37\n* fix(sidebar): show which machine each project runs on again by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/39\n* fix(sandbox): don't reuse runtime handles for stopped remote VMs by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/38\n* fix(sidebar): keep the project name readable next to the machine badge by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/40\n* fix(files): nested project folders on create + symlink-safe delete/rename by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/41\n* fix(sidebar): give the project name priority over the machine badge by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/42\n* fix(pr, issues): deep links, merge state, CI/review badges and compact layout by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/43\n* feat(seo): generated sitemap, llms.txt, canonical URLs and AI crawler rules by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/44\n* perf(pr): speed up Pull Requests page load by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/46\n* fix(ui): remove blue left accent on Issues/PR row hover by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/47\n* feat(git): launch AI agents from a popup and run them in the background by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/49\n* feat(landing): animate hero 3D workspace with 1-to-1 command lifecycle by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/50\n* fix(pricing, docs): land #45 on main (Ultra price, stale locale pricing, outdated docs) by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/48\n* fix(byos): surface OOM guard kills on stream error events and CLI installs by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/51\n* chore(marketing): redirect /compare and drop unused legacy pricing locales by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/52\n* feat(chat): BYOS prompt budgeting, cross-agent session delta sync, and context usage ring by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/53\n* feat(desktop,backend): Electron desktop app, local agent + on-demand cloud sync, and backend performance upgrades by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/54\n* fix(navbar): prevent desktop nav links from overlapping language switcher by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/55\n* fix(desktop): Windows build compatibility and consistent auto-update artifact names by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/56\n* fix(chat,desktop): harden background worker failure cleanup and heartbeats by @kaankutan in https://github.com/neuronrunner/neuronrunner/pull/57\n\n\n**Full Changelog**: https://github.com/neuronrunner/neuronrunner/commits/desktop-v0.1.0",
+    "assets": [
+      {
+        "name": "Neuron-Runner-0.1.0-arm64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.0/Neuron-Runner-0.1.0-arm64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.1.0-arm64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.0/Neuron-Runner-0.1.0-arm64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.1.0-arm64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.0/Neuron-Runner-0.1.0-arm64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.1.0-x64.dmg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.0/Neuron-Runner-0.1.0-x64.dmg"
+      },
+      {
+        "name": "Neuron-Runner-0.1.0-x64.pkg",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.0/Neuron-Runner-0.1.0-x64.pkg"
+      },
+      {
+        "name": "Neuron-Runner-0.1.0-x64.zip",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.0/Neuron-Runner-0.1.0-x64.zip"
+      },
+      {
+        "name": "Neuron-Runner-0.1.0.AppImage",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.0/Neuron-Runner-0.1.0.AppImage"
+      },
+      {
+        "name": "Neuron-Runner-Setup-0.1.0.exe",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.0/Neuron-Runner-Setup-0.1.0.exe"
+      },
+      {
+        "name": "neuronrunner-desktop_0.1.0_amd64.deb",
+        "browser_download_url": "https://github.com/neuronrunner/neuronrunner/releases/download/desktop-v0.1.0/neuronrunner-desktop_0.1.0_amd64.deb"
+      }
+    ]
+  }
+]
