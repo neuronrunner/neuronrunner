@@ -635,10 +635,10 @@ class ChatService:
         if has_builtin_browser:
             tool_guide += (
                 "\n--- Built-in Browser Guidance ---\n"
-                "The workspace has a built-in Playwright browser. Use the `browser` tool; never ask the user to install or connect a Playwright MCP connector.\n"
+                "The workspace has a built-in Playwright browser that runs visibly in Chrome on the live desktop with a smoothly moving visible cursor. Use the `browser` tool; never ask the user to install or connect a Playwright MCP connector.\n"
                 "- Start with action=\"navigate\" and a url, then action=\"snapshot\" to inspect the page and discover interactive elements.\n"
-                "- Use action=\"click\", \"type\", \"hover\", or \"select_option\" with unique selectors (e.g. text='Search', role=button[name='Search'], button:has-text('Search'), or CSS selector) rather than transient snapshot ref numbers (like e29).\n"
-                "- Use action=\"screenshot\" only for visual inspection; use action=\"snapshot\" for reliable interaction.\n"
+                "- Use action=\"click\", \"hover\", \"move_mouse\", \"scroll\", \"type\", or \"select_option\" with unique selectors (e.g. text='Search', role=button[name='Search'], button:has-text('Search'), or CSS selector) rather than transient snapshot ref numbers (like e29).\n"
+                "- Use action=\"screenshot\" for visual inspection (automatically attached to your visual context); use action=\"snapshot\" for reliable interaction.\n"
             )
         elif has_legacy_playwright:
             tool_guide += (

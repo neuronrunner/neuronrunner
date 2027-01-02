@@ -35,6 +35,7 @@ import {
   extractWorktreeSyncEvent,
   getToolCallTriggerKey,
   isDesktopTriggerToolCall,
+  isLiveBrowserTriggerToolCall,
 } from "@/lib/agent-panel-triggers";
 import {
   applyRequestStreamDelta,
@@ -1049,17 +1050,37 @@ const useChatStore = create<ChatState>()(
               const supportsDesktopPanel =
                 !currentLocalTarget || currentLocalTarget.kind === "docker";
               const tabsStore = useWorkspaceTabsStore.getState();
-              if (supportsDesktopPanel && partialToolCalls.some((tc) => isDesktopTriggerToolCall(tc) && tc.status === "calling")) {
+              if (
+                supportsDesktopPanel &&
+                partialToolCalls.some(
+                  (tc) => (isDesktopTriggerToolCall(tc) || isLiveBrowserTriggerToolCall(tc)) && tc.status === "calling",
+                )
+              ) {
                 const desktopTab = tabsStore.splitTabs.find((t) => t.type === "desktop");
                 if (!tabsStore.isSplit || tabsStore.activeSplitTabId !== desktopTab?.id) {
                   tabsStore.openDesktopTab();
                 }
-              }
-              for (const tc of partialToolCalls) {
-                const browserUrl = extractBrowserTriggerUrl(tc);
-                if (browserUrl && tc.status === "calling" && typeof tabsStore.openBrowserTab === "function") {
-                  tabsStore.openBrowserTab(browserUrl);
-                  break;
+              } else if (!supportsDesktopPanel) {
+                const hasEmbeddedLocalBrowser =
+                  typeof window !== "undefined" && Boolean((window as any).nrDesktop?.localBrowser);
+                for (const tc of partialToolCalls) {
+                  if (tc.status !== "calling") continue;
+                  if (isLiveBrowserTriggerToolCall(tc) && typeof tabsStore.openBrowserTab === "function") {
+                    // Local Computer embedded browser navigates via LocalBrowserManager directly;
+                    // open the Browser tab without queueing a duplicate pendingBrowserNavigation.
+                    if (hasEmbeddedLocalBrowser) {
+                      tabsStore.openBrowserTab();
+                    } else {
+                      const browserUrl = extractBrowserTriggerUrl(tc);
+                      tabsStore.openBrowserTab(browserUrl || undefined);
+                    }
+                    break;
+                  }
+                  const browserUrl = extractBrowserTriggerUrl(tc);
+                  if (browserUrl && typeof tabsStore.openBrowserTab === "function") {
+                    tabsStore.openBrowserTab(browserUrl);
+                    break;
+                  }
                 }
               }
             } catch {}
@@ -1522,7 +1543,7 @@ const useChatStore = create<ChatState>()(
                 const tc = toolCalls[i] as any;
                 if (!tc || typeof tc !== "object") continue;
 
-                if (supportsDesktopPanel && isDesktopTriggerToolCall(tc)) {
+                if (supportsDesktopPanel && (isDesktopTriggerToolCall(tc) || isLiveBrowserTriggerToolCall(tc))) {
                   const key = `desktop:${getToolCallTriggerKey(tc, i)}`;
                   if (!openedPanelTriggerKeys.has(key)) {
                     openedPanelTriggerKeys.add(key);
@@ -1531,14 +1552,25 @@ const useChatStore = create<ChatState>()(
                       tabsStore.openDesktopTab();
                     }
                   }
-                }
-
-                const browserUrl = extractBrowserTriggerUrl(tc);
-                if (browserUrl && typeof tabsStore.openBrowserTab === "function") {
-                  const key = `browser:${getToolCallTriggerKey(tc, i)}:${browserUrl}`;
-                  if (!openedPanelTriggerKeys.has(key)) {
-                    openedPanelTriggerKeys.add(key);
-                    tabsStore.openBrowserTab(browserUrl);
+                } else if (!supportsDesktopPanel) {
+                  const hasEmbeddedLocalBrowser =
+                    typeof window !== "undefined" && Boolean((window as any).nrDesktop?.localBrowser);
+                  if (isLiveBrowserTriggerToolCall(tc) && typeof tabsStore.openBrowserTab === "function") {
+                    const browserUrl = extractBrowserTriggerUrl(tc);
+                    const key = `browser-live:${getToolCallTriggerKey(tc, i)}`;
+                    if (!openedPanelTriggerKeys.has(key)) {
+                      openedPanelTriggerKeys.add(key);
+                      tabsStore.openBrowserTab(hasEmbeddedLocalBrowser ? undefined : (browserUrl || undefined));
+                    }
+                  } else {
+                    const browserUrl = extractBrowserTriggerUrl(tc);
+                    if (browserUrl && typeof tabsStore.openBrowserTab === "function") {
+                      const key = `browser:${getToolCallTriggerKey(tc, i)}:${browserUrl}`;
+                      if (!openedPanelTriggerKeys.has(key)) {
+                        openedPanelTriggerKeys.add(key);
+                        tabsStore.openBrowserTab(browserUrl);
+                      }
+                    }
                   }
                 }
 

@@ -16,6 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     dbus-x11 \
     dconf-cli \
+    ffmpeg \
     fonts-dejavu-core \
     fonts-liberation \
     fonts-noto-core \
@@ -73,10 +74,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG CLAUDE_CODE_VERSION=2.1.332
 ARG CODEX_CLI_VERSION=0.172.0
 ARG OPENCODE_CLI_VERSION=2.4.4
+ARG PLAYWRIGHT_MCP_VERSION=0.0.82
 RUN npm install -g --prefix /usr/local --no-audit --no-fund \
         "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
         "@openai/codex@${CODEX_CLI_VERSION}" \
         "@opencode/cli@${OPENCODE_CLI_VERSION}" \
+        "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" \
     && npm cache clean --force >/dev/null 2>&1 || true \
     && (curl -fsSL https://antigravity.google/cli/install.sh | bash || true) \
     && for candidate in /root/.local/bin/agy /root/.gemini/bin/agy /usr/local/bin/agy; do \
@@ -92,6 +95,10 @@ RUN npm install -g --prefix /usr/local --no-audit --no-fund \
 
 COPY desktop/assets/neuronrunner-wallpaper.jpg /usr/share/backgrounds/neuronrunner.jpg
 COPY desktop/assets/sandbox-desktop.py /usr/local/bin/neuronrunner-desktop.py
+COPY backend/sandbox/services/file_tools.py /var/lib/neuronrunner/file_tools.py
+COPY backend/mcp/cdp_cursor_bridge.py /var/lib/neuronrunner/cdp_cursor_bridge.py
+COPY backend/mcp/playwright_guest.py /var/lib/neuronrunner/playwright_guest.py
+COPY backend/mcp/stdio_guest.py /var/lib/neuronrunner/stdio_guest.py
 
 RUN chmod 755 /usr/local/bin/neuronrunner-desktop.py \
     && chmod 644 /usr/share/backgrounds/neuronrunner.jpg \

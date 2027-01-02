@@ -17,6 +17,10 @@ import type {
   StartLocalAgentRunResult,
 } from "../../shared/bridge-types";
 import { fetchLocalHarnessQuota } from "./harness-quota";
+import fileToolsPy from "../../../../backend/sandbox/services/file_tools.py";
+import cdpCursorBridgePy from "../../../../backend/mcp/cdp_cursor_bridge.py";
+import playwrightGuestPy from "../../../../backend/mcp/playwright_guest.py";
+import stdioGuestPy from "../../../../backend/mcp/stdio_guest.py";
 import {
   buildDockerPath,
   captureContainerAgentCredentials,
@@ -54,6 +58,7 @@ export interface LocalAgentManagerOptions {
   userDataDir: string;
   cloudSync: CloudSyncManager;
   getSyncCredentials: () => { apiUrl: string; token: string } | null;
+  getLocalBrowserEndpoint?: () => Promise<{ url: string; token: string }>;
   onStreamEvent: (event: LocalAgentStreamEvent) => void;
   onRunFinished?: (info: {
     conversationId: string;
@@ -384,6 +389,51 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const PROTOCOL_VERSION = "2024-11-05";
 
+const LOCAL_BROWSER_TOOL = {
+  name: "browser",
+  description:
+    "Control the embedded live Chromium browser in the right-hand Browser panel on this computer (with a smoothly moving visible agent mouse cursor that does not hijack the user's real OS mouse). " +
+    "Actions: navigate (url), back, snapshot, find, click (target or x/y), hover (target or x/y), move_mouse (target or x/y), scroll (direction, amount, optional target or x/y), " +
+    "type (target, text, submit), select_option (target, values), press_key (key), drag (startTarget, endTarget), wait (time), screenshot, evaluate (function), console, network, tabs, close.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: {
+        type: "string",
+        enum: [
+          "navigate", "back", "snapshot", "find", "click", "hover", "move_mouse", "scroll",
+          "type", "select_option", "press_key", "drag", "wait", "screenshot",
+          "evaluate", "console", "network", "tabs", "close",
+        ],
+      },
+      url: { type: "string" },
+      target: { type: "string" },
+      element: { type: "string" },
+      text: { type: "string" },
+      regex: { type: "string" },
+      key: { type: "string" },
+      values: { type: "array", items: { type: "string" } },
+      time: { type: "number" },
+      function: { type: "string" },
+      x: { type: "integer" },
+      y: { type: "integer" },
+      to_x: { type: "integer" },
+      to_y: { type: "integer" },
+      direction: { type: "string", enum: ["up", "down", "left", "right"], default: "down" },
+      amount: { type: "integer", minimum: 1, maximum: 100, default: 5 },
+      animate: { type: "boolean", default: true },
+      doubleClick: { type: "boolean" },
+      button: { type: "string", enum: ["left", "middle", "right"] },
+      submit: { type: "boolean" },
+      fullPage: { type: "boolean" },
+      type: { type: "string" },
+      startTarget: { type: "string" },
+      endTarget: { type: "string" },
+    },
+    required: ["action"],
+  },
+};
+
 const LOCAL_WORKTREE_TOOLS = [
   {
     name: "worktree_list",
@@ -555,18 +605,46 @@ function handleLocalWorktreeTool(name, args) {
 function loadConfig() {
   let url = (process.env.NR_MCP_BRIDGE_URL || "").trim();
   let token = (process.env.NR_MCP_BRIDGE_TOKEN || "").trim();
+  let browserUrl = (process.env.NR_LOCAL_BROWSER_URL || "").trim();
+  let browserToken = (process.env.NR_LOCAL_BROWSER_TOKEN || "").trim();
   const idx = process.argv.indexOf("--config");
   if (idx >= 0 && process.argv[idx + 1]) {
     try {
       const parsed = JSON.parse(fs.readFileSync(process.argv[idx + 1], "utf8"));
       if (parsed && typeof parsed.url === "string" && parsed.url.trim()) url = parsed.url.trim();
       if (parsed && typeof parsed.token === "string" && parsed.token.trim()) token = parsed.token.trim();
+      if (parsed && typeof parsed.browserUrl === "string" && parsed.browserUrl.trim()) browserUrl = parsed.browserUrl.trim();
+      if (parsed && typeof parsed.browserToken === "string" && parsed.browserToken.trim()) browserToken = parsed.browserToken.trim();
     } catch {}
   }
-  return { url, token };
+  return { url, token, browserUrl, browserToken };
 }
 
 const CFG = loadConfig();
+
+async function localBrowserCall(args) {
+  if (!CFG.browserUrl || !CFG.browserToken) return { error: "Local embedded browser is not available." };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 90000);
+  try {
+    const resp = await fetch(CFG.browserUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + CFG.browserToken,
+      },
+      body: JSON.stringify({ action: args && args.action, arguments: args || {} }),
+      signal: controller.signal,
+    });
+    const text = await resp.text();
+    if (!resp.ok) return { error: "Local browser HTTP " + resp.status + ": " + text.slice(0, 400) };
+    return text ? JSON.parse(text) : {};
+  } catch (err) {
+    return { error: "Local browser request failed: " + (err && err.message ? err.message : String(err)) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function bridgeCall(payload) {
   if (!CFG.url || !CFG.token) return { error: "NeuronRunner MCP bridge is not configured." };
@@ -621,28 +699,53 @@ async function handle(msg) {
   if (method === "notifications/initialized" || method === "notifications/cancelled") return null;
   if (method === "ping") return { jsonrpc: "2.0", id, result: {} };
   if (method === "tools/list") {
-    const data = await bridgeCall({ action: "list" });
-    const remoteTools = (data && Array.isArray(data.tools)) ? data.tools : [];
+    let remoteTools = [];
+    if (CFG.url && CFG.token) {
+      const data = await bridgeCall({ action: "list" });
+      remoteTools = (data && Array.isArray(data.tools))
+        ? data.tools.filter((t) => t && t.name !== "browser")
+        : [];
+    }
+    const localTools = CFG.browserUrl && CFG.browserToken
+      ? [LOCAL_BROWSER_TOOL, ...LOCAL_WORKTREE_TOOLS]
+      : [...LOCAL_WORKTREE_TOOLS];
     const seen = new Set(remoteTools.map((t) => t && t.name));
-    const tools = [...remoteTools, ...LOCAL_WORKTREE_TOOLS.filter((t) => !seen.has(t.name))];
+    const tools = [...remoteTools, ...localTools.filter((t) => !seen.has(t.name))];
     return { jsonrpc: "2.0", id, result: { tools } };
   }
   if (method === "tools/call") {
     const name = String(params.name || "").trim();
     const args = (params.arguments && typeof params.arguments === "object") ? params.arguments : {};
     let result;
-    if (name === "worktree_list" || name === "worktree_create" || name === "worktree_switch" || name === "worktree_remove") {
+    if (name === "browser" && CFG.browserUrl && CFG.browserToken) {
+      result = await localBrowserCall(args);
+    } else if (name === "worktree_list" || name === "worktree_create" || name === "worktree_switch" || name === "worktree_remove") {
       result = handleLocalWorktreeTool(name, args);
     } else {
       const data = await bridgeCall({ action: "call", name, arguments: args });
       result = (data && Object.prototype.hasOwnProperty.call(data, "result")) ? data.result : data;
     }
     const isError = Boolean(result && typeof result === "object" && result.error);
+    const content = [];
+    let imageBlock = null;
+    if (result && typeof result === "object" && typeof result.image_url === "string" && result.image_url.startsWith("data:") && result.image_url.includes(";base64,")) {
+      const parts = result.image_url.split(";base64,");
+      const mimeType = parts[0].slice(5) || "image/png";
+      const b64 = parts[1] || "";
+      if (b64) {
+        imageBlock = { type: "image", data: b64, mimeType };
+        const copy = { ...result };
+        delete copy.image_url;
+        result = copy;
+      }
+    }
+    content.push({ type: "text", text: JSON.stringify(result) });
+    if (imageBlock) content.push(imageBlock);
     return {
       jsonrpc: "2.0",
       id,
       result: {
-        content: [{ type: "text", text: JSON.stringify(result) }],
+        content,
         isError,
       },
     };
@@ -722,6 +825,218 @@ import urllib.error
 import urllib.request
 
 PROTOCOL_VERSION = "2024-11-05"
+
+DOCKER_LOCAL_COMPUTER_TOOLS = [
+    {
+        "name": "desktop",
+        "description": (
+            "Control the live Linux desktop (DISPLAY :1, with virtual audio sink nr_speaker) inside this Docker container. "
+            "Starts the desktop automatically if not running. Supports screenshot, click, double_click, right_click, "
+            "move_mouse, drag, scroll, press, write, launch, wait, screen_size, resize, start_recording, stop_recording. "
+            "Mouse actions glide visibly and smoothly on screen by default, and visual actions return a screenshot."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "screenshot", "click", "double_click", "right_click",
+                        "move_mouse", "drag", "scroll", "press", "write",
+                        "launch", "wait", "screen_size", "resize",
+                        "start_recording", "stop_recording",
+                    ],
+                },
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "to_x": {"type": "integer"},
+                "to_y": {"type": "integer"},
+                "width": {"type": "integer"},
+                "height": {"type": "integer"},
+                "button": {"type": "string", "enum": ["left", "middle", "right"], "default": "left"},
+                "count": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+                "direction": {"type": "string", "enum": ["up", "down", "left", "right"], "default": "down"},
+                "amount": {"type": "integer", "minimum": 1, "maximum": 100, "default": 3},
+                "key": {"type": "string"},
+                "keys": {"type": "array", "items": {"type": "string"}},
+                "text": {"type": "string"},
+                "press_enter": {"type": "boolean", "default": False},
+                "command": {"type": "string"},
+                "path": {"type": "string"},
+                "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30},
+                "wait_ms": {"type": "integer", "minimum": 50, "maximum": 15000},
+                "include_screenshot": {"type": "boolean", "default": True},
+                "animate": {"type": "boolean", "default": True},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "browser",
+        "description": (
+            "Control the built-in Playwright browser inside this Docker container (runs visibly in Chrome on DISPLAY :1 with a smooth visible mouse cursor). "
+            "Actions: navigate (url), back, snapshot, find, click, hover, move_mouse, scroll, type, fill_form, select_option, "
+            "press_key, wait, screenshot, console, network, network_request, evaluate, tabs, close, resize, upload, handle_dialog, drag, drop, emulate_media."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "navigate", "back", "snapshot", "find", "click", "hover", "move_mouse", "scroll",
+                        "type", "fill_form", "select_option", "press_key", "wait", "screenshot",
+                        "console", "network", "network_request", "evaluate", "tabs", "close",
+                        "resize", "upload", "handle_dialog", "drag", "drop", "emulate_media",
+                    ],
+                },
+                "url": {"type": "string"},
+                "target": {"type": "string"},
+                "element": {"type": "string"},
+                "text": {"type": "string"},
+                "textGone": {"type": "string"},
+                "regex": {"type": "string"},
+                "fields": {"type": "array", "items": {"type": "object"}},
+                "key": {"type": "string"},
+                "values": {"type": "array", "items": {"type": "string"}},
+                "time": {"type": "number"},
+                "filename": {"type": "string"},
+                "function": {"type": "string"},
+                "index": {"type": "number"},
+                "part": {"type": "string"},
+                "tab_action": {"type": "string", "enum": ["list", "new", "close", "select"]},
+                "width": {"type": "number"},
+                "height": {"type": "number"},
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "direction": {"type": "string", "enum": ["up", "down", "left", "right"], "default": "down"},
+                "amount": {"type": "integer", "minimum": 1, "maximum": 100, "default": 5},
+                "animate": {"type": "boolean", "default": True},
+                "fullPage": {"type": "boolean"},
+                "scale": {"type": "string"},
+                "type": {"type": "string"},
+                "depth": {"type": "number"},
+                "boxes": {"type": "boolean"},
+                "static": {"type": "boolean"},
+                "filter": {"type": "string"},
+                "all": {"type": "boolean"},
+                "level": {"type": "string"},
+                "paths": {"type": "array", "items": {"type": "string"}},
+                "accept": {"type": "boolean"},
+                "promptText": {"type": "string"},
+                "doubleClick": {"type": "boolean"},
+                "button": {"type": "string"},
+                "modifiers": {"type": "array", "items": {"type": "string"}},
+                "submit": {"type": "boolean"},
+                "slowly": {"type": "boolean"},
+                "startTarget": {"type": "string"},
+                "startElement": {"type": "string"},
+                "endTarget": {"type": "string"},
+                "endElement": {"type": "string"},
+                "data": {"type": "object"},
+                "colorScheme": {"type": "string"},
+                "reducedMotion": {"type": "string"},
+                "forcedColors": {"type": "string"},
+                "contrast": {"type": "string"},
+                "media": {"type": "string"},
+            },
+            "required": ["action"],
+        },
+    },
+]
+
+_BROWSER_ACTION_TOOL = {
+    "navigate": "browser_navigate", "back": "browser_navigate_back", "snapshot": "browser_snapshot",
+    "find": "browser_find", "click": "browser_click", "hover": "browser_hover",
+    "move_mouse": "browser_move_mouse", "scroll": "browser_scroll", "type": "browser_type",
+    "fill_form": "browser_fill_form", "select_option": "browser_select_option", "press_key": "browser_press_key",
+    "wait": "browser_wait_for", "screenshot": "browser_take_screenshot", "console": "browser_console_messages",
+    "network": "browser_network_requests", "network_request": "browser_network_request",
+    "evaluate": "browser_evaluate", "tabs": "browser_tabs", "close": "browser_close",
+    "resize": "browser_resize", "upload": "browser_file_upload", "handle_dialog": "browser_handle_dialog",
+    "drag": "browser_drag", "drop": "browser_drop", "emulate_media": "browser_emulate_media",
+}
+
+def _find_guest_script(filename):
+    for base in ("/tmp/nr-guest-tools", "/var/lib/neuronrunner"):
+        cand = os.path.join(base, filename)
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+def _handle_docker_desktop_tool(args):
+    import contextlib, importlib.util
+    path = _find_guest_script("file_tools.py")
+    if not path:
+        return {"error": "Desktop tool helper (file_tools.py) is not available in this container."}
+    spec = importlib.util.spec_from_file_location("nr_docker_file_tools", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    if not os.environ.get("WORKSPACE_ROOT"):
+        os.environ["WORKSPACE_ROOT"] = os.getcwd() or "/workspace"
+    with contextlib.redirect_stdout(sys.stderr):
+        return mod.desktop_control(**(args or {}))
+
+def _handle_docker_browser_tool(args):
+    action = str((args or {}).get("action") or "").strip()
+    tool_name = _BROWSER_ACTION_TOOL.get(action)
+    if not tool_name:
+        return {"error": f"Unknown browser action: {action or '(missing)'}"}
+    if not os.path.exists("/tmp/.X11-unix/X1"):
+        for sup in ("/usr/local/bin/neuronrunner-desktop.py", "/usr/local/bin/start-desktop.sh"):
+            if os.path.isfile(sup):
+                cmd = [sys.executable, sup, "--ensure"] if sup.endswith(".py") else [sup]
+                subprocess.run(cmd, capture_output=True, timeout=25, check=False)
+                break
+        import time as _time
+        _deadline = _time.monotonic() + 10.0
+        while not os.path.exists("/tmp/.X11-unix/X1") and _time.monotonic() < _deadline:
+            _time.sleep(0.2)
+    parts = []
+    for fname in ("cdp_cursor_bridge.py", "playwright_guest.py", "stdio_guest.py"):
+        fpath = _find_guest_script(fname)
+        if not fpath:
+            return {"error": f"Browser helper {fname} is missing in this container."}
+        with open(fpath, "r", encoding="utf-8") as fh:
+            parts.append(fh.read())
+    payload = {k: v for k, v in (args or {}).items() if k not in ("action", "tab_action") and v is not None}
+    if action == "tabs" and (args or {}).get("tab_action"):
+        payload["action"] = args["tab_action"]
+    if action == "scroll":
+        payload.setdefault("direction", "down")
+        payload.setdefault("amount", 5)
+    elif action == "console":
+        payload.setdefault("level", "info")
+    elif action == "network":
+        payload.setdefault("static", False)
+    elif action == "screenshot":
+        payload.setdefault("scale", "css")
+    req = {
+        "command": "npx -y @playwright/mcp@0.0.82",
+        "env": {},
+        "timeout": 60,
+        "startup_timeout": 120,
+        "tool_name": tool_name,
+        "arguments": payload,
+    }
+    if action == "screenshot":
+        req["structured_images"] = True
+    proc = subprocess.run(
+        [sys.executable, "-I", "-u", "-c", "\\n".join(parts), json.dumps(req)],
+        capture_output=True, text=True, timeout=185,
+    )
+    if proc.returncode != 0:
+        return {"error": (proc.stderr or proc.stdout or "Browser tool failed")[:1000]}
+    try:
+        parsed = json.loads(proc.stdout.strip())
+    except Exception:
+        return {"error": "Browser helper returned invalid JSON."}
+    if parsed.get("error"):
+        return {"error": parsed["error"]}
+    res = parsed.get("result")
+    if isinstance(res, dict) and res.get("image_url"):
+        return {"status": "ok", "action": action, "result": res.get("text", ""), "image_url": res["image_url"], "mime": res.get("mime", "image/png")}
+    return {"status": "ok", "action": action, "result": res}
 
 DOCKER_WORKTREE_TOOLS = [
     {
@@ -974,25 +1289,45 @@ def _handle(msg):
     if method == "ping":
         return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
     if method == "tools/list":
-        data = _bridge_call({"action": "list"})
-        remote_tools = data.get("tools") if isinstance(data, dict) and isinstance(data.get("tools"), list) else []
+        remote_tools = []
+        if BRIDGE_URL and BRIDGE_TOKEN:
+            data = _bridge_call({"action": "list"})
+            if isinstance(data, dict) and isinstance(data.get("tools"), list):
+                remote_tools = [t for t in data["tools"] if isinstance(t, dict) and t.get("name") not in ("desktop", "browser")]
+        local_tools = [*DOCKER_LOCAL_COMPUTER_TOOLS, *DOCKER_WORKTREE_TOOLS]
         seen = {t.get("name") for t in remote_tools if isinstance(t, dict)}
-        tools = [*remote_tools, *[t for t in DOCKER_WORKTREE_TOOLS if t["name"] not in seen]]
+        tools = [*remote_tools, *[t for t in local_tools if t["name"] not in seen]]
         return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": tools}}
     if method == "tools/call":
         name = str(params.get("name") or "").strip()
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-        if name in ("worktree_list", "worktree_create", "worktree_switch", "worktree_remove"):
+        if name == "desktop":
+            result = _handle_docker_desktop_tool(arguments)
+        elif name == "browser":
+            result = _handle_docker_browser_tool(arguments)
+        elif name in ("worktree_list", "worktree_create", "worktree_switch", "worktree_remove"):
             result = _handle_docker_worktree_tool(name, arguments)
         else:
             data = _bridge_call({"action": "call", "name": name, "arguments": arguments})
             result = data.get("result") if isinstance(data, dict) and "result" in data else data
         is_error = bool(isinstance(result, dict) and result.get("error"))
+        content = []
+        image_block = None
+        if isinstance(result, dict):
+            image_url = result.get("image_url")
+            if isinstance(image_url, str) and image_url.startswith("data:") and ";base64," in image_url:
+                header, b64_data = image_url.split(";base64,", 1)
+                if b64_data:
+                    image_block = {"type": "image", "data": b64_data, "mimeType": header[5:] or "image/png"}
+                    result = {k: v for k, v in result.items() if k != "image_url"}
+        content.append({"type": "text", "text": json.dumps(result, ensure_ascii=False)})
+        if image_block is not None:
+            content.append(image_block)
         return {
             "jsonrpc": "2.0",
             "id": msg_id,
             "result": {
-                "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+                "content": content,
                 "isError": is_error,
             },
         }
@@ -1453,6 +1788,7 @@ export class LocalAgentManager {
   private readonly userDataDir: string;
   private readonly cloudSync: CloudSyncManager;
   private readonly getSyncCredentials: () => { apiUrl: string; token: string } | null;
+  private readonly getLocalBrowserEndpoint?: () => Promise<{ url: string; token: string }>;
   private readonly onStreamEvent: (event: LocalAgentStreamEvent) => void;
   private readonly onRunFinished?: LocalAgentManagerOptions["onRunFinished"];
   private readonly spawnImpl: LocalAgentSpawnFn;
@@ -1465,6 +1801,7 @@ export class LocalAgentManager {
     this.userDataDir = options.userDataDir;
     this.cloudSync = options.cloudSync;
     this.getSyncCredentials = options.getSyncCredentials;
+    this.getLocalBrowserEndpoint = options.getLocalBrowserEndpoint;
     this.onStreamEvent = options.onStreamEvent;
     this.onRunFinished = options.onRunFinished;
     this.spawnImpl = options.spawnImpl ?? defaultSpawn;
@@ -1479,9 +1816,10 @@ export class LocalAgentManager {
         resolve(false);
         return;
       }
+      const dirExpr = `mkdir -p "$(dirname ${shellSingleQuote(remotePath)})"`;
       const script = mode
-        ? `umask 077 && cat > ${shellSingleQuote(remotePath)} && chmod ${mode} ${shellSingleQuote(remotePath)}`
-        : `cat > ${shellSingleQuote(remotePath)}`;
+        ? `umask 077 && ${dirExpr} && cat > ${shellSingleQuote(remotePath)} && chmod ${mode} ${shellSingleQuote(remotePath)}`
+        : `${dirExpr} && cat > ${shellSingleQuote(remotePath)}`;
       let settled = false;
       const done = (ok: boolean) => {
         if (!settled) {
@@ -1573,7 +1911,8 @@ export class LocalAgentManager {
     requestId: string,
     bridgeUrl: string,
     bridgeToken: string,
-    provider: Exclude<LocalAgentProvider, "auto">
+    provider: Exclude<LocalAgentProvider, "auto">,
+    browserEndpoint?: { url: string; token: string } | null
   ): Promise<PreparedMcpConfig | null> {
     try {
       const mcpDir = path.join(this.userDataDir, "mcp");
@@ -1584,7 +1923,11 @@ export class LocalAgentManager {
       const tokenConfigPath = path.join(mcpDir, `token-${requestId}.json`);
       fs.writeFileSync(
         tokenConfigPath,
-        JSON.stringify({ url: bridgeUrl, token: bridgeToken }),
+        JSON.stringify({
+          url: bridgeUrl,
+          token: bridgeToken,
+          ...(browserEndpoint ? { browserUrl: browserEndpoint.url, browserToken: browserEndpoint.token } : {}),
+        }),
         { encoding: "utf8", mode: 0o600 }
       );
       const cleanupPaths = [tokenConfigPath];
@@ -1641,6 +1984,21 @@ export class LocalAgentManager {
     const tokenConfigPath = `/tmp/nr-mcp-tok-${requestId}.json`;
     const okScript = await this.writeDockerFileStdin(containerName, scriptPath, DOCKER_MCP_BRIDGE_SCRIPT, "0755");
     if (!okScript) return null;
+    const guestFiles: Array<[string, string]> = [
+      ["/tmp/nr-guest-tools/file_tools.py", fileToolsPy],
+      ["/tmp/nr-guest-tools/cdp_cursor_bridge.py", cdpCursorBridgePy],
+      ["/tmp/nr-guest-tools/playwright_guest.py", playwrightGuestPy],
+      ["/tmp/nr-guest-tools/stdio_guest.py", stdioGuestPy],
+    ];
+    const guestResults = await Promise.all(
+      guestFiles.map(([dest, content]) => this.writeDockerFileStdin(containerName, dest, content, "0644"))
+    );
+    const failedGuestFiles = guestFiles.filter((_, idx) => !guestResults[idx]);
+    if (failedGuestFiles.length > 0) {
+      await Promise.all(
+        failedGuestFiles.map(([dest, content]) => this.writeDockerFileStdin(containerName, dest, content, "0644"))
+      );
+    }
     const okTok = await this.writeDockerFileStdin(
       containerName,
       tokenConfigPath,
@@ -2042,15 +2400,29 @@ export class LocalAgentManager {
     // Build environment & MCP bridge config (never pass raw user JWT as NR_MCP_BRIDGE_TOKEN)
     const childEnv: NodeJS.ProcessEnv = { ...process.env, PATH: buildEnrichedPath() };
     let mcpConfig: PreparedMcpConfig | null = null;
-    if (startRes?.ok && startRes.mcpBridgeToken && creds?.apiUrl) {
-      const bridgeUrl = resolveBridgeUrlForTarget(creds.apiUrl, target.kind);
+    const hasRemoteBridge = Boolean(startRes?.ok && startRes.mcpBridgeToken && creds?.apiUrl);
+    const bridgeUrl = hasRemoteBridge ? resolveBridgeUrlForTarget(creds!.apiUrl, target.kind) : "";
+    const bridgeToken = hasRemoteBridge ? startRes!.mcpBridgeToken! : "";
+    if (hasRemoteBridge) {
       childEnv.NR_MCP_BRIDGE_URL = bridgeUrl;
-      childEnv.NR_MCP_BRIDGE_TOKEN = startRes.mcpBridgeToken;
-      if (target.kind === "docker") {
-        const prepareDocker = this.prepareDockerMcpImpl ?? this.prepareDockerMcpConfig.bind(this);
-        mcpConfig = await prepareDocker(target.containerName!, requestId, bridgeUrl, startRes.mcpBridgeToken, chosen);
-      } else {
-        mcpConfig = await this.prepareHostMcpConfig(requestId, bridgeUrl, startRes.mcpBridgeToken, chosen);
+      childEnv.NR_MCP_BRIDGE_TOKEN = bridgeToken;
+    }
+    let localBrowserEndpoint: { url: string; token: string } | null = null;
+    if (target.kind === "docker") {
+      const prepareDocker = this.prepareDockerMcpImpl ?? this.prepareDockerMcpConfig.bind(this);
+      mcpConfig = await prepareDocker(target.containerName!, requestId, bridgeUrl, bridgeToken, chosen);
+    } else {
+      if (this.getLocalBrowserEndpoint) {
+        try {
+          localBrowserEndpoint = await this.getLocalBrowserEndpoint();
+          childEnv.NR_LOCAL_BROWSER_URL = localBrowserEndpoint.url;
+          childEnv.NR_LOCAL_BROWSER_TOKEN = localBrowserEndpoint.token;
+        } catch {
+          localBrowserEndpoint = null;
+        }
+      }
+      if (hasRemoteBridge || localBrowserEndpoint) {
+        mcpConfig = await this.prepareHostMcpConfig(requestId, bridgeUrl, bridgeToken, chosen, localBrowserEndpoint);
       }
     }
 
@@ -2067,10 +2439,15 @@ export class LocalAgentManager {
     }
     if (target.kind === "docker" && !resumeSessionId) {
       promptSections.push(
-        "Docker sandbox desktop environment (DISPLAY=:1): Google Chrome (`google-chrome`) is pre-installed along with XFCE desktop apps. " +
-          "Whenever the user asks to open Chrome or a GUI app on the desktop, launch it with:\n" +
-          "start-desktop.sh && DISPLAY=:1 google-chrome --no-sandbox --test-type --disable-dev-shm-usage --password-store=basic --no-first-run --no-default-browser-check [URL] >/dev/null 2>&1 &\n" +
-          "Launching Google Chrome on DISPLAY=:1 automatically opens the live Desktop panel on the right side of the user's UI."
+        "Docker sandbox desktop & browser environment (DISPLAY=:1): You have the `desktop` and `browser` MCP tools available via the `neuronrunner` MCP server, and both glide a visible mouse cursor on the user's live Desktop panel.\n" +
+          "- Use `browser` (navigate, snapshot, click, hover, move_mouse, scroll, type, screenshot, etc.) for web browsing in live Chrome on DISPLAY :1.\n" +
+          "- Use `desktop` (launch, click, double_click, right_click, move_mouse, drag, scroll, press, write, screenshot, resize, etc.) for GUI apps and pixel-level desktop control.\n" +
+          "- Calling either `desktop` or `browser` automatically starts the desktop and opens the live Desktop panel on the right side of the user's UI."
+      );
+    } else if (localBrowserEndpoint && !resumeSessionId) {
+      promptSections.push(
+        "Embedded live browser (Local Computer): You have the `browser` MCP tool available via the `neuronrunner` MCP server.\n" +
+          "- Calling `browser` (navigate, snapshot, click, hover, move_mouse, scroll, type, drag, screenshot, etc.) controls the embedded Chromium browser in the right-hand Browser panel with a smoothly moving visible agent cursor without moving the user's physical mouse."
       );
     }
     if (startRes?.savedContext) {

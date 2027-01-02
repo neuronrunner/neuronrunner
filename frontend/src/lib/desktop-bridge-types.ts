@@ -212,6 +212,27 @@ export interface LocalRuntimeStatus {
   error?: string;
 }
 
+export interface LocalBrowserBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface LocalBrowserState {
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  attached: boolean;
+  visible: boolean;
+  interactive: boolean;
+  agentActive: boolean;
+  agentAction: string;
+  agentLabel: string;
+}
+
 export interface LocalResourceMetrics {
   ok: boolean;
   cpuPercent: number;
@@ -606,6 +627,17 @@ export interface DesktopBridgeAPI {
     close: (sessionId: string) => Promise<{ ok: boolean }>;
   };
 
+  localBrowser?: {
+    getState: () => Promise<LocalBrowserState>;
+    setBounds: (bounds: LocalBrowserBounds) => Promise<{ ok: boolean }>;
+    setVisible: (visible: boolean) => Promise<{ ok: boolean }>;
+    setInteractive: (interactive: boolean) => Promise<{ ok: boolean }>;
+    navigate: (url: string) => Promise<{ ok: boolean; url?: string; error?: string }>;
+    goBack: () => Promise<{ ok: boolean }>;
+    goForward: () => Promise<{ ok: boolean }>;
+    reload: () => Promise<{ ok: boolean }>;
+  };
+
   updater: {
     getStatus: () => Promise<DesktopUpdateStatus>;
     checkForUpdates: () => Promise<DesktopUpdateStatus>;
@@ -622,6 +654,7 @@ export interface DesktopBridgeAPI {
     onPortForwardsChanged: (cb: (rules: PortForwardRule[]) => void) => () => void;
     onLocalAgentStream: (cb: (event: LocalAgentStreamEvent) => void) => () => void;
     onLocalTerminalEvent: (cb: (event: LocalTerminalEvent) => void) => () => void;
+    onLocalBrowserStateChanged?: (cb: (state: LocalBrowserState) => void) => () => void;
     onCloudSyncStatusChanged: (cb: (status: CloudSyncStatus) => void) => () => void;
     onUpdateStatusChanged: (cb: (status: DesktopUpdateStatus) => void) => () => void;
   };

@@ -188,9 +188,10 @@ def _ensure_file_tool_args(tool_name: str, user, arguments: dict) -> dict:
     return {"sandbox": sandbox, "args": args_copy, "runtime": runtime_name, "workspace_root": workspace_root}
 
 
-def _execute_in_sandbox(tool_name: str, user, arguments: dict) -> dict:
+def _execute_in_sandbox(tool_name: str, user, arguments: dict, *, resolved: dict | None = None) -> dict:
     """Resolve the sandbox and execute the tool inside the workspace container."""
-    resolved = _ensure_file_tool_args(tool_name, user, arguments)
+    if resolved is None:
+        resolved = _ensure_file_tool_args(tool_name, user, arguments)
     if "error" in resolved:
         return resolved
     project = resolved["sandbox"]
@@ -279,7 +280,16 @@ def handle_desktop(user, arguments: dict) -> dict:
     args = arguments or {}
     if not args.get("action"):
         return {"error": "desktop: action required"}
-    return _execute_in_sandbox("desktop", user, arguments)
+    resolved = _ensure_file_tool_args("desktop", user, args)
+    if "error" in resolved:
+        return resolved
+    from core.extensions import registry as ext_registry
+    if ext_registry.runtime.ensure_desktop_running is not None:
+        try:
+            ext_registry.runtime.ensure_desktop_running(resolved["sandbox"])
+        except Exception:
+            logger.debug("ensure_desktop_running hook failed before desktop tool", exc_info=True)
+    return _execute_in_sandbox("desktop", user, arguments, resolved=resolved)
 
 
 # ─── Registration ─────────────────────────────────────────────────────────────
@@ -761,8 +771,9 @@ BUILTIN_TOOLS = [
                 "Control the live Linux desktop (DISPLAY :1, with virtual audio sink nr_speaker). "
                 "Starts the desktop automatically if not running. "
                 "Supports screenshot, click, double_click, right_click, move_mouse, drag, scroll, press, write, "
-                "launch, wait, screen_size, start_recording (captures video + audio to MP4), and stop_recording. "
-                "By default, visual actions automatically capture an updated screenshot and attach it to your next visual context."
+                "launch, wait, screen_size, resize, start_recording (captures video + audio to MP4), and stop_recording. "
+                "Mouse actions glide visibly and smoothly on screen by default, and visual actions automatically capture "
+                "an updated screenshot and attach it to your next visual context."
             ),
             "parameters": {
                 "type": "object",
@@ -772,7 +783,7 @@ BUILTIN_TOOLS = [
                         "enum": [
                             "screenshot", "click", "double_click", "right_click",
                             "move_mouse", "drag", "scroll", "press", "write",
-                            "launch", "wait", "screen_size",
+                            "launch", "wait", "screen_size", "resize",
                             "start_recording", "stop_recording",
                         ],
                         "description": "Desktop action to perform.",
@@ -781,6 +792,8 @@ BUILTIN_TOOLS = [
                     "y": {"type": "integer", "description": "Vertical pixel coordinate on the guest display."},
                     "to_x": {"type": "integer", "description": "Destination X coordinate for drag."},
                     "to_y": {"type": "integer", "description": "Destination Y coordinate for drag."},
+                    "width": {"type": "integer", "description": "Target display width for action='resize' (320-4096)."},
+                    "height": {"type": "integer", "description": "Target display height for action='resize' (200-2160)."},
                     "button": {"type": "string", "enum": ["left", "middle", "right"], "default": "left"},
                     "count": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1, "description": "Click count (1-3)."},
                     "direction": {"type": "string", "enum": ["up", "down", "left", "right"], "default": "down"},
@@ -794,6 +807,7 @@ BUILTIN_TOOLS = [
                     "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30, "description": "Frame rate for start_recording (1-60)."},
                     "wait_ms": {"type": "integer", "minimum": 50, "maximum": 15000, "description": "Milliseconds to wait after the action before capturing the screenshot (or duration for action='wait')."},
                     "include_screenshot": {"type": "boolean", "default": True, "description": "Automatically capture and attach a screenshot after the action."},
+                    "animate": {"type": "boolean", "default": True, "description": "Glide the visible cursor smoothly along a curve instead of teleporting."},
                 },
                 "required": ["action"],
             },

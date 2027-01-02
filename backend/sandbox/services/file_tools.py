@@ -576,14 +576,24 @@ def directory_create(path: str) -> dict:
 
 DESKTOP_STATE_DIR = Path("/var/lib/neuronrunner")
 DESKTOP_SUPERVISOR_PATH = DESKTOP_STATE_DIR / "neuronrunner_desktop.py"
-DESKTOP_RECORDING_PATH = DESKTOP_STATE_DIR / "desktop-recording.json"
+DESKTOP_SUPERVISOR_PATHS = (
+    DESKTOP_STATE_DIR / "neuronrunner_desktop.py",
+    Path("/usr/local/bin/neuronrunner-desktop.py"),
+    Path("/usr/local/bin/start-desktop.sh"),
+)
 DESKTOP_RUNTIME_DIR = Path("/tmp/neuronrunner-desktop-runtime")
+DESKTOP_RECORDING_PATH = DESKTOP_RUNTIME_DIR / "desktop-recording.json"
+DESKTOP_CURSOR_EVENTS_PATH = DESKTOP_RUNTIME_DIR / "cursor-events.jsonl"
+DESKTOP_CURSOR_EVENTS_MAX_BYTES = 65536
 DESKTOP_AUDIO_SINK = "nr_speaker"
 
 
 def _desktop_env() -> dict[str, str]:
     DESKTOP_RUNTIME_DIR.mkdir(mode=0o700, exist_ok=True)
-    DESKTOP_RUNTIME_DIR.chmod(0o700)
+    try:
+        DESKTOP_RUNTIME_DIR.chmod(0o700)
+    except OSError:
+        pass
     env = {
         **os.environ,
         "DISPLAY": ":1",
@@ -596,11 +606,41 @@ def _desktop_env() -> dict[str, str]:
     return env
 
 
+def _emit_cursor_event(event: dict[str, Any]) -> None:
+    """Append a compact cursor telemetry event for the live noVNC overlay (best-effort, never raises)."""
+    import json
+    import time
+
+    try:
+        DESKTOP_RUNTIME_DIR.mkdir(mode=0o700, exist_ok=True)
+        payload = {"ts": round(time.time(), 4), "source": "desktop", **event}
+        line = json.dumps(payload, separators=(",", ":"), ensure_ascii=False) + "\n"
+        path = DESKTOP_CURSOR_EVENTS_PATH
+        try:
+            if path.is_file() and path.stat().st_size > DESKTOP_CURSOR_EVENTS_MAX_BYTES:
+                tmp = path.with_suffix(".jsonl.tmp")
+                tmp.write_text(line, encoding="utf-8")
+                tmp.chmod(0o600)
+                tmp.replace(path)
+                return
+        except OSError:
+            pass
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
+
+
 def _ensure_desktop_packages() -> None:
     import shutil
 
     needed = ("xdotool", "scrot", "xclip", "xwininfo", "ffmpeg")
     if all(shutil.which(cmd) for cmd in needed):
+        return
+    if os.geteuid() != 0:
         return
     env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
     subprocess.run(["apt-get", "-o", "DPkg::Lock::Timeout=120", "update"], env=env, capture_output=True, timeout=180, check=False)
@@ -643,7 +683,15 @@ def _desktop_screen_size(env: dict[str, str]) -> tuple[int, int]:
     return int(match.group(1)), int(match.group(2))
 
 
+def _desktop_screen_size_safe(env: dict[str, str]) -> tuple[int, int]:
+    try:
+        return _desktop_screen_size(env)
+    except Exception:
+        return 1600, 900
+
+
 def _ensure_desktop_ready() -> dict[str, str]:
+    import shutil
     import sys
     import time
 
@@ -651,9 +699,18 @@ def _ensure_desktop_ready() -> dict[str, str]:
     env = _desktop_env()
     probe = subprocess.run(["xwininfo", "-root"], env=env, capture_output=True, timeout=3)
     if probe.returncode != 0:
-        if DESKTOP_SUPERVISOR_PATH.is_file():
-            subprocess.run([sys.executable, str(DESKTOP_SUPERVISOR_PATH), "--ensure"],
-                           capture_output=True, timeout=20, check=False)
+        supervisors = (DESKTOP_SUPERVISOR_PATH, *(p for p in DESKTOP_SUPERVISOR_PATHS if p != DESKTOP_SUPERVISOR_PATH))
+        for candidate in supervisors:
+            if not candidate.is_file():
+                continue
+            if candidate.suffix == ".sh":
+                cmd = [str(candidate)]
+            else:
+                cmd = [sys.executable, str(candidate), "--ensure"]
+                if str(candidate).startswith("/var/lib/neuronrunner/") and os.geteuid() != 0 and shutil.which("sudo"):
+                    cmd = ["sudo", "-n", *cmd]
+            subprocess.run(cmd, capture_output=True, timeout=20, check=False)
+            break
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             if subprocess.run(["xwininfo", "-root"], env=env, capture_output=True, timeout=2).returncode == 0:
@@ -674,7 +731,9 @@ def _capture_desktop_screenshot(env: dict[str, str], save_path: str | None = Non
     else:
         target = Path("/workspace/.neuronrunner/desktop-latest.png")
     target.parent.mkdir(parents=True, exist_ok=True)
-    res = subprocess.run(["scrot", "--overwrite", str(target)], env=env, capture_output=True, text=True, timeout=10)
+    res = subprocess.run(["scrot", "-p", "--overwrite", str(target)], env=env, capture_output=True, text=True, timeout=10)
+    if res.returncode != 0 or not target.is_file():
+        res = subprocess.run(["scrot", "--overwrite", str(target)], env=env, capture_output=True, text=True, timeout=10)
     if res.returncode != 0 or not target.is_file():
         raise FileToolError(f"Failed to capture desktop screenshot: {res.stderr.strip()}")
     raw = target.read_bytes()
@@ -691,9 +750,164 @@ def _capture_desktop_screenshot(env: dict[str, str], save_path: str | None = Non
 
 
 def _run_xdotool(env: dict[str, str], *args: str) -> None:
-    res = subprocess.run(["xdotool", *args], env=env, capture_output=True, text=True, timeout=10)
+    res = subprocess.run(["xdotool", *args], env=env, capture_output=True, text=True, timeout=15)
     if res.returncode != 0:
         raise FileToolError(f"xdotool failed: {res.stderr.strip() or res.stdout.strip()}")
+
+
+def _get_mouse_location(env: dict[str, str], screen_w: int, screen_h: int) -> tuple[int, int]:
+    import re
+
+    try:
+        res = subprocess.run(["xdotool", "getmouselocation", "--shell"], env=env, capture_output=True, text=True, timeout=3)
+        if res.returncode == 0:
+            vals = dict(re.findall(r"^([A-Z]+)=(-?\d+)$", res.stdout or "", re.MULTILINE))
+            if "X" in vals and "Y" in vals:
+                cx = max(0, min(max(0, screen_w - 1), int(vals["X"])))
+                cy = max(0, min(max(0, screen_h - 1), int(vals["Y"])))
+                return cx, cy
+    except Exception:
+        pass
+    return max(0, screen_w // 2), max(0, screen_h // 2)
+
+
+def _bezier_points(x0: int, y0: int, x1: int, y1: int, steps: int) -> list[list[int]]:
+    """Generate smooth ease-in-out quadratic Bezier waypoints ending exactly at (x1, y1)."""
+    import math
+
+    steps = max(2, int(steps))
+    dx = x1 - x0
+    dy = y1 - y0
+    dist = math.hypot(dx, dy)
+    if dist > 40.0:
+        # Subtle perpendicular arc so cursor motion looks natural instead of robotic.
+        arc = min(34.0, dist * 0.08) * (1.0 if (dx + dy) >= 0 else -1.0)
+        cx = (x0 + x1) * 0.5 - (dy / dist) * arc
+        cy = (y0 + y1) * 0.5 + (dx / dist) * arc
+    else:
+        cx = (x0 + x1) * 0.5
+        cy = (y0 + y1) * 0.5
+
+    points: list[list[int]] = []
+    for i in range(1, steps + 1):
+        u = i / steps
+        # Cubic ease-in-out for organic acceleration and deceleration.
+        t = 4.0 * u * u * u if u < 0.5 else 1.0 - ((-2.0 * u + 2.0) ** 3) / 2.0
+        inv = 1.0 - t
+        px = int(round(inv * inv * x0 + 2.0 * inv * t * cx + t * t * x1))
+        py = int(round(inv * inv * y0 + 2.0 * inv * t * cy + t * t * y1))
+        points.append([px, py])
+    points[-1] = [int(x1), int(y1)]
+    return points
+
+
+def _smooth_mousemove(
+    env: dict[str, str],
+    target_x: int,
+    target_y: int,
+    *,
+    screen_w: int,
+    screen_h: int,
+    animate: bool = True,
+    duration_ms: int | None = None,
+    source: str = "desktop",
+    label: str | None = None,
+    event_type: str = "move",
+) -> tuple[int, int]:
+    """Glide the X11 mouse smoothly to (target_x, target_y) and broadcast cursor waypoints."""
+    import math
+
+    tx = max(0, min(max(0, screen_w - 1), int(target_x)))
+    ty = max(0, min(max(0, screen_h - 1), int(target_y)))
+    x0, y0 = _get_mouse_location(env, screen_w, screen_h)
+    dist = math.hypot(tx - x0, ty - y0)
+
+    if not animate or dist < 3.0:
+        _emit_cursor_event({
+            "source": source,
+            "type": event_type,
+            "x": tx,
+            "y": ty,
+            "to_x": tx,
+            "to_y": ty,
+            "duration_ms": 0,
+            "screen_w": screen_w,
+            "screen_h": screen_h,
+            **({"label": label} if label else {}),
+        })
+        _run_xdotool(env, "mousemove", str(tx), str(ty))
+        return tx, ty
+
+    dur = int(duration_ms) if duration_ms is not None else int(max(120, min(360, 110 + dist * 0.24)))
+    steps = max(8, min(22, dur // 16))
+    points = _bezier_points(x0, y0, tx, ty, steps)
+    step_sleep = max(0.008, (dur / 1000.0) / steps)
+
+    _emit_cursor_event({
+        "source": source,
+        "type": event_type,
+        "x": x0,
+        "y": y0,
+        "to_x": tx,
+        "to_y": ty,
+        "points": points,
+        "duration_ms": dur,
+        "screen_w": screen_w,
+        "screen_h": screen_h,
+        **({"label": label} if label else {}),
+    })
+
+    # Chain all steps in one xdotool invocation so X11 hover/motion events fire smoothly with minimal overhead.
+    cmd: list[str] = []
+    for idx, (px, py) in enumerate(points):
+        cmd.extend(["mousemove", str(px), str(py)])
+        if idx + 1 < len(points):
+            cmd.extend(["sleep", f"{step_sleep:.3f}"])
+    _run_xdotool(env, *cmd)
+    return tx, ty
+
+
+def _resize_desktop_display(env: dict[str, str], width: int, height: int) -> dict:
+    import shutil
+    import sys
+
+    width, height = int(width), int(height)
+    if not (320 <= width <= 4096 and 200 <= height <= 2160):
+        return {"error": "Desktop resolution must be between 320x200 and 4096x2160."}
+    mode = f"{width}x{height}"
+    for candidate in (DESKTOP_SUPERVISOR_PATH, Path("/usr/local/bin/neuronrunner-desktop.py")):
+        if candidate.is_file():
+            cmd = [sys.executable, str(candidate), "--resize", mode]
+            if str(candidate).startswith("/var/lib/neuronrunner/") and os.geteuid() != 0 and shutil.which("sudo"):
+                cmd = ["sudo", "-n", *cmd]
+            res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=10)
+            if res.returncode == 0 and res.stdout.strip():
+                try:
+                    import json
+                    parsed = json.loads(res.stdout.strip())
+                    if parsed.get("status") == "ok":
+                        return {"status": "ok", "action": "resize", "width": width, "height": height}
+                except Exception:
+                    pass
+    query = subprocess.run(["xrandr", "--query"], env=env, capture_output=True, text=True, timeout=5)
+    if query.returncode != 0:
+        return {"error": "Desktop display :1 is not responding to xrandr."}
+    output_name = "VNC-0"
+    for line in (query.stdout or "").splitlines():
+        if " connected" in line:
+            output_name = line.split()[0]
+            break
+    if mode not in (query.stdout or "").split():
+        subprocess.run(
+            ["xrandr", "--newmode", mode, str(width * height * 60 / 1_000_000),
+             str(width), "0", "0", str(width), str(height), "0", "0", str(height)],
+            env=env, capture_output=True, timeout=5, check=False,
+        )
+        subprocess.run(["xrandr", "--addmode", output_name, mode], env=env, capture_output=True, timeout=5, check=False)
+    applied = subprocess.run(["xrandr", "--output", output_name, "--mode", mode], env=env, capture_output=True, text=True, timeout=5)
+    if applied.returncode != 0:
+        return {"error": applied.stderr.strip() or "Could not resize the desktop."}
+    return {"status": "ok", "action": "resize", "width": width, "height": height}
 
 
 # Chrome-family names the agent may ask for; the guest image ships Google Chrome (with Chromium fallback on non-amd64).
@@ -751,6 +965,7 @@ def desktop_control(
     fps: int = 30,
     wait_ms: int | None = None,
     include_screenshot: bool | None = None,
+    animate: bool = True,
     **kwargs,
 ) -> dict:
     """Control the live Linux desktop on DISPLAY :1 and return visual feedback."""
@@ -761,7 +976,7 @@ def desktop_control(
 
     action = (action or "").strip().lower()
     valid_actions = {
-        "screenshot", "screen_size", "move_mouse", "click",
+        "screenshot", "screen_size", "resize", "move_mouse", "click",
         "double_click", "right_click", "drag", "scroll", "press",
         "write", "launch", "wait", "start_recording", "stop_recording",
     }
@@ -773,6 +988,16 @@ def desktop_control(
     if action == "screen_size":
         w, h = _desktop_screen_size(env)
         result = {"status": "ok", "action": action, "width": w, "height": h}
+        if include_screenshot:
+            result.update(_capture_desktop_screenshot(env, path))
+        return result
+
+    if action == "resize":
+        if width is None or height is None:
+            return {"error": "resize requires both width and height."}
+        result = _resize_desktop_display(env, int(width), int(height))
+        if "error" in result:
+            return result
         if include_screenshot:
             result.update(_capture_desktop_screenshot(env, path))
         return result
@@ -789,7 +1014,8 @@ def desktop_control(
     if action == "move_mouse":
         if x is None or y is None:
             return {"error": "move_mouse requires both x and y pixel coordinates."}
-        _run_xdotool(env, "mousemove", str(int(x)), str(int(y)))
+        w, h = _desktop_screen_size_safe(env)
+        _smooth_mousemove(env, int(x), int(y), screen_w=w, screen_h=h, animate=bool(animate), label="Moving cursor")
 
     elif action in {"click", "double_click", "right_click"}:
         if action == "double_click":
@@ -801,42 +1027,121 @@ def desktop_control(
             return {"error": "Use button='left'|'middle'|'right' and count between 1 and 3."}
         if (x is None) != (y is None):
             return {"error": "Provide both x and y coordinates, or omit both to click at current cursor."}
-        cmd = []
+        w, h = _desktop_screen_size_safe(env)
+        click_label = "Double-clicking" if action == "double_click" else ("Right-clicking" if action == "right_click" else "Clicking")
         if x is not None and y is not None:
-            cmd.extend(["mousemove", str(int(x)), str(int(y))])
-        cmd.extend(["click", "--repeat", str(int(count)), "--delay", "100", buttons[button]])
-        _run_xdotool(env, *cmd)
+            cx, cy = _smooth_mousemove(env, int(x), int(y), screen_w=w, screen_h=h, animate=bool(animate), label=click_label)
+            if animate:
+                time.sleep(0.035)
+        else:
+            cx, cy = _get_mouse_location(env, w, h)
+        _emit_cursor_event({
+            "type": action,
+            "x": cx,
+            "y": cy,
+            "button": button,
+            "count": int(count),
+            "screen_w": w,
+            "screen_h": h,
+            "label": click_label,
+        })
+        _run_xdotool(env, "click", "--repeat", str(int(count)), "--delay", "100", buttons[button])
 
     elif action == "drag":
         if None in (x, y, to_x, to_y):
             return {"error": "drag requires x, y, to_x, and to_y coordinates."}
-        _run_xdotool(
-            env,
-            "mousemove", str(int(x)), str(int(y)),
-            "mousedown", "1",
-            "mousemove", str(int(to_x)), str(int(to_y)),
-            "mouseup", "1",
-        )
+        w, h = _desktop_screen_size_safe(env)
+        sx, sy = _smooth_mousemove(env, int(x), int(y), screen_w=w, screen_h=h, animate=bool(animate), label="Dragging")
+        tx = max(0, min(max(0, w - 1), int(to_x)))
+        ty = max(0, min(max(0, h - 1), int(to_y)))
+        _emit_cursor_event({"type": "drag_start", "x": sx, "y": sy, "to_x": tx, "to_y": ty, "screen_w": w, "screen_h": h, "label": "Dragging"})
+        _run_xdotool(env, "mousedown", "1")
+        try:
+            if animate:
+                import math
+                dist = math.hypot(tx - sx, ty - sy)
+                dur = int(max(180, min(480, 150 + dist * 0.3)))
+                steps = max(10, min(26, dur // 16))
+                points = _bezier_points(sx, sy, tx, ty, steps)
+                step_sleep = max(0.008, (dur / 1000.0) / steps)
+                _emit_cursor_event({
+                    "type": "drag_move",
+                    "x": sx,
+                    "y": sy,
+                    "to_x": tx,
+                    "to_y": ty,
+                    "points": points,
+                    "duration_ms": dur,
+                    "screen_w": w,
+                    "screen_h": h,
+                    "label": "Dragging",
+                })
+                cmd: list[str] = []
+                for idx, (px, py) in enumerate(points):
+                    cmd.extend(["mousemove", str(px), str(py)])
+                    if idx + 1 < len(points):
+                        cmd.extend(["sleep", f"{step_sleep:.3f}"])
+                _run_xdotool(env, *cmd)
+            else:
+                _run_xdotool(env, "mousemove", str(tx), str(ty))
+        finally:
+            _run_xdotool(env, "mouseup", "1")
+            _emit_cursor_event({"type": "drag_end", "x": tx, "y": ty, "screen_w": w, "screen_h": h})
 
     elif action == "scroll":
         buttons = {"up": "4", "down": "5", "left": "6", "right": "7"}
         if direction not in buttons or not (1 <= int(amount) <= 100):
             return {"error": "scroll requires direction in ('up','down','left','right') and amount 1-100."}
-        cmd = []
+        w, h = _desktop_screen_size_safe(env)
+        scroll_label = f"Scrolling {direction}"
         if x is not None and y is not None:
-            cmd.extend(["mousemove", str(int(x)), str(int(y))])
-        cmd.extend(["click", "--repeat", str(int(amount)), buttons[direction]])
-        _run_xdotool(env, *cmd)
+            cx, cy = _smooth_mousemove(env, int(x), int(y), screen_w=w, screen_h=h, animate=bool(animate), label=scroll_label)
+        else:
+            cx, cy = _get_mouse_location(env, w, h)
+        qty = int(amount)
+        delay_ms = max(12, min(35, int(900 / max(1, qty)))) if animate and qty > 1 else 12
+        _emit_cursor_event({
+            "type": "scroll",
+            "x": cx,
+            "y": cy,
+            "direction": direction,
+            "amount": qty,
+            "duration_ms": qty * delay_ms,
+            "screen_w": w,
+            "screen_h": h,
+            "label": scroll_label,
+        })
+        _run_xdotool(env, "click", "--repeat", str(qty), "--delay", str(delay_ms), buttons[direction])
 
     elif action == "press":
         seq = list(keys) if isinstance(keys, list) and keys else ([key] if isinstance(key, str) and key.strip() else [])
         if not seq or any(not isinstance(k, str) or not k.strip() or k.strip().startswith("-") for k in seq):
             return {"error": "press requires key (e.g. 'Return', 'ctrl+l', 'alt+Tab') or keys array."}
+        w, h = _desktop_screen_size_safe(env)
+        cx, cy = _get_mouse_location(env, w, h)
+        _emit_cursor_event({
+            "type": "press",
+            "x": cx,
+            "y": cy,
+            "screen_w": w,
+            "screen_h": h,
+            "label": f"Pressing {seq[0]}",
+        })
         _run_xdotool(env, "key", "--clearmodifiers", *[k.strip() for k in seq])
 
     elif action == "write":
         if text is None or not isinstance(text, str):
             return {"error": "write requires a text string."}
+        w, h = _desktop_screen_size_safe(env)
+        cx, cy = _get_mouse_location(env, w, h)
+        _emit_cursor_event({
+            "type": "type",
+            "x": cx,
+            "y": cy,
+            "screen_w": w,
+            "screen_h": h,
+            "label": "Typing…",
+        })
         clip = subprocess.run(["xclip", "-selection", "clipboard", "-in"], input=text, text=True, env=env, capture_output=True, timeout=5)
         if clip.returncode == 0:
             _run_xdotool(env, "key", "--clearmodifiers", "ctrl+v")
@@ -864,6 +1169,16 @@ def desktop_control(
             if missing_flags:
                 argv = [argv[0], *missing_flags, *argv[1:]]
         cwd = str(_get_workspace_root())
+        if env.get("DISPLAY"):
+            w, h = _desktop_screen_size_safe(env)
+            _emit_cursor_event({
+                "type": "launch",
+                "x": w // 2,
+                "y": h // 2,
+                "screen_w": w,
+                "screen_h": h,
+                "label": f"Opening {os.path.basename(argv[0])}",
+            })
         try:
             proc = subprocess.Popen(
                 argv,
@@ -911,7 +1226,7 @@ def desktop_control(
         has_audio = _ensure_desktop_audio(env)
         ffmpeg_cmd = [
             "ffmpeg", "-nostdin", "-y",
-            "-f", "x11grab", "-video_size", f"{w}x{h}", "-framerate", str(fps), "-i", ":1",
+            "-f", "x11grab", "-draw_mouse", "1", "-video_size", f"{w}x{h}", "-framerate", str(fps), "-i", ":1",
         ]
         if has_audio:
             ffmpeg_cmd.extend(["-f", "pulse", "-i", f"{DESKTOP_AUDIO_SINK}.monitor"])
@@ -936,7 +1251,7 @@ def desktop_control(
             has_audio = False
             ffmpeg_cmd = [
                 "ffmpeg", "-nostdin", "-y",
-                "-f", "x11grab", "-video_size", f"{w}x{h}", "-framerate", str(fps), "-i", ":1",
+                "-f", "x11grab", "-draw_mouse", "1", "-video_size", f"{w}x{h}", "-framerate", str(fps), "-i", ":1",
                 "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", str(fps),
                 "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
                 "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", str(out_path),
@@ -948,7 +1263,7 @@ def desktop_control(
             time.sleep(0.2)
         if proc.poll() is not None:
             return {"error": "ffmpeg exited immediately when starting desktop screen recording."}
-        DESKTOP_STATE_DIR.mkdir(parents=True, exist_ok=True)
+        DESKTOP_RUNTIME_DIR.mkdir(mode=0o700, exist_ok=True)
         rec_meta = {"pid": proc.pid, "path": str(out_path), "fps": fps, "audio": has_audio, "started_at": time.time()}
         DESKTOP_RECORDING_PATH.write_text(json.dumps(rec_meta))
         return {

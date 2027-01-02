@@ -1664,6 +1664,7 @@ export class LocalDockerRuntime {
         "xdotool",
         "scrot",
         "xclip",
+        "ffmpeg",
         "fonts-dejavu-core",
         "fonts-noto-core",
         "fonts-noto-mono",

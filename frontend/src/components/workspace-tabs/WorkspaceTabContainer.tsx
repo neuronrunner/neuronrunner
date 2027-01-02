@@ -118,6 +118,30 @@ const LocalDockerDesktopView: React.FC<{ containerName: string }> = ({ container
   const [isMuted, setIsMuted] = React.useState(false);
   const [appliedAspectMode, setAppliedAspectMode] = React.useState<DesktopAspectMode>("panel");
   const lastSizeRef = React.useRef<string>("");
+  const [interacting, setInteracting] = React.useState(false);
+  const [agentControl, setAgentControl] = React.useState<{ active: boolean; action: string; label: string; source: string }>({
+    active: false,
+    action: "",
+    label: "",
+    source: "desktop",
+  });
+  const screenRef = React.useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!interacting) return;
+    const leave = (event: MouseEvent) => {
+      if (!screenRef.current?.contains(event.target as Node)) setInteracting(false);
+    };
+    document.addEventListener("mousedown", leave);
+    return () => document.removeEventListener("mousedown", leave);
+  }, [interacting]);
+
+  useEffect(() => {
+    if (!url) {
+      setInteracting(false);
+      setAgentControl({ active: false, action: "", label: "", source: "desktop" });
+    }
+  }, [url]);
 
   useEffect(() => {
     const syncFullscreen = () =>
@@ -196,15 +220,65 @@ const LocalDockerDesktopView: React.FC<{ containerName: string }> = ({ container
     };
   }, [url, containerName, isFullscreen]);
 
-  const syncAudioToIframe = (muted: boolean) => {
+  const getIframeTargetOrigin = (): string | null => {
     const iframeSrc = iframeRef.current?.src || url;
-    if (!iframeSrc) return;
+    if (!iframeSrc) return null;
     try {
-      const targetOrigin = new URL(iframeSrc, window.location.origin).origin;
+      const parsed = new URL(iframeSrc, window.location.origin);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+      return parsed.origin;
+    } catch {
+      return window.location.origin;
+    }
+  };
+
+  const syncAudioToIframe = (muted: boolean) => {
+    const targetOrigin = getIframeTargetOrigin();
+    if (!targetOrigin) return;
+    try {
       iframeRef.current?.contentWindow?.postMessage({ type: "nr-desktop-audio", muted, volume: 1 }, targetOrigin);
     } catch {
       // Frame may still be loading
     }
+  };
+
+  const syncInteractingToIframe = (active: boolean) => {
+    const targetOrigin = getIframeTargetOrigin();
+    if (!targetOrigin) return;
+    try {
+      iframeRef.current?.contentWindow?.postMessage({ type: "nr-desktop-user-interacting", interacting: active }, targetOrigin);
+    } catch {
+      // Frame may still be loading
+    }
+  };
+
+  useEffect(() => {
+    if (!url) return;
+    syncInteractingToIframe(interacting);
+  }, [interacting, url]);
+
+  useEffect(() => {
+    if (!url) return;
+    const onMessage = (event: MessageEvent) => {
+      const targetOrigin = getIframeTargetOrigin();
+      if (!targetOrigin || event.origin !== targetOrigin) return;
+      if (iframeRef.current?.contentWindow && event.source !== iframeRef.current.contentWindow) return;
+      const data = event.data;
+      if (!data || typeof data !== "object" || data.type !== "nr-desktop-agent-state") return;
+      setAgentControl({
+        active: Boolean(data.active),
+        action: typeof data.action === "string" ? data.action : "",
+        label: typeof data.label === "string" ? data.label : "",
+        source: typeof data.source === "string" ? data.source : "desktop",
+      });
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [url]);
+
+  const startInteracting = () => {
+    setInteracting(true);
+    window.setTimeout(() => iframeRef.current?.focus(), 0);
   };
 
   const toggleAudio = () => {
@@ -306,8 +380,13 @@ const LocalDockerDesktopView: React.FC<{ containerName: string }> = ({ container
       <div className="min-h-0 min-w-0 flex-1 overflow-hidden bg-zinc-950 [container-type:size]">
         <div className="flex h-full w-full items-center justify-center">
           <div
+            ref={screenRef}
             data-testid="local-docker-desktop-screen"
-            className="relative overflow-hidden bg-zinc-950"
+            className={`relative overflow-hidden bg-zinc-950 transition-shadow duration-200 ${
+              agentControl.active && !interacting
+                ? "ring-2 ring-violet-500/75 shadow-[0_0_24px_rgba(139,92,246,0.3)]"
+                : ""
+            }`}
             style={{
               width: `min(100cqw, calc(100cqh * ${DESKTOP_ASPECT_PRESETS[appliedAspectMode].ratioExpr}))`,
               aspectRatio: DESKTOP_ASPECT_PRESETS[appliedAspectMode].cssRatio,
@@ -318,11 +397,43 @@ const LocalDockerDesktopView: React.FC<{ containerName: string }> = ({ container
               key={`${url}:${attempt}`}
               src={`${url}${url.includes("?") ? "&" : "?"}_nr=${attempt}`}
               title={`${containerName} Desktop`}
-              onLoad={() => syncAudioToIframe(isMuted)}
-              className="absolute inset-0 block h-full w-full border-0 bg-zinc-950"
+              onLoad={() => {
+                syncAudioToIframe(isMuted);
+                syncInteractingToIframe(interacting);
+              }}
+              className={`absolute inset-0 block h-full w-full border-0 bg-zinc-950 ${
+                agentControl.active && !interacting && !isFullscreen ? "pointer-events-none" : ""
+              }`}
               allow="autoplay; fullscreen; clipboard-read; clipboard-write"
               allowFullScreen
             />
+            {agentControl.active && !interacting && (
+              <div
+                data-testid="local-docker-agent-hud"
+                className="pointer-events-auto absolute left-1/2 top-2.5 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-violet-400/40 bg-zinc-950/88 px-3 py-1 text-[11px] font-medium text-zinc-100 shadow-lg backdrop-blur-md"
+              >
+                <span className="h-2 w-2 shrink-0 rounded-full bg-violet-400 shadow-[0_0_8px_#a78bfa] motion-safe:animate-pulse" />
+                <span className="max-w-[200px] truncate">{agentControl.label || "Agent controlling"}</span>
+                <button
+                  type="button"
+                  onClick={startInteracting}
+                  className="ml-1 rounded-full bg-violet-500/25 px-2 py-0.5 text-[10px] font-semibold text-violet-100 transition hover:bg-violet-500/45"
+                >
+                  Take Over
+                </button>
+              </div>
+            )}
+            {interacting && (
+              <div className="pointer-events-auto absolute right-2.5 top-2.5 z-20">
+                <button
+                  type="button"
+                  onClick={() => setInteracting(false)}
+                  className="rounded-full border border-white/15 bg-zinc-950/80 px-2.5 py-1 text-[10px] font-medium text-zinc-200 shadow backdrop-blur-md transition hover:bg-zinc-900"
+                >
+                  Watch Mode
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>
