@@ -404,6 +404,56 @@ html.nr-desktop-app:has(.app-shell--page-no-header) {
   animation: workspace-page-reveal 450ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
+/* Marketing Page Opening Choreography (Landing, Pricing, Download) */
+@keyframes nr-page-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes nr-page-stage {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes nr-page-backdrop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.nr-enter {
+  animation: nr-page-rise 620ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.nr-enter-stage {
+  animation: nr-page-stage 760ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.nr-enter-backdrop {
+  animation: nr-page-backdrop 750ms ease-out backwards;
+}
+
+.nr-d1 { animation-delay: 70ms; }
+.nr-d2 { animation-delay: 140ms; }
+.nr-d3 { animation-delay: 210ms; }
+.nr-d4 { animation-delay: 280ms; }
+.nr-d5 { animation-delay: 350ms; }
+
 @keyframes ambientBreath {
   0%, 100% {
     transform: translate3d(0, 0, 0) scale(1);
@@ -465,7 +515,10 @@ html.nr-desktop-app:has(.app-shell--page-no-header) {
   .anim-ambient-drift-b,
   .ambient-glow-enter,
   .workspace-page-enter,
-  .workspace-card-enter {
+  .workspace-card-enter,
+  .nr-enter,
+  .nr-enter-stage,
+  .nr-enter-backdrop {
     animation: none !important;
   }
 }
@@ -839,11 +892,15 @@ html.nr-desktop-app .workspace-scroll > div {
 
 .landing-reveal {
   opacity: 0;
-  transition: opacity 700ms ease;
+  transform: translate3d(0, 14px, 0);
+  transition:
+    opacity 620ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 620ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .landing-reveal.is-visible {
   opacity: 1;
+  transform: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

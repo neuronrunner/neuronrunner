@@ -3,6 +3,7 @@ from django.contrib import admin
 from django.http import JsonResponse
 from django.urls import include, path
 
+from app.changelog import changelog_releases_view, github_stars_view
 from core.extensions import expand_urlpatterns, registry as ext_registry
 from sandbox.views import SandboxSuggestionsView
 
@@ -23,6 +24,8 @@ urlpatterns = [
     path('', include('chat.urls')),
     path('', lambda request: JsonResponse({"status": "ok", "service": "Neuron Runner API"})),
     path('health/', lambda request: JsonResponse({"status": "ok"})),
+    path('changelog/', changelog_releases_view, name='changelog-releases'),
+    path('github-stars/', github_stars_view, name='github-stars'),
     path(
         'config/',
         lambda request: JsonResponse({

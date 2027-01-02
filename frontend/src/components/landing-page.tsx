@@ -173,11 +173,11 @@ function OpenSource() {
   );
 }
 
-function Actions({ hero = false }: { hero?: boolean }) {
+function Actions({ hero = false, className }: { hero?: boolean; className?: string }) {
   const { t } = useTranslation("landing");
   const openSignup = useSignupStore((s) => s.setOpen);
   return (
-    <div className="mt-6 flex flex-wrap justify-center gap-2.5">
+    <div className={cn("mt-6 flex flex-wrap justify-center gap-2.5", className)}>
       <button
         type="button"
         onClick={() => openSignup(true)}
@@ -209,30 +209,30 @@ function LandingPage() {
       <div className="relative isolate flex min-h-full flex-col">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[720px] bg-[radial-gradient(ellipse_58%_45%_at_43%_-5%,rgba(99,102,241,0.17),transparent_75%),radial-gradient(ellipse_45%_36%_at_90%_10%,rgba(34,211,238,0.09),transparent_75%)]"
+          className="nr-enter-backdrop pointer-events-none absolute inset-x-0 top-0 -z-10 h-[720px] bg-[radial-gradient(ellipse_58%_45%_at_43%_-5%,rgba(99,102,241,0.17),transparent_75%),radial-gradient(ellipse_45%_36%_at_90%_10%,rgba(34,211,238,0.09),transparent_75%)]"
         />
         <div
           aria-hidden="true"
-          className="landing-grid pointer-events-none absolute inset-x-0 top-0 -z-10 h-[630px] opacity-60"
+          className="landing-grid nr-enter-backdrop pointer-events-none absolute inset-x-0 top-0 -z-10 h-[630px] opacity-60"
         />
         <section className="nr-hero relative px-4 pt-28 sm:px-8 sm:pt-32 lg:pt-36">
           <div className="mx-auto max-w-5xl text-center">
-            <h1 className="text-balance text-[clamp(1.85rem,8.1vw,2.25rem)] font-semibold leading-[1.05] tracking-[-0.045em] sm:text-5xl lg:text-[clamp(3.25rem,4.6vw,4rem)]">
+            <h1 className="nr-enter text-balance text-[clamp(1.85rem,8.1vw,2.25rem)] font-semibold leading-[1.05] tracking-[-0.045em] sm:text-5xl lg:text-[clamp(3.25rem,4.6vw,4rem)]">
               {t("hero.titleLine1")}
               <br />
               <span className="bg-gradient-to-r from-indigo-500 via-violet-500 to-cyan-500 bg-clip-text pb-1 text-transparent dark:from-indigo-400 dark:via-violet-400 dark:to-cyan-300">
                 {t("hero.titleLine2")}
               </span>
             </h1>
-            <p className="mx-auto mt-5 max-w-2xl text-balance text-[15px] leading-relaxed text-muted-foreground sm:text-base">
+            <p className="nr-enter nr-d1 mx-auto mt-5 max-w-2xl text-balance text-[15px] leading-relaxed text-muted-foreground sm:text-base">
               {t("hero.subtitle")}
             </p>
-            <Actions hero />
+            <Actions hero className="nr-enter nr-d2" />
           </div>
-          <div className="nr-demo mt-6 sm:mt-9">
+          <div className="nr-demo nr-enter-stage nr-d3 mt-6 sm:mt-9">
             <Landing3DShowcase controls />
           </div>
-          <div className="relative mx-auto flex max-w-6xl flex-wrap items-center justify-center gap-x-5 gap-y-4 border-b py-10 sm:gap-x-9 sm:py-14">
+          <div className="nr-enter nr-d4 relative mx-auto flex max-w-6xl flex-wrap items-center justify-center gap-x-5 gap-y-4 border-b py-10 sm:gap-x-9 sm:py-14">
             <p className="w-full text-center text-sm text-muted-foreground lg:w-auto">
               {t("tour.subscriptions")}
             </p>

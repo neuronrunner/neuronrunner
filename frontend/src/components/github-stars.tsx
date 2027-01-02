@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { IoLogoGithub } from "react-icons/io5";
 import { LuStar } from "react-icons/lu";
+import { env } from "@/lib/env";
 import { cn } from "@/lib/utils";
 
 export const GITHUB_REPO = "neuronrunner/neuronrunner";
@@ -25,22 +26,46 @@ function readCache(): { count: number; at: number } | null {
 
 let inflightStars: Promise<number | null> | null = null;
 
+async function fetchStarsFromSources(): Promise<number | null> {
+  // 1. Prefer backend cached endpoint (no GitHub rate limit).
+  if (env.API_URL) {
+    try {
+      const response = await fetch(`${env.API_URL}/github-stars/`, {
+        headers: { Accept: "application/json" },
+      });
+      if (response.ok) {
+        const data = (await response.json()) as { stars?: unknown };
+        if (typeof data?.stars === "number") return data.stars;
+      }
+    } catch {
+      // Fall through to direct GitHub API
+    }
+  }
+  // 2. Direct GitHub API fallback for static previews or older self-hosted backends.
+  try {
+    const response = await fetch(`https://api.github.com/repos/${GITHUB_REPO}`, {
+      headers: { Accept: "application/vnd.github+json" },
+    });
+    if (!response.ok) return null;
+    const data = (await response.json()) as { stargazers_count?: unknown };
+    return typeof data?.stargazers_count === "number" ? data.stargazers_count : null;
+  } catch {
+    return null;
+  }
+}
+
 function fetchStars(): Promise<number | null> {
   if (!inflightStars) {
-    inflightStars = fetch(`https://api.github.com/repos/${GITHUB_REPO}`, {
-      headers: { Accept: "application/vnd.github+json" },
-    })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data) => {
-        if (typeof data?.stargazers_count !== "number") return null;
+    inflightStars = fetchStarsFromSources()
+      .then((count) => {
+        if (typeof count !== "number") return null;
         try {
-          window.localStorage.setItem(CACHE_KEY, JSON.stringify({ count: data.stargazers_count, at: Date.now() }));
+          window.localStorage.setItem(CACHE_KEY, JSON.stringify({ count, at: Date.now() }));
         } catch {
           // storage unavailable: the count is simply fetched again next time
         }
-        return data.stargazers_count as number;
+        return count;
       })
-      .catch(() => null)
       .finally(() => {
         inflightStars = null;
       });

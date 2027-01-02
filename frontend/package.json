@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build && node scripts/prerender-pages.cjs",
+    "build": "node scripts/fetch-changelog.cjs && tsc --noEmit && vite build && node scripts/prerender-pages.cjs",
     "preview": "vite preview",
     "start": "vite preview",
     "typecheck": "tsc --noEmit",
